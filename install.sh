@@ -773,6 +773,9 @@ fi
 
 if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/agent/couchsided.py" ]; then
     say "Installing from local checkout: $SCRIPT_DIR"
+    for cue in ignition deactivation deactivation-menu; do
+        cp "$SCRIPT_DIR/agent/crimson-saber/$cue.wav" "$WORK_DIR/$cue.wav"
+    done
     cp "$SCRIPT_DIR/agent/couchsided.py" "$WORK_DIR/couchsided.py"
     cp "$SCRIPT_DIR/agent/couchside.service" "$WORK_DIR/couchside.service"
     # Optional QR helper: present in a checkout, harmless if not.
@@ -815,6 +818,9 @@ else
     command -v curl >/dev/null 2>&1 || die "curl not found (needed to fetch the agent files)."
     say "Fetching agent files from GitHub"
     note "$DAEMON_URL"
+    for cue in ignition deactivation deactivation-menu; do
+        curl -fsSL "${AGENT_BASE}/$cue.wav" -o "$WORK_DIR/$cue.wav" || die "Could not fetch $cue.wav"
+    done
     curl -fsSL "$DAEMON_URL" -o "$WORK_DIR/couchsided.py"
     note "$UNIT_URL"
     curl -fsSL "$UNIT_URL" -o "$WORK_DIR/couchside.service"
@@ -899,6 +905,9 @@ else
             [ -n "$f" ] && [ -f "$f" ] && printf '%s  %s\n' "$h" "$f" >> SUMS.check
         done < SHA256SUMS
         grep -qF ' couchsided.py' SUMS.check && grep -qF ' couchside.service' SUMS.check || exit 1
+        for cue in ignition deactivation deactivation-menu; do
+            awk -v f="$cue.wav" '$2 == f { found=1 } END { exit !found }' SUMS.check || exit 1
+        done
         if command -v sha256sum >/dev/null 2>&1; then
             sha256sum -c SUMS.check >/dev/null 2>&1
         elif command -v shasum >/dev/null 2>&1; then
@@ -963,6 +972,12 @@ fi
 # ---------------------------------------------------------------------------
 # (c) Install the daemon to ~/.local/opt/couchside
 # ---------------------------------------------------------------------------
+sound_dir="$HOME/.local/share/couchside/bundled-crimson-saber"
+install -d "$sound_dir"
+for cue in ignition deactivation deactivation-menu; do
+    install -m 0644 "$WORK_DIR/$cue.wav" "$sound_dir/$cue.wav"
+done
+
 say "Installing daemon to $INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
 install -m 0755 "$WORK_DIR/couchsided.py" "$INSTALL_DIR/couchsided.py"

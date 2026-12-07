@@ -42,6 +42,27 @@ def check(name, got, want):
         FAILURES.append(name)
 
 
+# Every cue has a packaged default; a personal replacement wins independently.
+with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, HOME=home), \
+     mock.patch.object(cs.subprocess, "Popen") as play, mock.patch.object(cs.threading, "Thread"):
+    base = Path(home) / ".local/share/couchside"
+    defaults = base / "bundled-crimson-saber"
+    custom = base / "crimson-saber"
+    defaults.mkdir(parents=True)
+    custom.mkdir()
+    for cue in ("ignition", "deactivation", "deactivation-menu"):
+        name = cue + ".wav"
+        sound = (Path(ROOT) / "agent/crimson-saber" / name).read_bytes()
+        check(name + " WAV header", sound[:4] + sound[8:12], b"RIFFWAVE")
+        (defaults / name).write_bytes(sound)
+        cs._saber_sound(cue)
+        check(name + " bundled default", play.call_args.args[0][-1], str(defaults / name))
+        (custom / name).write_bytes(sound)
+        cs._saber_sound(cue)
+        check(name + " custom override", play.call_args.args[0][-1], str(custom / name))
+    cs._saber_audio_process = None
+
+
 def is_cell(c):
     return c is None or (isinstance(c, tuple) and len(c) == 3
                          and all(isinstance(v, int) and 0 <= v <= 255 for v in c))

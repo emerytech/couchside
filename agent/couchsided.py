@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 APP_NAME = "couchside-agent"
-VERSION = "2.9.140"
+VERSION = "2.9.141"
 UID = os.getuid()
 XDG_RUNTIME_DIR = "/run/user/%d" % UID
 
@@ -7506,9 +7506,12 @@ _saber_audio_process = None
 def _saber_sound(cue):
     """Called under the sequence lock; a new blade transition replaces the last cue."""
     global _saber_audio_process
-    path = os.path.expanduser("~/.local/share/couchside/crimson-saber/" + cue + ".wav")
+    base = os.path.expanduser("~/.local/share/couchside")
+    path = os.path.join(base, "crimson-saber", cue + ".wav")
     if not os.path.isfile(path):
-        return
+        path = os.path.join(base, "bundled-crimson-saber", cue + ".wav")
+        if not os.path.isfile(path):
+            return
     env = os.environ.copy()
     env.setdefault("XDG_RUNTIME_DIR", XDG_RUNTIME_DIR)
     try:

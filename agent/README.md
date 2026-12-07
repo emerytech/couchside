@@ -468,7 +468,7 @@ Re-print the pairing QR any time (reads the token over ssh):
 
 On a Steam Machine with an addressable front light bar, open **RGB & Lighting → Themes** in Couchside. **Crimson Saber** starts or replays ignition. **Activate / Deactivate Saber** toggles the blade while the machine stays awake. The hilt sits at the left end of the bar when viewed from the front.
 
-For sound, place your own WAV files under `~/.local/share/couchside/crimson-saber/` for the account running the agent. The agent plays them with `paplay` on the session audio output.
+Ignition, crackle and both retraction sounds are included with Linux agent 2.9.141. To override any cue, place your own WAV files under `~/.local/share/couchside/crimson-saber/` for the account running the agent. The agent plays them with `paplay` on the session audio output.
 
 | File | When it plays |
 | --- | --- |
