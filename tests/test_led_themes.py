@@ -85,6 +85,18 @@ check("steady glow does not rearm sound", "ignition_sound_pending" in spec, Fals
 check("ignition runs once per wake", (spec["t0"], cs._seq_compute_frame(spec, 52.0)),
       (50.0, spec["frames"][0]))
 
+cs._saber_check_wake(spec, 53.0, None)
+check("an interrupted clock sample leaves the baseline alone", spec["sleep_offset"], 26.0)
+
+owner = {"theme": "crimson_saber"}
+with mock.patch.dict(cs._SEQ_ACTIVE, {"strip": owner}, clear=True), \
+     mock.patch.object(cs, "_saber_retract", side_effect=lambda owners:
+                       cs._SEQ_ACTIVE.update(strip={"theme": "rainbowflow"})), \
+     mock.patch.object(cs, "apply_strip_effect") as off:
+    check("a newer effect survives an overlapping power toggle",
+          cs.apply_led_theme("saber_power", "strip", 100).get("superseded"), True)
+    off.assert_not_called()
+
 # Steam menu events may be split across writes or rotate with the Steam log.
 marker = b"SteamUI: INFO: SuspendResume: PrepareForSystemSuspend succeeded\r\n"
 with tempfile.TemporaryDirectory() as tmp:

@@ -18,6 +18,11 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.140
+
+- On a Steam Machine with an addressable light bar, select Crimson Saber under RGB & Lighting → Themes. Ignite the blade from the left, let it shimmer red, and use Activate / Deactivate Saber to retract it. Supply your own WAV files for activation and sleep sounds.
+- Upgrading from Decky's 2.9.136 also brings guided Air Mouse setup, LG TV pointer control, BG3 camera key release on disconnect, and Samsung TV pairing token renewal from the intervening Linux agent releases.
+
 ## 2.9.136
 
 - Browse Decky's plugin store with current loader-version negotiation and clearer guidance when Decky itself needs an update.

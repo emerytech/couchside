@@ -7528,12 +7528,12 @@ _saber_watch_thread = None
 
 def _saber_before_suspend(steam_menu=False):
     with _SEQ_LOCK:
-        blades = [spec for spec in _SEQ_ACTIVE.values()
-                  if spec.get("theme") == "crimson_saber" and not spec.get("saber_sleeping")]
+        blades = {prefix: spec for prefix, spec in _SEQ_ACTIVE.items()
+                  if spec.get("theme") == "crimson_saber" and not spec.get("saber_sleeping")}
         if not blades:
             return
         token = object()
-        for spec in blades:
+        for spec in blades.values():
             spec["sleep_request"] = token
 
     def recover():
@@ -7550,9 +7550,9 @@ def _saber_before_suspend(steam_menu=False):
     timer.start()
     if steam_menu:
         print("[leds] retracting before Steam menu suspend", flush=True)
-        _saber_retract(cue="deactivation-menu", seconds=0.68)
+        _saber_retract(blades, cue="deactivation-menu", seconds=0.68)
         return
-    _saber_prepare_sleep(True)
+    _saber_retract(blades)
     time.sleep(0.25)  # Allow HDMI receiver buffering before the TV gets standby.
 
 
@@ -7568,11 +7568,11 @@ def _saber_prepare_sleep(sleeping):
     _saber_retract()
 
 
-def _saber_retract(strip=None, cue="deactivation", seconds=_SABER_IGNITION_SECONDS):
+def _saber_retract(owners=None, cue="deactivation", seconds=_SABER_IGNITION_SECONDS):
     with _SEQ_LOCK:
         blades = [(prefix, spec, _seq_compute_frame(spec, time.monotonic()))
                   for prefix, spec in _SEQ_ACTIVE.items()
-                  if (strip is None or strip == prefix)
+                  if (owners is None or owners.get(prefix) is spec)
                   and spec.get("theme") == "crimson_saber" and not spec.get("saber_sleeping")]
         if not blades:
             return
@@ -7655,12 +7655,7 @@ def _saber_watch_sleep():
                 proc.wait()
 
     try:
-        try:
-            monitor = subprocess.Popen(["stdbuf", "-oL", "gdbus", "monitor", "--system",
-                "--dest", "org.freedesktop.login1", "--object-path", path],
-                stdout=subprocess.PIPE)
-        except OSError:
-            pass
+        next_attempt, retry_delay = 0.0, 1.0
         events = _saber_menu_events(_OSK_LOG)
         while not _FX_STOP.is_set():
             with _SEQ_LOCK:
@@ -7670,8 +7665,19 @@ def _saber_watch_sleep():
             if next(events):
                 _saber_before_suspend(steam_menu=True)
             if monitor is None:
-                _FX_STOP.wait(0.05)
-                continue
+                now = time.monotonic()
+                if now < next_attempt:
+                    _FX_STOP.wait(0.05)
+                    continue
+                next_attempt = now + retry_delay
+                retry_delay = min(30.0, retry_delay * 2)
+                try:
+                    monitor = subprocess.Popen(["stdbuf", "-oL", "gdbus", "monitor", "--system",
+                        "--dest", "org.freedesktop.login1", "--object-path", path],
+                        stdout=subprocess.PIPE)
+                except OSError:
+                    continue
+                buf = b""
             if not select.select([monitor.stdout], [], [], 0.05)[0]:
                 continue
             chunk = os.read(monitor.stdout.fileno(), 8192)
@@ -7713,7 +7719,12 @@ def _saber_watch_sleep():
 def _saber_sleep_offset():
     # Linux boottime advances through suspend while monotonic pauses.
     if hasattr(time, "CLOCK_BOOTTIME"):
-        return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+        start = time.monotonic()
+        boot = time.clock_gettime(time.CLOCK_BOOTTIME)
+        end = time.monotonic()
+        if end - start > 0.02:
+            return None
+        return boot - (start + end) / 2
     return 0.0
 
 
@@ -7725,7 +7736,9 @@ def _saber_restart(spec, now):
 
 
 def _saber_check_wake(spec, now, offset):
-    if offset - spec["sleep_offset"] > 0.1:
+    if offset is None:
+        return
+    if spec["sleep_offset"] is not None and offset - spec["sleep_offset"] > 0.1:
         spec.pop("saber_sleeping", None)
         _saber_restart(spec, now)
     spec["sleep_offset"] = offset
@@ -8472,10 +8485,13 @@ def apply_led_theme(theme_id, prefix, brightness):
     if theme_id == "saber_power" and isinstance(prefix, str):
         with _SABER_TOGGLE_LOCK:
             with _SEQ_LOCK:
-                active = _SEQ_ACTIVE.get(prefix, {}).get("theme") == "crimson_saber"
-            if active:
-                _saber_retract(prefix)
-                return apply_strip_effect(prefix, "off", None, None, brightness)
+                owner = _SEQ_ACTIVE.get(prefix)
+            if owner and owner.get("theme") == "crimson_saber":
+                _saber_retract({prefix: owner})
+                with _SEQ_LOCK:
+                    if _SEQ_ACTIVE.get(prefix) is owner:
+                        return apply_strip_effect(prefix, "off", None, None, brightness)
+                return {"ok": True, "strip": prefix, "superseded": True}
             return apply_led_theme("crimson_saber", prefix, brightness)
     if not isinstance(theme_id, str) or theme_id not in LED_THEMES:
         return None
