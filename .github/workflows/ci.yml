@@ -1263,6 +1263,23 @@ jobs:
           node app/scripts/check-hermes-memory.cjs
       - name: Typecheck the app
         run: npx --prefix app tsc --noEmit -p app
+      - name: Verify iOS scene startup in the generated native project
+        working-directory: app
+        run: |
+          npx expo prebuild --platform ios --no-install
+          python3 - <<'PYTHON'
+          import plistlib
+          from pathlib import Path
+          app = Path("ios/Couchside")
+          info = plistlib.loads((app / "Info.plist").read_bytes())
+          scene = info["UIApplicationSceneManifest"]["UISceneConfigurations"]["UIWindowSceneSessionRoleApplication"][0]
+          delegate = scene["UISceneDelegateClassName"].removeprefix("$(PRODUCT_MODULE_NAME).")
+          swift = (app / "AppDelegate.swift").read_text()
+          assert f"class {delegate}: UIResponder, UIWindowSceneDelegate" in swift
+          assert "UIWindow(windowScene: windowScene)" in swift
+          assert "UIWindow(frame: UIScreen.main.bounds)" not in swift
+          assert swift.count('startReactNative(withModuleName: "main"') == 1
+          PYTHON
 
   smoke:
     runs-on: ubuntu-latest
