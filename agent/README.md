@@ -463,3 +463,17 @@ Re-print the pairing QR any time (reads the token over ssh):
 ```sh
 ./agent/show-qr.sh deck@steamdeck.local
 ```
+
+## Crimson Saber
+
+On a Steam Machine with an addressable front light bar, open **RGB & Lighting → Themes** in Couchside. **Crimson Saber** starts or replays ignition. **Activate / Deactivate Saber** toggles the blade while the machine stays awake. The hilt sits at the left end of the bar when viewed from the front.
+
+For sound, place your own WAV files under `~/.local/share/couchside/crimson-saber/` for the account running the agent. The agent plays them with `paplay` on the session audio output.
+
+| File | When it plays |
+| --- | --- |
+| `ignition.wav` | Activation and wake. Include any desired crackle after the opening sound. |
+| `deactivation.wav` | Manual retraction and Couchside suspend. The blade retracts over 0.95 seconds. |
+| `deactivation-menu.wav` | Steam power-menu retraction. Use a roughly 0.66-second closing clip to fit the menu animation. |
+
+SteamOS sleep integration uses logind via the system gdbus and systemd-inhibit tools. The early Steam menu cue follows the successful suspend-preparation event in the Steam UI log.

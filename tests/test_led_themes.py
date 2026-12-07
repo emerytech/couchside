@@ -20,6 +20,9 @@ generates a strip-SIZED sequence and plays it. This pins:
 import importlib.util
 import os
 import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location(
@@ -57,6 +60,87 @@ for n in (1, 2, 8, 30, 60, 144):
         check("%s n=%d cells valid RGB/None" % (tid, n), ok_cells, True)
         check("%s n=%d holds one int per frame in range" % (tid, n), ok_holds, True)
 
+# The translucent blade must stay lit across its full length, including the loop seam.
+saber, holds = cs.LED_THEMES["crimson_saber"][1](16)
+check("saber keeps a red floor under the shimmer",
+      all(r >= 200 and g < 32 and b < 12 for frame in saber for r, g, b in frame), True)
+check("saber emitter is warmer than the tip", all(f[-1][1] > f[0][1] for f in saber), True)
+check("red channel animates through a red filter", len({f[-1][0] for f in saber}) > 4, True)
+check("idle glow varies in unison across the blade", all(
+    len({c[0] - d[0] for c, d in zip(frame, saber[0])}) == 1 for frame in saber), True)
+check("red changes smoothly including wraparound", all(
+    abs(c[0] - d[0]) <= 7 for a, b in zip(saber, saber[1:] + saber[:1])
+    for c, d in zip(a, b)), True)
+
+spec = {"theme": "crimson_saber", "effect": "sequence", "members": list(range(17)),
+        "frames": [[{"r": 224, "g": 5, "b": 2}] * 17], "speed": 50,
+        "color": {}, "t0": 1.0, "sleep_offset": 20.0}
+cs._saber_check_wake(spec, 50.0, 26.0)
+check("wake arms ignition sound", spec.pop("ignition_sound_pending"), True)
+check("wake begins dark", cs._seq_compute_frame(spec, 50.0), [None] * 17)
+check("half ignition lights the hilt side", [bool(c) for c in
+      cs._seq_compute_frame(spec, 50.475)], [False] * 8 + [True] * 9)
+cs._saber_check_wake(spec, 52.0, 26.0)
+check("steady glow does not rearm sound", "ignition_sound_pending" in spec, False)
+check("ignition runs once per wake", (spec["t0"], cs._seq_compute_frame(spec, 52.0)),
+      (50.0, spec["frames"][0]))
+
+cs._saber_check_wake(spec, 53.0, None)
+check("an interrupted clock sample leaves the baseline alone", spec["sleep_offset"], 26.0)
+
+owner = {"theme": "crimson_saber"}
+with mock.patch.dict(cs._SEQ_ACTIVE, {"strip": owner}, clear=True), \
+     mock.patch.object(cs, "_saber_retract", side_effect=lambda owners:
+                       cs._SEQ_ACTIVE.update(strip={"theme": "rainbowflow"})), \
+     mock.patch.object(cs, "apply_strip_effect") as off:
+    check("a newer effect survives an overlapping power toggle",
+          cs.apply_led_theme("saber_power", "strip", 100).get("superseded"), True)
+    off.assert_not_called()
+
+# Steam menu events may be split across writes or rotate with the Steam log.
+marker = b"SteamUI: INFO: SuspendResume: PrepareForSystemSuspend succeeded\r\n"
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "steam.log"
+    path.write_bytes(marker)
+    events = cs._saber_menu_events(path)
+    check("ignore old menu requests", next(events), False)
+    with path.open("ab") as log:
+        log.write(marker[:20])
+    check("wait for a complete menu event", next(events), False)
+    with path.open("ab") as log:
+        log.write(marker[20:])
+    check("detect menu request", next(events), True)
+    check("handle each menu request once", next(events), False)
+    path.rename(path.with_suffix(".old"))
+    path.write_bytes(marker)
+    check("follow rotated log", next(events), True)
+
+# Replay gdbus monitor output through a pipe, without suspending the test host.
+rfd, wfd = os.pipe()
+stream = os.fdopen(rfd, "rb")
+with os.fdopen(wfd, "wb") as writer:
+    writer.write(b"Monitoring signals on object\n"
+                 b"/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (true,)\n"
+                 b"/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (false,)\n")
+monitor = mock.Mock(stdout=stream)
+before, after = mock.Mock(), mock.Mock()
+seen = []
+blade = {"theme": "crimson_saber", "sleep_request": object()}
+
+def transition(sleeping):
+    seen.append(sleeping)
+    if not sleeping:
+        cs._SEQ_ACTIVE.clear()
+
+with mock.patch.dict(cs._SEQ_ACTIVE, {"strip": blade}, clear=True), \
+     mock.patch.object(cs, "_saber_prepare_sleep", side_effect=transition), \
+     mock.patch.object(cs.subprocess, "Popen", side_effect=[monitor, before, after]):
+    cs._saber_watch_sleep()
+check("received sleep and wake", seen, [True, False])
+check("sleep consumed pending cancellation timer token", "sleep_request" in blade, False)
+check("released inhibitor before sleep and on deselection",
+      (before.stdin.close.call_count, after.stdin.close.call_count), (1, 1))
+
 # --- 3. deterministic -------------------------------------------------------
 print("3. same theme renders identically (flicker is a hash, not random)")
 for tid, (_l, gen) in cs.LED_THEMES.items():
@@ -68,7 +152,7 @@ for tid, (_l, gen) in cs.LED_THEMES.items():
 print("4. catalog == generators")
 cat = cs.leds_theme_catalog()
 check("catalog ids == LED_THEMES keys",
-      [c["id"] for c in cat], list(cs.LED_THEMES))
+      [c["id"] for c in cat], list(cs.LED_THEMES) + ["saber_power"])
 check("every catalog row has a label",
       all(isinstance(c.get("label"), str) and c["label"] for c in cat), True)
 
@@ -80,7 +164,7 @@ try:
     applied = []
     cs._led_strips = lambda names=None: {"rgb": ["rgb0", "rgb1", "rgb2", "rgb3"]}
     cs.apply_strip_sequence = (lambda prefix, frames, hold_ms, brightness, loop=True,
-                               holds=None: applied.append((prefix, len(frames), len(frames[0]))) or
+                               holds=None, theme=None: applied.append((prefix, len(frames), len(frames[0]))) or
                                {"ok": True, "strip": prefix})
 
     # unknown / bad theme ids -> None, nothing applied

@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 APP_NAME = "couchside-agent"
-VERSION = "2.9.136"
+VERSION = "2.9.140"
 UID = os.getuid()
 XDG_RUNTIME_DIR = "/run/user/%d" % UID
 
@@ -4939,6 +4939,8 @@ def real_action(action_id):
         except Exception as e:
             print("[session] arm before %s failed: %s" % (action_id, str(e)[:120]),
                   flush=True)
+    if action_id == "suspend":
+        _saber_before_suspend()
     if spec["detached"]:
         proc = subprocess.Popen(
             spec["cmd"], env=env,
@@ -6912,7 +6914,7 @@ def _led_restore():
                     apply_strip_sequence(
                         prefix, fr, min(60000, max(30, hold)),
                         st.get("brightness") if _is_pct(st.get("brightness")) else 100,
-                        bool(st.get("loop", True)), hh)
+                        bool(st.get("loop", True)), hh, theme=st.get("theme"))
                 except OSError:
                     pass
             continue
@@ -7497,6 +7499,251 @@ def _validate_playtime_cfg(req):
     return cfg, None
 
 
+_SABER_IGNITION_SECONDS = 0.95
+_saber_audio_process = None
+
+
+def _saber_sound(cue):
+    """Called under the sequence lock; a new blade transition replaces the last cue."""
+    global _saber_audio_process
+    path = os.path.expanduser("~/.local/share/couchside/crimson-saber/" + cue + ".wav")
+    if not os.path.isfile(path):
+        return
+    env = os.environ.copy()
+    env.setdefault("XDG_RUNTIME_DIR", XDG_RUNTIME_DIR)
+    try:
+        if _saber_audio_process and _saber_audio_process.poll() is None:
+            _saber_audio_process.terminate()
+        _saber_audio_process = subprocess.Popen(
+            ["/usr/bin/paplay", "--latency-msec=30", "--client-name=Couchside",
+             "--stream-name=Crimson Saber " + cue, path], env=env)
+        threading.Thread(target=_saber_audio_process.wait, daemon=True).start()
+    except OSError as exc:
+        print("[leds] saber audio unavailable:", exc, file=sys.stderr)
+
+
+_SABER_TOGGLE_LOCK = threading.Lock()
+_saber_watch_thread = None
+
+
+def _saber_before_suspend(steam_menu=False):
+    with _SEQ_LOCK:
+        blades = {prefix: spec for prefix, spec in _SEQ_ACTIVE.items()
+                  if spec.get("theme") == "crimson_saber" and not spec.get("saber_sleeping")}
+        if not blades:
+            return
+        token = object()
+        for spec in blades.values():
+            spec["sleep_request"] = token
+
+    def recover():
+        # A denied or cancelled suspend must not leave a powered-on blade dark.
+        with _SEQ_LOCK:
+            for spec in _SEQ_ACTIVE.values():
+                if spec.get("sleep_request") is token:
+                    spec.pop("sleep_request")
+                    spec.pop("saber_sleeping", None)
+                    _saber_restart(spec, time.monotonic())
+
+    timer = threading.Timer(8, recover)
+    timer.daemon = True
+    timer.start()
+    if steam_menu:
+        print("[leds] retracting before Steam menu suspend", flush=True)
+        _saber_retract(blades, cue="deactivation-menu", seconds=0.68)
+        return
+    _saber_retract(blades)
+    time.sleep(0.25)  # Allow HDMI receiver buffering before the TV gets standby.
+
+
+def _saber_prepare_sleep(sleeping):
+    if not sleeping:
+        with _SEQ_LOCK:
+            for spec in _SEQ_ACTIVE.values():
+                if spec.pop("saber_sleeping", False):
+                    _saber_restart(spec, time.monotonic())
+                    spec["sleep_offset"] = _saber_sleep_offset()
+        return
+
+    _saber_retract()
+
+
+def _saber_retract(owners=None, cue="deactivation", seconds=_SABER_IGNITION_SECONDS):
+    with _SEQ_LOCK:
+        blades = [(prefix, spec, _seq_compute_frame(spec, time.monotonic()))
+                  for prefix, spec in _SEQ_ACTIVE.items()
+                  if (owners is None or owners.get(prefix) is spec)
+                  and spec.get("theme") == "crimson_saber" and not spec.get("saber_sleeping")]
+        if not blades:
+            return
+        for _, spec, _ in blades:
+            spec["saber_sleeping"] = True
+        _saber_sound(cue)
+        audio = _saber_audio_process
+    start = time.monotonic()
+    while True:
+        progress = min(1.0, (time.monotonic() - start) / seconds)
+        with _SEQ_LOCK:
+            for prefix, spec, frame in blades:
+                if _SEQ_ACTIVE.get(prefix) is spec:
+                    # Index zero is the physical right-hand tip.
+                    cutoff = len(frame) * progress
+                    _seq_paint(spec, [
+                        {k: round(v * min(1.0, i + 1 - cutoff)) for k, v in cell.items()}
+                        if cell and i + 1 > cutoff else None for i, cell in enumerate(frame)])
+        if progress >= 1:
+            break
+        time.sleep(_SEQ_TICK)
+    if audio:
+        try:
+            audio.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _saber_menu_events(path):
+    """Follow new Steam log lines only, including partial lines and rotation."""
+    marker = b"SteamUI: INFO: SuspendResume: PrepareForSystemSuspend succeeded"
+    try:
+        st = os.stat(path)
+        inode, pos = st.st_ino, st.st_size
+    except OSError:
+        inode, pos = None, 0
+    partial = b""
+    while True:
+        fired = False
+        try:
+            st = os.stat(path)
+            if st.st_ino != inode or st.st_size < pos:
+                inode, pos, partial = st.st_ino, 0, b""
+            if st.st_size > pos:
+                with open(path, "rb") as log:
+                    log.seek(max(pos, st.st_size - 131072))
+                    lines = (partial + log.read(131072)).split(b"\n")
+                    pos = log.tell()
+                partial = lines.pop()[-512:]
+                fired = any(line.rstrip(b"\r").endswith(marker) for line in lines)
+        except OSError:
+            pass
+        yield fired
+
+
+def _saber_watch_sleep():
+    """Follow logind through system tools so the agent needs only stdlib Python."""
+    global _saber_watch_thread
+    interface = "org.freedesktop.login1.Manager"
+    path = "/org/freedesktop/login1"
+    monitor = inhibitor = None
+    buf = b""
+
+    def arm():
+        # logind holds suspend until cat receives EOF or the system delay expires.
+        try:
+            return subprocess.Popen(["systemd-inhibit", "--what=sleep", "--mode=delay",
+                "--who=Couchside", "--why=Retract Crimson Saber", "cat"],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        except OSError:
+            return None
+
+    def release(proc):
+        if proc:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+    try:
+        next_attempt, retry_delay = 0.0, 1.0
+        events = _saber_menu_events(_OSK_LOG)
+        while not _FX_STOP.is_set():
+            with _SEQ_LOCK:
+                if not any(s.get("theme") == "crimson_saber" for s in _SEQ_ACTIVE.values()):
+                    _saber_watch_thread = None
+                    break
+            if next(events):
+                _saber_before_suspend(steam_menu=True)
+            if monitor is None:
+                now = time.monotonic()
+                if now < next_attempt:
+                    _FX_STOP.wait(0.05)
+                    continue
+                next_attempt = now + retry_delay
+                retry_delay = min(30.0, retry_delay * 2)
+                try:
+                    monitor = subprocess.Popen(["stdbuf", "-oL", "gdbus", "monitor", "--system",
+                        "--dest", "org.freedesktop.login1", "--object-path", path],
+                        stdout=subprocess.PIPE)
+                except OSError:
+                    continue
+                buf = b""
+            if not select.select([monitor.stdout], [], [], 0.05)[0]:
+                continue
+            chunk = os.read(monitor.stdout.fileno(), 8192)
+            if not chunk:
+                monitor.stdout.close()
+                monitor.wait()
+                monitor = None
+                release(inhibitor)
+                inhibitor = None
+                continue
+            lines = (buf + chunk).split(b"\n")
+            buf = lines.pop()[-512:]
+            for line in lines:
+                event = line.strip().decode("utf-8", "replace")
+                prefix = path + ": " + interface + ".PrepareForSleep "
+                if event.startswith("Monitoring signals") and inhibitor is None:
+                    inhibitor = arm()
+                elif event == prefix + "(true,)":
+                    with _SEQ_LOCK:
+                        for spec in _SEQ_ACTIVE.values():
+                            spec.pop("sleep_request", None)
+                    try:
+                        _saber_prepare_sleep(True)
+                    finally:
+                        release(inhibitor)
+                        inhibitor = None
+                elif event == prefix + "(false,)":
+                    if inhibitor is None:
+                        inhibitor = arm()
+                    _saber_prepare_sleep(False)
+    finally:
+        release(inhibitor)
+        if monitor:
+            monitor.terminate()
+            monitor.stdout.close()
+            monitor.wait()
+
+
+def _saber_sleep_offset():
+    # Linux boottime advances through suspend while monotonic pauses.
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        start = time.monotonic()
+        boot = time.clock_gettime(time.CLOCK_BOOTTIME)
+        end = time.monotonic()
+        if end - start > 0.02:
+            return None
+        return boot - (start + end) / 2
+    return 0.0
+
+
+def _saber_restart(spec, now):
+    spec["t0"] = now
+    spec["ignition_sound_pending"] = True
+    for key in ("_canary", "_dark", "_miss", "_hit", "_down", "_probe_at"):
+        spec.pop(key, None)
+
+
+def _saber_check_wake(spec, now, offset):
+    if offset is None:
+        return
+    if spec["sleep_offset"] is not None and offset - spec["sleep_offset"] > 0.1:
+        spec.pop("saber_sleeping", None)
+        _saber_restart(spec, now)
+    spec["sleep_offset"] = offset
+
+
 def _seq_compute_frame(spec, now):
     """The per-LED frame for this strip animation at time `now`, or None if there's
     nothing to draw. Pure time+geometry -> colour; performs no writes so it stays
@@ -7505,6 +7752,12 @@ def _seq_compute_frame(spec, now):
     n = len(members)
     t = now - spec["t0"]
     e = spec["effect"]
+    if spec.get("theme") == "crimson_saber" and 0 <= t < _SABER_IGNITION_SECONDS:
+        # Advance one continuous leading edge from the left-hand emitter.
+        front = n - n * t / _SABER_IGNITION_SECONDS
+        return [{k: round(v * min(1.0, i + 1 - front)) for k, v in cell.items()}
+                if i + 1 > front and cell else None
+                for i, cell in enumerate(spec["frames"][0])]
     if e in _LED_METERS:
         return _seq_meter_frame(spec, now)
     if e == "playtime":
@@ -7765,6 +8018,12 @@ def _seq_loop():
             with _SEQ_LOCK:
                 if _SEQ_ACTIVE.get(prefix) is not spec:
                     continue
+                if spec.get("theme") == "crimson_saber":
+                    _saber_check_wake(spec, now, _saber_sleep_offset())
+                    if spec.get("saber_sleeping"):
+                        continue
+                    if spec.pop("ignition_sound_pending", False):
+                        _saber_sound("ignition")
                 _seq_render(spec, now)
             due = min(due, now + _seq_next_delay(spec, now))
         for prefix, spec in active:
@@ -7834,10 +8093,12 @@ def _seq_start(prefix, members, effect, color, speed, brightness, reverse=False,
     _seq_ensure_thread()
 
 
-def _seq_stop(prefix):
+def _seq_stop(prefix, power_off=False):
     """Stop any agent animation on `prefix` (leaves its last frame lit)."""
     with _SEQ_LOCK:
-        _SEQ_ACTIVE.pop(prefix, None)
+        previous = _SEQ_ACTIVE.pop(prefix, None)
+        if power_off and previous and previous.get("theme") == "crimson_saber" and not previous.get("saber_sleeping"):
+            _saber_sound("deactivation")
 
 
 def apply_strip_effect(prefix, effect, color, speed, brightness, reverse=False,
@@ -7898,7 +8159,7 @@ def apply_strip_effect(prefix, effect, color, speed, brightness, reverse=False,
         _led_state_save()
         return {"ok": True, "strip": prefix, "active": active}
     # A firmware / manual effect supersedes any running agent animation here.
-    _seq_stop(prefix)
+    _seq_stop(prefix, power_off=effect == "off")
 
     try:
         if effect == "off":
@@ -7963,7 +8224,7 @@ def apply_strip_effect(prefix, effect, color, speed, brightness, reverse=False,
 _SEQ_MAX_FRAMES = 64          # cap on a custom sequence's frame count (bounds memory)
 
 
-def apply_strip_sequence(prefix, frames, hold_ms, brightness, loop=True, holds=None):
+def apply_strip_sequence(prefix, frames, hold_ms, brightness, loop=True, holds=None, theme=None):
     """Play a custom TIMED SEQUENCE of per-LED frames on the strip (agent-rendered):
     the general form behind the app's alternate-colour feature (2 frames) and the
     N-frame editor. `frames` is validated per-LED colour DATA; the render thread
@@ -8007,6 +8268,14 @@ def apply_strip_sequence(prefix, frames, hold_ms, brightness, loop=True, holds=N
             "hold_ms": int(hold_ms), "holds": hnorm, "loop": bool(loop), "brightness": b,
             "color": {"r": 255, "g": 255, "b": 255}, "speed": 50,
             "t0": time.monotonic(), "raws": raws}
+        if theme == "crimson_saber":
+            global _saber_watch_thread
+            if _saber_watch_thread is None or not _saber_watch_thread.is_alive():
+                _saber_watch_thread = threading.Thread(target=_saber_watch_sleep, daemon=True)
+                _saber_watch_thread.start()
+            _SEQ_ACTIVE[prefix]["theme"] = theme
+            _SEQ_ACTIVE[prefix]["ignition_sound_pending"] = True
+            _SEQ_ACTIVE[prefix]["sleep_offset"] = _saber_sleep_offset()
     _seq_ensure_thread()
     with _FX_LOCK:
         for m in members:
@@ -8014,6 +8283,8 @@ def apply_strip_sequence(prefix, frames, hold_ms, brightness, loop=True, holds=N
         _LED_PERSIST["strip:" + prefix] = {"effect": "sequence", "frames": norm,
                                            "hold_ms": int(hold_ms), "holds": hnorm,
                                            "loop": bool(loop), "brightness": b}
+        if theme == "crimson_saber":
+            _LED_PERSIST["strip:" + prefix]["theme"] = theme
     _led_state_save()
     active = {"effect": "sequence", "frames": len(norm),
               "hold_ms": int(hold_ms), "loop": bool(loop), "brightness": b}
@@ -8164,8 +8435,25 @@ def _theme_police(n):
     return [a, b], [110, 110]
 
 
+def _theme_crimson_saber(n):
+    """Powered blade behind a red diffuser, with the left-hand emitter at the highest strip index."""
+    frames = []
+    for step in range(32):
+        phase = math.tau * step / 32
+        hum = round(3 * math.sin(phase))
+        frame = []
+        for i in range(n):
+            position = (n - 1 - i) / max(1, n - 1)
+            emitter = max(0.0, 1.0 - 4.0 * position)
+            red = 224 + round(12 * emitter) + hum
+            frame.append((red, round(5 + 23 * emitter), round(2 + 6 * emitter)))
+        frames.append(frame)
+    return frames, [60] * len(frames)
+
+
 # Frozen: id -> (label, generator). A request only ever indexes this by id.
 LED_THEMES = {
+    "crimson_saber": ("Crimson Saber", _theme_crimson_saber),
     "portal":      ("Portal", _theme_portal),
     "rainbowflow": ("Rainbow River", _theme_rainbowflow),
     "heartbeat":   ("Heartbeat", _theme_heartbeat),
@@ -8174,6 +8462,7 @@ LED_THEMES = {
 # Preview accent for the app's picker chip (a representative colour), so the app
 # needn't know each theme's internals. Additive; unknown ids just get no accent.
 LED_THEME_ACCENTS = {
+    "crimson_saber": {"r": 246, "g": 16, "b": 6},
     "portal": {"r": 255, "g": 95, "b": 0},
     "rainbowflow": {"r": 0, "g": 200, "b": 120},
     "heartbeat": {"r": 255, "g": 0, "b": 0},
@@ -8185,13 +8474,25 @@ def leds_theme_catalog():
     """The theme list for GET /api/leds/themes (app picker). Order is stable."""
     return [{"id": k, "label": LED_THEMES[k][0],
              "accent": LED_THEME_ACCENTS.get(k)}
-            for k in LED_THEMES]
+            for k in LED_THEMES] + [{"id": "saber_power", "label": "Activate / Deactivate Saber",
+                                  "accent": LED_THEME_ACCENTS["crimson_saber"]}]
 
 
 def apply_led_theme(theme_id, prefix, brightness):
     """Generate a built-in theme sized to the strip and play it. theme_id is a
     frozen-dict key; the generator's output is colour DATA re-validated by
     apply_strip_sequence. None -> 404 (unknown theme or strip)."""
+    if theme_id == "saber_power" and isinstance(prefix, str):
+        with _SABER_TOGGLE_LOCK:
+            with _SEQ_LOCK:
+                owner = _SEQ_ACTIVE.get(prefix)
+            if owner and owner.get("theme") == "crimson_saber":
+                _saber_retract({prefix: owner})
+                with _SEQ_LOCK:
+                    if _SEQ_ACTIVE.get(prefix) is owner:
+                        return apply_strip_effect(prefix, "off", None, None, brightness)
+                return {"ok": True, "strip": prefix, "superseded": True}
+            return apply_led_theme("crimson_saber", prefix, brightness)
     if not isinstance(theme_id, str) or theme_id not in LED_THEMES:
         return None
     if not isinstance(prefix, str):
@@ -8210,7 +8511,7 @@ def apply_led_theme(theme_id, prefix, brightness):
                for c in fr] for fr in frames]
     b = brightness if _is_pct(brightness) else 100
     return apply_strip_sequence(prefix, frames, holds[0] if holds else 120, b,
-                                loop=True, holds=holds)
+                                loop=True, holds=holds, theme=theme_id)
 
 
 def _validate_sequence_body(req):
@@ -18459,6 +18760,7 @@ class _WebOSWS:
         u = urlparse(url)
         host, port = u.hostname, (u.port or WEBOS_PORT)
         sock = socket.create_connection((host, port), timeout=timeout)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         if u.scheme == "wss":
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             ctx.check_hostname = False
@@ -18537,6 +18839,7 @@ class _WebOSSession:
     WEBOS_LOCK."""
 
     def __init__(self, host):
+        self.host = host
         self.ws = _WebOSWS("wss://%s:%d/" % (host, WEBOS_PORT))
         self._id = 0
         self.pointer = None
@@ -18580,6 +18883,18 @@ class _WebOSSession:
                     raise IOError(msg.get("error", "ssap error"))
                 return msg.get("payload", {})
         raise IOError("ssap request timed out: %s" % uri)
+
+    def pointer_frame(self, frame):
+        if self.pointer is None:
+            payload = self.request("ssap://com.webos.service.networkinput/getPointerInputSocket")
+            path = payload.get("socketPath", "")
+            parsed = urlparse(path)
+            if (parsed.scheme not in ("ws", "wss") or parsed.hostname != self.host
+                    or parsed.port not in (3000, 3001) or parsed.username or parsed.password
+                    or "\r" in path or "\n" in path):
+                raise IOError("invalid TV pointer socket")
+            self.pointer = _WebOSWS(path)
+        self.pointer.send_text(frame)
 
     def button(self, name):
         if self.pointer is None:
@@ -18683,6 +18998,34 @@ def real_webos(op):
     uri, payload = uri_payload
     return _webos_do(lambda s: (s.request(uri, payload), op)[1])
 
+
+def real_webos_pointer(req):
+    """Bounded native pointer commands; never retry uncertain movement/click."""
+    global WEBOS
+    if not isinstance(req, dict) or req.get("op") not in ("move", "click", "stop"):
+        raise ValueError("invalid TV pointer operation")
+    op = req["op"]
+    if op == "move":
+        dx, dy = req.get("dx"), req.get("dy")
+        if any(type(v) is not int or abs(v) > 120 for v in (dx, dy)):
+            raise ValueError("invalid TV pointer delta")
+        frame = "type:move\ndx:%d\ndy:%d\ndown:0\n\n" % (dx, dy)
+    else:
+        frame = "type:click\n\n"
+    start = time.monotonic()
+    if _WEBOS_MOCK: return _webos_result(start, True, "mock TV pointer " + op)
+    with WEBOS_LOCK:
+        try:
+            if op == "stop":
+                if WEBOS and WEBOS.pointer:
+                    WEBOS.pointer.close(); WEBOS.pointer = None
+            else:
+                _webos_conn().pointer_frame(frame)
+            return _webos_result(start, True, "ok")
+        except (IOError, OSError, ValueError, KeyError):
+            if WEBOS: WEBOS.close()
+            WEBOS = None
+            return _webos_result(start, False, "TV pointer disconnected. Try again.")
 
 def real_webos_key(k):
     """Send one factory-remote key (PANEL_KEYS vocabulary) as a pointer button."""
@@ -20577,6 +20920,8 @@ def tv_info():
                  or samsung_available() or roku_available()
                  or androidtv_available() or vidaa_available()),
         "key_backends": tv_key_backends_available(),
+        "pointer_backends": ["webos"] if webos_available() else [],
+        "pointer_stream": webos_available(),
         # A "source" key opens the TV's input picker (agent >= 2.9.12). Android/
         # Google TV (KEYCODE_TV_INPUT) and Samsung (KEY_SOURCE) have one; webOS/
         # Roku don't (no single input-menu key), and the RS-232 panel uses its
@@ -22146,8 +22491,8 @@ class MockKeyboard:
 # session reuses an already-enumerated device, so its first keystroke lands.
 #
 # ONLY the keyboard is shared; the pad and mouse stay per-session. Keyboard
-# frames always pair press+release (keyboard_events / _handle_kt), so no key can
-# be left held between sessions. A pad's d-pad is a LATCHED absolute axis and a
+# text/tap frames pair press+release. Camera holds are separately tracked and
+# leased by _camera_key; demotion and disconnect retire their ownership. A pad's d-pad is a LATCHED absolute axis and a
 # mouse button can be held mid-drag, so those two are torn down with the session
 # to guarantee release (see _release_devices / _gamepad_cleanup) -- the keyboard
 # has no such state to leak, which is exactly what makes sharing it safe.
@@ -27323,6 +27668,77 @@ def _volume_events_available():
     return True
 
 
+# Camera keys are separately leased and reference-counted because the keyboard
+# is shared between sessions. A lost phone cannot leave WASD held indefinitely.
+_CAMERA_KEY_LOCK = threading.RLock()
+_CAMERA_KEY_ENTRIES = {}
+_CAMERA_KEY_WORKER = None
+
+
+def _camera_keys_release(entry):
+    with _CAMERA_KEY_LOCK:
+        owned = entry.get("camera_keys", set())
+        for key in list(owned):
+            other = any(e is not entry and key in e.get("camera_keys", set())
+                        for e in _CAMERA_KEY_ENTRIES.values())
+            if not other and entry.get("keyboard") is not None:
+                try:
+                    entry["keyboard"].emit([(EV_KEY, CHAR_KEYMAP[key][0], 0)])
+                except Exception:
+                    # A blocked key-up is still owed. Keep its ownership so the
+                    # lease worker retries after the desktop becomes reachable.
+                    continue
+            owned.discard(key)
+        if owned:
+            _CAMERA_KEY_ENTRIES[id(entry)] = entry
+            entry["camera_until"] = time.monotonic() + .05
+        else:
+            _CAMERA_KEY_ENTRIES.pop(id(entry), None)
+
+
+def _camera_keys_watch():
+    global _CAMERA_KEY_WORKER
+    while True:
+        time.sleep(.05)
+        with _CAMERA_KEY_LOCK:
+            for entry in list(_CAMERA_KEY_ENTRIES.values()):
+                if entry.get("camera_until", 0) <= time.monotonic():
+                    _camera_keys_release(entry)
+            if not _CAMERA_KEY_ENTRIES:
+                _CAMERA_KEY_WORKER = None
+                return
+
+
+def _camera_key(entry, req):
+    global _CAMERA_KEY_WORKER
+    key, value = req.get("key"), req.get("v")
+    if not isinstance(key, str) or key not in ("w", "a", "s", "d") or type(value) is not int or value not in (0, 1):
+        raise ValueError("invalid camera key")
+    with _CAMERA_KEY_LOCK:
+        owned = entry.setdefault("camera_keys", set())
+        others = any(e is not entry and key in e.get("camera_keys", set())
+                     for e in _CAMERA_KEY_ENTRIES.values())
+        if value and key not in owned:
+            owned.add(key)
+            _CAMERA_KEY_ENTRIES[id(entry)] = entry
+            entry["camera_until"] = time.monotonic() + .5
+            if _CAMERA_KEY_WORKER is None:
+                _CAMERA_KEY_WORKER = threading.Thread(target=_camera_keys_watch, daemon=True)
+                _CAMERA_KEY_WORKER.start()
+            if not others:
+                entry["keyboard"].emit([(EV_KEY, CHAR_KEYMAP[key][0], 1)])
+        elif not value and key in owned:
+            if not others:
+                entry["keyboard"].emit([(EV_KEY, CHAR_KEYMAP[key][0], 0)])
+            owned.discard(key)
+        entry["camera_until"] = time.monotonic() + .5
+        if not owned:
+            _CAMERA_KEY_ENTRIES.pop(id(entry), None)
+        elif _CAMERA_KEY_WORKER is None:
+            _CAMERA_KEY_WORKER = threading.Thread(target=_camera_keys_watch, daemon=True)
+            _CAMERA_KEY_WORKER.start()
+
+
 def _release_devices(entry):
     """Demote a session that stays connected as a waiter: destroy its gamepad
     (one pad per holder — the new holder brings its own) but KEEP the mouse and
@@ -27330,8 +27746,8 @@ def _release_devices(entry):
     makes regaining control instant — re-creating them restarted the 0.5s
     enumeration-settle window, so the first swipe after a pass-back stalled
     ~500ms (measured). Mouse buttons are defensively released (a drag could be
-    mid-press at demote; keyboard frames always pair press+release, so keys
-    can never be left held)."""
+    mid-press at demote). Leased camera keys are released before promotion."""
+    _camera_keys_release(entry)
     dev = entry.get("device")
     if dev is not None:
         # Zero the pad BEFORE destroying it, for the same reason the mouse is
@@ -27420,6 +27836,8 @@ def _make_holder(entry, mock):
     # kill its own socket against an older agent. Old clients ignore the field.
     _wsend_json(entry, {"t": "hello", "dev": dev,
                         "text": _text_caps(mock),
+                        "no_pad": bool(entry.get("nopad")),
+                        "camera_keys": ["w", "a", "s", "d"],
                         "keys": sorted(set(SPECIAL_KEYS)
                                        | set(DESKTOP_CHORDS)
                                        | set(KEY_CHORDS)
@@ -27768,6 +28186,132 @@ _BOX_POP_LOCK = threading.Lock()
 _BOX_POP_AT = [0.0]                 # monotonic time of the last box-screen pop
 _BOX_POP_COOLDOWN = 5.0            # seconds; hard floor between pops
 
+
+
+
+# Temporary Xwayland cursor enlargement. The worker snapshots the original image,
+# restores it on pipe EOF/8s lease expiry, and survives long enough to restore if
+# this agent exits. No persistent settings or privileged process is involved.
+_AIR_CURSOR_WORKER = r'''import ctypes as c, json, select, sys, time
+class Image(c.Structure):
+ _fields_=[('x',c.c_short),('y',c.c_short),('width',c.c_ushort),('height',c.c_ushort),('xhot',c.c_ushort),('yhot',c.c_ushort),('serial',c.c_ulong),('pixels',c.POINTER(c.c_ulong)),('atom',c.c_ulong),('name',c.c_char_p)]
+class Cursor(c.Structure):
+ _fields_=[('version',c.c_uint),('size',c.c_uint),('width',c.c_uint),('height',c.c_uint),('xhot',c.c_uint),('yhot',c.c_uint),('delay',c.c_uint),('pixels',c.POINTER(c.c_uint))]
+desired=int(sys.argv[1]) if len(sys.argv)>1 else 192
+saved=[]; enlarged=False
+try:
+ x=c.CDLL('libX11.so.6');f=c.CDLL('libXfixes.so.3');u=c.CDLL('libXcursor.so.1')
+ x.XOpenDisplay.argtypes=[c.c_char_p];x.XOpenDisplay.restype=c.c_void_p
+ x.XFree.argtypes=[c.c_void_p];x.XSync.argtypes=[c.c_void_p,c.c_int];x.XFreeCursor.argtypes=[c.c_void_p,c.c_ulong];x.XCloseDisplay.argtypes=[c.c_void_p]
+ f.XFixesGetCursorImage.argtypes=[c.c_void_p];f.XFixesGetCursorImage.restype=c.POINTER(Image)
+ f.XFixesChangeCursorByName.argtypes=[c.c_void_p,c.c_ulong,c.c_char_p]
+ f.XFixesSetCursorName.argtypes=[c.c_void_p,c.c_ulong,c.c_char_p]
+ u.XcursorImageCreate.argtypes=[c.c_int,c.c_int];u.XcursorImageCreate.restype=c.POINTER(Cursor)
+ u.XcursorImageDestroy.argtypes=[c.POINTER(Cursor)]
+ u.XcursorImageLoadCursor.argtypes=[c.c_void_p,c.POINTER(Cursor)];u.XcursorImageLoadCursor.restype=c.c_ulong
+ def make(d,pixels,w,h,hx,hy,scale):
+  target=desired if scale>1 else max(w,h);nw=max(1,round(w*target/max(w,h)));nh=max(1,round(h*target/max(w,h)));p=u.XcursorImageCreate(nw,nh)
+  if not p: raise RuntimeError('cursor allocation')
+  q=p.contents;q.xhot=hx*nw//w;q.yhot=hy*nh//h
+  for y in range(nh):
+   for z in range(nw):q.pixels[y*nw+z]=pixels[(y*h//nh)*w+z*w//nw]
+  handle=u.XcursorImageLoadCursor(d,p);u.XcursorImageDestroy(p)
+  if not handle:raise RuntimeError('cursor loading')
+  return handle
+ for display in (b':0',b':1'):
+  d=x.XOpenDisplay(display)
+  if not d:continue
+  p=f.XFixesGetCursorImage(d)
+  if not p:x.XCloseDisplay(d);continue
+  q=p.contents;name=q.name;w=q.width;h=q.height;hx=q.xhot;hy=q.yhot
+  if not name or not (0<w<=128 and 0<h<=128):x.XFree(p);x.XCloseDisplay(d);continue
+  pixels=[q.pixels[i] for i in range(w*h)];x.XFree(p)
+  original=make(d,pixels,w,h,hx,hy,1);large=make(d,pixels,w,h,hx,hy,3)
+  f.XFixesSetCursorName(d,large,name)
+  saved.append((d,original,large,name));f.XFixesChangeCursorByName(d,large,name);x.XSync(d,0)
+  check=f.XFixesGetCursorImage(d)
+  if check:
+   enlarged = enlarged or (max(check.contents.width,check.contents.height) >= desired)
+   x.XFree(check)
+ print(json.dumps({'ok':enlarged}),flush=True)
+ deadline=time.monotonic()+8;maximum=time.monotonic()+600
+ while saved and time.monotonic()<min(deadline,maximum):
+  if select.select([sys.stdin],[],[],max(0,min(deadline,maximum)-time.monotonic()))[0]:
+   if not sys.stdin.readline():break
+   deadline=time.monotonic()+8
+except Exception:
+ print(json.dumps({'ok':False}),flush=True)
+finally:
+ for d,original,large,name in reversed(saved):
+  f.XFixesSetCursorName(d,original,name)
+  f.XFixesChangeCursorByName(d,original,name);x.XSync(d,0);x.XFreeCursor(d,large);x.XFreeCursor(d,original);x.XCloseDisplay(d)
+'''
+_AIR_CURSOR_LOCK = threading.Lock()
+_AIR_CURSOR_PROCESS = None
+_AIR_CURSOR_OWNER = None
+_AIR_CURSOR_SIZE = None
+
+def air_cursor_lease(enabled, lease, size=192):
+    global _AIR_CURSOR_PROCESS, _AIR_CURSOR_OWNER, _AIR_CURSOR_SIZE
+    import select
+    if type(enabled) is not bool or not isinstance(lease, str) or not re.fullmatch(r"[a-zA-Z0-9]{8,64}", lease):
+        raise ValueError("invalid cursor lease")
+    if type(size) is not int or size not in (128,192,256):
+        raise ValueError("invalid cursor size")
+    with _AIR_CURSOR_LOCK:
+        proc = _AIR_CURSOR_PROCESS
+        if not enabled:
+            if proc and _AIR_CURSOR_OWNER == lease:
+                try:
+                    proc.stdin.close()
+                    proc.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    return {"ok": False}
+                _AIR_CURSOR_PROCESS = None
+                _AIR_CURSOR_OWNER = None
+                _AIR_CURSOR_SIZE = None
+            return {"ok": True}
+        if proc and proc.poll() is None and _AIR_CURSOR_OWNER == lease and _AIR_CURSOR_SIZE == size:
+            try:
+                proc.stdin.write("renew\n"); proc.stdin.flush()
+                return {"ok": True}
+            except OSError:
+                pass
+        if proc:
+            try:
+                proc.stdin.close()
+                proc.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                return {"ok": False}
+        proc = subprocess.Popen([sys.executable, "-c", _AIR_CURSOR_WORKER, str(size)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True)
+        _AIR_CURSOR_PROCESS, _AIR_CURSOR_OWNER, _AIR_CURSOR_SIZE = proc, lease, size
+        try:
+            ready = select.select([proc.stdout], [], [], 3)[0]
+            result = json.loads(proc.stdout.readline()) if ready else {"ok": False}
+        except (OSError, ValueError):
+            result = {"ok": False}
+        if result.get("ok") is not True:
+            try: proc.stdin.close()
+            except OSError: pass
+            return {"ok": False}
+        return {"ok": True}
+
+def render_air_mouse_page():
+    """Static local target exercise. No credentials, remote scripts or control API."""
+    return r'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Couchside · Air Mouse setup</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0b1120;color:#e8eef9;font:22px system-ui}header{position:absolute;top:3vh;left:5vw;right:5vw;text-align:center}h1{font-size:32px;margin:0 0 12px}p{color:#a5b3ca;margin:8px}button{background:#152034;color:#e8eef9;border:1px solid #33445f;border-radius:14px;padding:12px 22px;font:inherit;cursor:pointer}#target{position:absolute;width:88px;height:88px;border-radius:50%;border:3px solid #25cdb8;background:#153a40;transform:translate(-50%,-50%);pointer-events:none;display:grid;place-items:center;font-size:38px;box-shadow:0 0 0 18px #25cdb815}footer{position:absolute;bottom:3vh;width:100%;text-align:center}#result{color:#25cdb8}#close{position:absolute;right:20px;top:16px}</style>
+<header><h1>Air Mouse · four-target setup</h1><p id="instruction">On your phone, use Quick calibrate while holding still. Turn Air Mouse on.</p><p>Move the cursor onto each target, then tap Confirm target on your phone.</p><p id="result" aria-live="polite">Target 1 of 4</p></header><button id="close">Exit</button><div id="target" aria-hidden="true">+</div>
+<footer><p>Point the phone toward the TV, screen facing up (Remote grip). Use Speed to tune movement.</p><p>Hold still to pause. Recenter stops motion so you can comfortably regrip; it does not move the cursor.</p><button id="restart">Start again</button> <button id="full">Full screen</button></footer>
+<script>
+'use strict';
+const spots=[[.25,.36],[.75,.36],[.75,.67],[.25,.67]], target=document.querySelector('#target'), result=document.querySelector('#result');let step=0,errors=[];
+function place(){target.style.left=spots[Math.min(step,3)][0]*100+'vw';target.style.top=spots[Math.min(step,3)][1]*100+'vh'}
+function reset(){step=0;errors=[];target.hidden=false;target.style.display='grid';result.textContent='Target 1 of 4';place()}
+document.addEventListener('click',e=>{if(e.target.closest('button')||step>=4)return;const p=spots[step];errors.push(Math.hypot(e.clientX-innerWidth*p[0],e.clientY-innerHeight*p[1])/Math.min(innerWidth,innerHeight));step++;if(step===4){target.style.display='none';const mean=errors.reduce((a,b)=>a+b,0)/4;result.textContent=mean<.05?'Four targets complete · accuracy looks good.':'Four targets complete · try a slower Speed and repeat for more precision.';document.querySelector('#instruction').textContent='Now hold still and check for drift. If it drifts, turn Air Mouse off and Quick calibrate again.'}else{result.textContent='Target '+(step+1)+' of 4';place()}});
+document.querySelector('#restart').onclick=reset;document.querySelector('#full').onclick=()=>{if(document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(()=>{})};document.querySelector('#close').onclick=()=>{window.close();document.querySelector('#instruction').textContent='Test finished. Turn Air Mouse off on your phone, then close this browser or return to Steam.';target.style.display='none';step=4};document.addEventListener('keydown',e=>{if(e.key==='Escape'){target.style.display='none';step=4;result.textContent='Test stopped. Turn Air Mouse off on your phone.'}});reset();
+</script></html>'''
 
 def pair_show_on_box(port):
     """Open the loopback /pair page on the BOX'S own screen so the PIN is
@@ -28517,6 +29061,13 @@ class Handler(BaseHTTPRequestHandler):
                 # self-auths (?token=), then relays opaque SDP/ICE to the portal
                 # helper's webrtcbin. Absent module / no H.264 -> degrades closed.
                 self._handle_webrtc_ws(parsed, started)
+                return
+
+            if path == "/air-mouse":
+                if not self._is_loopback() or not self._host_header_is_local():
+                    self._send(403, {"error": "forbidden"}, started)
+                    return
+                self._send_html(200, render_air_mouse_page(), started)
                 return
 
             if path == "/pair":
@@ -29575,6 +30126,40 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(401, {"error": "unauthorized"}, started)
                 return
 
+            if path == "/api/air-mouse/cursor":
+                self.close_connection = True
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if self.headers.get("Transfer-Encoding") or not 0 < length <= 256:
+                        raise ValueError("invalid body length")
+                    req = json.loads(self.rfile.read(length))
+                    if not isinstance(req, dict): raise ValueError("invalid body")
+                    result = air_cursor_lease(req.get("enabled"), req.get("lease"), req.get("size",192))
+                except (ValueError, TypeError):
+                    self._send(400, {"error": "invalid cursor request"}, started)
+                    return
+                self._send(200, result, started)
+                return
+
+            if path == "/api/air-mouse/show":
+                # Fixed local URL only; authenticated callers cannot supply a URL.
+                # Close because this action does not consume a request body.
+                self.close_connection = True
+                with _BOX_POP_LOCK:
+                    now = time.monotonic()
+                    if now - _BOX_POP_AT[0] < _BOX_POP_COOLDOWN:
+                        self._send(429, {"error": "Please wait before opening setup again"}, started)
+                        return
+                    _BOX_POP_AT[0] = now
+                try:
+                    pair_show_on_box_url("http://localhost:%d/air-mouse" % self.port)
+                except Exception:
+                    self._send(503, {"error": "Could not open the on-box browser"}, started)
+                    return
+                self._send(200, {"ok": True, "requested": True}, started)
+                return
+
+
             # POST /api/ticket[?once=1] — mint a short-lived ticket the app uses in
             # ?ticket= on un-pinnable <Image> (cover art) / upload requests, so the
             # real token never rides those cleartext URLs on a TLS box. Reachable
@@ -29977,13 +30562,19 @@ class Handler(BaseHTTPRequestHandler):
                 strip_name = req.get("strip")
                 brightness = req.get("brightness")
                 if self.mock:
-                    if not isinstance(theme_id, str) or theme_id not in LED_THEMES:
+                    if not isinstance(theme_id, str) or (theme_id not in LED_THEMES and theme_id != "saber_power"):
                         self._send(404, {"error": "unknown theme"}, started)
                         return
                     ms = _led_strips([l["name"] for l in MOCK_LEDS if l["writable"]])
                     if not isinstance(strip_name, str) or strip_name not in ms:
                         self._send(404, {"error": "unknown strip"}, started)
                         return
+                    if theme_id == "saber_power":
+                        if _MOCK_FX.get("strip:" + strip_name, {}).get("theme") == "crimson_saber":
+                            _MOCK_FX.pop("strip:" + strip_name, None)
+                            self._send(200, {"ok": True, "strip": strip_name, "theme": theme_id}, started)
+                            return
+                        theme_id = "crimson_saber"
                     _MOCK_FX["strip:" + strip_name] = {"effect": "sequence",
                         "theme": theme_id, "brightness": brightness if _is_pct(brightness) else 100}
                     self._send(200, {"ok": True, "strip": strip_name,
@@ -30476,6 +31067,19 @@ class Handler(BaseHTTPRequestHandler):
             # POST /api/tv/volume: absolute volume {"level": 0-100, "target":
             # "box"|"tv"}. Box converges via media-key steps (Game Mode OSD),
             # TV via the RS-232 closed loop. Checked before /api/tv/<op>.
+            if path == "/api/tv/webos/pointer":
+                if not webos_available():
+                    self._send(404, {"error": "LG TV not configured"}, started)
+                    return
+                try:
+                    req = json.loads(body.decode("utf-8")) if body else {}
+                    result = real_webos_pointer(req)
+                except (ValueError, TypeError, UnicodeDecodeError):
+                    self._send(400, {"error": "invalid TV pointer request"}, started)
+                    return
+                self._send(200, result, started)
+                return
+
             if path == "/api/tv/volume":
                 try:
                     req = json.loads(body.decode("utf-8")) if body else {}
@@ -32133,6 +32737,7 @@ class Handler(BaseHTTPRequestHandler):
             self._gamepad_cleanup(entry)
 
     def _gamepad_cleanup(self, entry):
+        _camera_keys_release(entry)
         """Remove a dead session; if it held control, promote a waiter (prefer
         one that requested). Runs from the session's own thread on exit."""
         global GAMEPAD_HOLDER
@@ -32340,6 +32945,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_control(entry, t)
         # Input frames only from the holder; a waiter's input is ignored.
         if not entry.get("held"):
+            return True
+        if t == "kh":
+            try:
+                if entry.get("keyboard") is None:
+                    entry["keyboard"] = _shared_keyboard(self.mock)
+                _camera_key(entry, msg)
+            except (ValueError, TypeError, OSError):
+                _camera_keys_release(entry)
+                _wsend_json(entry, {"t": "camera_error", "msg": "Camera keys unavailable"})
+            return True
+        if t == "tvp":
+            # Authenticated holder only. Never replay uncertain TV movement.
+            if webos_available():
+                try:
+                    result = real_webos_pointer(msg)
+                    if not result["ok"]:
+                        _wsend_json(entry, {"t": "tvp_error", "msg": "TV pointer unavailable"})
+                except (ValueError, TypeError):
+                    _wsend_json(entry, {"t": "tvp_error", "msg": "Invalid TV pointer frame"})
             return True
         # ABSOLUTE pointer (remote-desktop P2) rides the opt-in portal module, a
         # SEPARATE channel from the uinput mouse. Additive + tolerant: an absent/
