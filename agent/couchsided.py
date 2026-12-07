@@ -4939,6 +4939,8 @@ def real_action(action_id):
         except Exception as e:
             print("[session] arm before %s failed: %s" % (action_id, str(e)[:120]),
                   flush=True)
+    if action_id == "suspend":
+        _saber_before_suspend()
     if spec["detached"]:
         proc = subprocess.Popen(
             spec["cmd"], env=env,
@@ -6912,7 +6914,7 @@ def _led_restore():
                     apply_strip_sequence(
                         prefix, fr, min(60000, max(30, hold)),
                         st.get("brightness") if _is_pct(st.get("brightness")) else 100,
-                        bool(st.get("loop", True)), hh)
+                        bool(st.get("loop", True)), hh, theme=st.get("theme"))
                 except OSError:
                     pass
             continue
@@ -7497,6 +7499,228 @@ def _validate_playtime_cfg(req):
     return cfg, None
 
 
+_SABER_IGNITION_SECONDS = 0.95
+_saber_audio_process = None
+
+
+def _saber_sound(cue):
+    """Called under the sequence lock; a new blade transition replaces the last cue."""
+    global _saber_audio_process
+    path = os.path.expanduser("~/.local/share/couchside/crimson-saber/" + cue + ".wav")
+    if not os.path.isfile(path):
+        return
+    env = os.environ.copy()
+    env.setdefault("XDG_RUNTIME_DIR", XDG_RUNTIME_DIR)
+    try:
+        if _saber_audio_process and _saber_audio_process.poll() is None:
+            _saber_audio_process.terminate()
+        _saber_audio_process = subprocess.Popen(
+            ["/usr/bin/paplay", "--latency-msec=30", "--client-name=Couchside",
+             "--stream-name=Crimson Saber " + cue, path], env=env)
+        threading.Thread(target=_saber_audio_process.wait, daemon=True).start()
+    except OSError as exc:
+        print("[leds] saber audio unavailable:", exc, file=sys.stderr)
+
+
+_SABER_TOGGLE_LOCK = threading.Lock()
+_saber_watch_thread = None
+
+
+def _saber_before_suspend(steam_menu=False):
+    with _SEQ_LOCK:
+        blades = [spec for spec in _SEQ_ACTIVE.values()
+                  if spec.get("theme") == "crimson_saber" and not spec.get("saber_sleeping")]
+        if not blades:
+            return
+        token = object()
+        for spec in blades:
+            spec["sleep_request"] = token
+
+    def recover():
+        # A denied or cancelled suspend must not leave a powered-on blade dark.
+        with _SEQ_LOCK:
+            for spec in _SEQ_ACTIVE.values():
+                if spec.get("sleep_request") is token:
+                    spec.pop("sleep_request")
+                    spec.pop("saber_sleeping", None)
+                    _saber_restart(spec, time.monotonic())
+
+    timer = threading.Timer(8, recover)
+    timer.daemon = True
+    timer.start()
+    if steam_menu:
+        print("[leds] retracting before Steam menu suspend", flush=True)
+        _saber_retract(cue="deactivation-menu", seconds=0.68)
+        return
+    _saber_prepare_sleep(True)
+    time.sleep(0.25)  # Allow HDMI receiver buffering before the TV gets standby.
+
+
+def _saber_prepare_sleep(sleeping):
+    if not sleeping:
+        with _SEQ_LOCK:
+            for spec in _SEQ_ACTIVE.values():
+                if spec.pop("saber_sleeping", False):
+                    _saber_restart(spec, time.monotonic())
+                    spec["sleep_offset"] = _saber_sleep_offset()
+        return
+
+    _saber_retract()
+
+
+def _saber_retract(strip=None, cue="deactivation", seconds=_SABER_IGNITION_SECONDS):
+    with _SEQ_LOCK:
+        blades = [(prefix, spec, _seq_compute_frame(spec, time.monotonic()))
+                  for prefix, spec in _SEQ_ACTIVE.items()
+                  if (strip is None or strip == prefix)
+                  and spec.get("theme") == "crimson_saber" and not spec.get("saber_sleeping")]
+        if not blades:
+            return
+        for _, spec, _ in blades:
+            spec["saber_sleeping"] = True
+        _saber_sound(cue)
+        audio = _saber_audio_process
+    start = time.monotonic()
+    while True:
+        progress = min(1.0, (time.monotonic() - start) / seconds)
+        with _SEQ_LOCK:
+            for prefix, spec, frame in blades:
+                if _SEQ_ACTIVE.get(prefix) is spec:
+                    # Index zero is the physical right-hand tip.
+                    cutoff = len(frame) * progress
+                    _seq_paint(spec, [
+                        {k: round(v * min(1.0, i + 1 - cutoff)) for k, v in cell.items()}
+                        if cell and i + 1 > cutoff else None for i, cell in enumerate(frame)])
+        if progress >= 1:
+            break
+        time.sleep(_SEQ_TICK)
+    if audio:
+        try:
+            audio.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _saber_monitor_steam_menu(Gio, path, callback):
+    # The Gaming Mode UI logs successful preparation immediately before its
+    # 900 ms (or longer) animation timer. logind's notification is later.
+    marker = b"SteamUI: INFO: SuspendResume: PrepareForSystemSuspend succeeded"
+    try:
+        st = os.stat(path)
+        inode, pos = st.st_ino, st.st_size
+    except FileNotFoundError:
+        inode, pos = None, 0
+    partial = b""
+    monitor = Gio.File.new_for_path(path).monitor_file(Gio.FileMonitorFlags.NONE, None)
+    monitor.set_rate_limit(5)
+
+    def changed(*unused):
+        nonlocal inode, pos, partial
+        try:
+            with open(path, "rb") as log:
+                st = os.fstat(log.fileno())
+                if st.st_ino != inode or st.st_size < pos:
+                    inode, pos, partial = st.st_ino, 0, b""
+                log.seek(max(pos, st.st_size - 131072))
+                chunk = log.read()
+                pos = log.tell()
+        except OSError:
+            return
+        if not chunk:
+            return
+        lines = (partial + chunk).split(b"\n")
+        partial = lines.pop()[-512:]
+        if any(line.rstrip(b"\r").endswith(marker) for line in lines):
+            callback()
+
+    monitor.connect("changed", changed)
+    return monitor
+
+
+def _saber_watch_sleep():
+    # A logind delay inhibitor lets the final frame land before the kernel freezes
+    # userspace. It must be released on PrepareForSleep(true), then renewed on wake.
+    try:
+        from gi.repository import Gio, GLib
+    except ImportError:
+        return
+    service = "org.freedesktop.login1"
+    path = "/org/freedesktop/login1"
+    interface = service + ".Manager"
+    context = GLib.MainContext.new()
+    context.push_thread_default()
+    inhibitor = None
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+
+        def arm():
+            reply, fds = bus.call_with_unix_fd_list_sync(
+                service, path, interface, "Inhibit",
+                GLib.Variant("(ssss)", ("sleep", "Couchside", "Retract Crimson Saber", "delay")),
+                GLib.VariantType.new("(h)"), Gio.DBusCallFlags.NONE, 2000, None, None)
+            return fds.get(reply.unpack()[0])
+
+        def transition(connection, sender, object_path, iface, signal, params, data):
+            nonlocal inhibitor
+            sleeping, = params.unpack()
+            if sleeping:
+                with _SEQ_LOCK:
+                    for spec in _SEQ_ACTIVE.values():
+                        spec.pop("sleep_request", None)
+            try:
+                if not sleeping and inhibitor is None:
+                    inhibitor = arm()
+            finally:
+                try:
+                    _saber_prepare_sleep(sleeping)
+                finally:
+                    if sleeping and inhibitor is not None:
+                        os.close(inhibitor)
+                        inhibitor = None
+
+        sub = bus.signal_subscribe(service, interface, "PrepareForSleep", path, None,
+                                   Gio.DBusSignalFlags.NONE, transition, None)
+        menu_monitor = None
+        try:
+            inhibitor = arm()
+            try:
+                menu_monitor = _saber_monitor_steam_menu(
+                    Gio, _OSK_LOG, lambda: _saber_before_suspend(steam_menu=True))
+            except (OSError, GLib.Error) as exc:
+                print("[leds] Steam menu sleep cue unavailable:", exc, file=sys.stderr)
+            GLib.MainLoop.new(context, False).run()
+        finally:
+            if menu_monitor:
+                menu_monitor.cancel()
+            bus.signal_unsubscribe(sub)
+    except (GLib.Error, OSError) as exc:
+        print("[leds] sleep retraction unavailable:", exc, file=sys.stderr)
+    finally:
+        if inhibitor is not None:
+            os.close(inhibitor)
+        context.pop_thread_default()
+
+
+def _saber_sleep_offset():
+    # Linux boottime advances through suspend while monotonic pauses.
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+    return 0.0
+
+
+def _saber_restart(spec, now):
+    spec["t0"] = now
+    spec["ignition_sound_pending"] = True
+    for key in ("_canary", "_dark", "_miss", "_hit", "_down", "_probe_at"):
+        spec.pop(key, None)
+
+
+def _saber_check_wake(spec, now, offset):
+    if offset - spec["sleep_offset"] > 0.1:
+        _saber_restart(spec, now)
+    spec["sleep_offset"] = offset
+
+
 def _seq_compute_frame(spec, now):
     """The per-LED frame for this strip animation at time `now`, or None if there's
     nothing to draw. Pure time+geometry -> colour; performs no writes so it stays
@@ -7505,6 +7729,12 @@ def _seq_compute_frame(spec, now):
     n = len(members)
     t = now - spec["t0"]
     e = spec["effect"]
+    if spec.get("theme") == "crimson_saber" and 0 <= t < _SABER_IGNITION_SECONDS:
+        # Advance one continuous leading edge from the left-hand emitter.
+        front = n - n * t / _SABER_IGNITION_SECONDS
+        return [{k: round(v * min(1.0, i + 1 - front)) for k, v in cell.items()}
+                if i + 1 > front and cell else None
+                for i, cell in enumerate(spec["frames"][0])]
     if e in _LED_METERS:
         return _seq_meter_frame(spec, now)
     if e == "playtime":
@@ -7765,6 +7995,12 @@ def _seq_loop():
             with _SEQ_LOCK:
                 if _SEQ_ACTIVE.get(prefix) is not spec:
                     continue
+                if spec.get("theme") == "crimson_saber":
+                    if spec.get("saber_sleeping"):
+                        continue
+                    _saber_check_wake(spec, now, _saber_sleep_offset())
+                    if spec.pop("ignition_sound_pending", False):
+                        _saber_sound("ignition")
                 _seq_render(spec, now)
             due = min(due, now + _seq_next_delay(spec, now))
         for prefix, spec in active:
@@ -7834,10 +8070,12 @@ def _seq_start(prefix, members, effect, color, speed, brightness, reverse=False,
     _seq_ensure_thread()
 
 
-def _seq_stop(prefix):
+def _seq_stop(prefix, power_off=False):
     """Stop any agent animation on `prefix` (leaves its last frame lit)."""
     with _SEQ_LOCK:
-        _SEQ_ACTIVE.pop(prefix, None)
+        previous = _SEQ_ACTIVE.pop(prefix, None)
+        if power_off and previous and previous.get("theme") == "crimson_saber" and not previous.get("saber_sleeping"):
+            _saber_sound("deactivation")
 
 
 def apply_strip_effect(prefix, effect, color, speed, brightness, reverse=False,
@@ -7898,7 +8136,7 @@ def apply_strip_effect(prefix, effect, color, speed, brightness, reverse=False,
         _led_state_save()
         return {"ok": True, "strip": prefix, "active": active}
     # A firmware / manual effect supersedes any running agent animation here.
-    _seq_stop(prefix)
+    _seq_stop(prefix, power_off=effect == "off")
 
     try:
         if effect == "off":
@@ -7963,7 +8201,7 @@ def apply_strip_effect(prefix, effect, color, speed, brightness, reverse=False,
 _SEQ_MAX_FRAMES = 64          # cap on a custom sequence's frame count (bounds memory)
 
 
-def apply_strip_sequence(prefix, frames, hold_ms, brightness, loop=True, holds=None):
+def apply_strip_sequence(prefix, frames, hold_ms, brightness, loop=True, holds=None, theme=None):
     """Play a custom TIMED SEQUENCE of per-LED frames on the strip (agent-rendered):
     the general form behind the app's alternate-colour feature (2 frames) and the
     N-frame editor. `frames` is validated per-LED colour DATA; the render thread
@@ -8007,6 +8245,14 @@ def apply_strip_sequence(prefix, frames, hold_ms, brightness, loop=True, holds=N
             "hold_ms": int(hold_ms), "holds": hnorm, "loop": bool(loop), "brightness": b,
             "color": {"r": 255, "g": 255, "b": 255}, "speed": 50,
             "t0": time.monotonic(), "raws": raws}
+        if theme == "crimson_saber":
+            global _saber_watch_thread
+            if _saber_watch_thread is None or not _saber_watch_thread.is_alive():
+                _saber_watch_thread = threading.Thread(target=_saber_watch_sleep, daemon=True)
+                _saber_watch_thread.start()
+            _SEQ_ACTIVE[prefix]["theme"] = theme
+            _SEQ_ACTIVE[prefix]["ignition_sound_pending"] = True
+            _SEQ_ACTIVE[prefix]["sleep_offset"] = _saber_sleep_offset()
     _seq_ensure_thread()
     with _FX_LOCK:
         for m in members:
@@ -8014,6 +8260,8 @@ def apply_strip_sequence(prefix, frames, hold_ms, brightness, loop=True, holds=N
         _LED_PERSIST["strip:" + prefix] = {"effect": "sequence", "frames": norm,
                                            "hold_ms": int(hold_ms), "holds": hnorm,
                                            "loop": bool(loop), "brightness": b}
+        if theme == "crimson_saber":
+            _LED_PERSIST["strip:" + prefix]["theme"] = theme
     _led_state_save()
     active = {"effect": "sequence", "frames": len(norm),
               "hold_ms": int(hold_ms), "loop": bool(loop), "brightness": b}
@@ -8164,8 +8412,25 @@ def _theme_police(n):
     return [a, b], [110, 110]
 
 
+def _theme_crimson_saber(n):
+    """Powered blade behind a red diffuser, with the left-hand emitter at the highest strip index."""
+    frames = []
+    for step in range(32):
+        phase = math.tau * step / 32
+        hum = round(3 * math.sin(phase))
+        frame = []
+        for i in range(n):
+            position = (n - 1 - i) / max(1, n - 1)
+            emitter = max(0.0, 1.0 - 4.0 * position)
+            red = 224 + round(12 * emitter) + hum
+            frame.append((red, round(5 + 23 * emitter), round(2 + 6 * emitter)))
+        frames.append(frame)
+    return frames, [60] * len(frames)
+
+
 # Frozen: id -> (label, generator). A request only ever indexes this by id.
 LED_THEMES = {
+    "crimson_saber": ("Crimson Saber", _theme_crimson_saber),
     "portal":      ("Portal", _theme_portal),
     "rainbowflow": ("Rainbow River", _theme_rainbowflow),
     "heartbeat":   ("Heartbeat", _theme_heartbeat),
@@ -8174,6 +8439,7 @@ LED_THEMES = {
 # Preview accent for the app's picker chip (a representative colour), so the app
 # needn't know each theme's internals. Additive; unknown ids just get no accent.
 LED_THEME_ACCENTS = {
+    "crimson_saber": {"r": 246, "g": 16, "b": 6},
     "portal": {"r": 255, "g": 95, "b": 0},
     "rainbowflow": {"r": 0, "g": 200, "b": 120},
     "heartbeat": {"r": 255, "g": 0, "b": 0},
@@ -8185,13 +8451,22 @@ def leds_theme_catalog():
     """The theme list for GET /api/leds/themes (app picker). Order is stable."""
     return [{"id": k, "label": LED_THEMES[k][0],
              "accent": LED_THEME_ACCENTS.get(k)}
-            for k in LED_THEMES]
+            for k in LED_THEMES] + [{"id": "saber_power", "label": "Activate / Deactivate Saber",
+                                  "accent": LED_THEME_ACCENTS["crimson_saber"]}]
 
 
 def apply_led_theme(theme_id, prefix, brightness):
     """Generate a built-in theme sized to the strip and play it. theme_id is a
     frozen-dict key; the generator's output is colour DATA re-validated by
     apply_strip_sequence. None -> 404 (unknown theme or strip)."""
+    if theme_id == "saber_power" and isinstance(prefix, str):
+        with _SABER_TOGGLE_LOCK:
+            with _SEQ_LOCK:
+                active = _SEQ_ACTIVE.get(prefix, {}).get("theme") == "crimson_saber"
+            if active:
+                _saber_retract(prefix)
+                return apply_strip_effect(prefix, "off", None, None, brightness)
+            return apply_led_theme("crimson_saber", prefix, brightness)
     if not isinstance(theme_id, str) or theme_id not in LED_THEMES:
         return None
     if not isinstance(prefix, str):
@@ -8210,7 +8485,7 @@ def apply_led_theme(theme_id, prefix, brightness):
                for c in fr] for fr in frames]
     b = brightness if _is_pct(brightness) else 100
     return apply_strip_sequence(prefix, frames, holds[0] if holds else 120, b,
-                                loop=True, holds=holds)
+                                loop=True, holds=holds, theme=theme_id)
 
 
 def _validate_sequence_body(req):
@@ -29977,13 +30252,19 @@ class Handler(BaseHTTPRequestHandler):
                 strip_name = req.get("strip")
                 brightness = req.get("brightness")
                 if self.mock:
-                    if not isinstance(theme_id, str) or theme_id not in LED_THEMES:
+                    if not isinstance(theme_id, str) or (theme_id not in LED_THEMES and theme_id != "saber_power"):
                         self._send(404, {"error": "unknown theme"}, started)
                         return
                     ms = _led_strips([l["name"] for l in MOCK_LEDS if l["writable"]])
                     if not isinstance(strip_name, str) or strip_name not in ms:
                         self._send(404, {"error": "unknown strip"}, started)
                         return
+                    if theme_id == "saber_power":
+                        if _MOCK_FX.get("strip:" + strip_name, {}).get("theme") == "crimson_saber":
+                            _MOCK_FX.pop("strip:" + strip_name, None)
+                            self._send(200, {"ok": True, "strip": strip_name, "theme": theme_id}, started)
+                            return
+                        theme_id = "crimson_saber"
                     _MOCK_FX["strip:" + strip_name] = {"effect": "sequence",
                         "theme": theme_id, "brightness": brightness if _is_pct(brightness) else 100}
                     self._send(200, {"ok": True, "strip": strip_name,

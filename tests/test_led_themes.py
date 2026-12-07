@@ -57,6 +57,31 @@ for n in (1, 2, 8, 30, 60, 144):
         check("%s n=%d cells valid RGB/None" % (tid, n), ok_cells, True)
         check("%s n=%d holds one int per frame in range" % (tid, n), ok_holds, True)
 
+# The translucent blade must stay lit across its full length, including the loop seam.
+saber, holds = cs.LED_THEMES["crimson_saber"][1](16)
+check("saber keeps a red floor under the shimmer",
+      all(r >= 200 and g < 32 and b < 12 for frame in saber for r, g, b in frame), True)
+check("saber emitter is warmer than the tip", all(f[-1][1] > f[0][1] for f in saber), True)
+check("red channel animates through a red filter", len({f[-1][0] for f in saber}) > 4, True)
+check("idle glow varies in unison across the blade", all(
+    len({c[0] - d[0] for c, d in zip(frame, saber[0])}) == 1 for frame in saber), True)
+check("red changes smoothly including wraparound", all(
+    abs(c[0] - d[0]) <= 7 for a, b in zip(saber, saber[1:] + saber[:1])
+    for c, d in zip(a, b)), True)
+
+spec = {"theme": "crimson_saber", "effect": "sequence", "members": list(range(17)),
+        "frames": [[{"r": 224, "g": 5, "b": 2}] * 17], "speed": 50,
+        "color": {}, "t0": 1.0, "sleep_offset": 20.0}
+cs._saber_check_wake(spec, 50.0, 26.0)
+check("wake arms ignition sound", spec.pop("ignition_sound_pending"), True)
+check("wake begins dark", cs._seq_compute_frame(spec, 50.0), [None] * 17)
+check("half ignition lights the hilt side", [bool(c) for c in
+      cs._seq_compute_frame(spec, 50.475)], [False] * 8 + [True] * 9)
+cs._saber_check_wake(spec, 52.0, 26.0)
+check("steady glow does not rearm sound", "ignition_sound_pending" in spec, False)
+check("ignition runs once per wake", (spec["t0"], cs._seq_compute_frame(spec, 52.0)),
+      (50.0, spec["frames"][0]))
+
 # --- 3. deterministic -------------------------------------------------------
 print("3. same theme renders identically (flicker is a hash, not random)")
 for tid, (_l, gen) in cs.LED_THEMES.items():
@@ -68,7 +93,7 @@ for tid, (_l, gen) in cs.LED_THEMES.items():
 print("4. catalog == generators")
 cat = cs.leds_theme_catalog()
 check("catalog ids == LED_THEMES keys",
-      [c["id"] for c in cat], list(cs.LED_THEMES))
+      [c["id"] for c in cat], list(cs.LED_THEMES) + ["saber_power"])
 check("every catalog row has a label",
       all(isinstance(c.get("label"), str) and c["label"] for c in cat), True)
 
@@ -80,7 +105,7 @@ try:
     applied = []
     cs._led_strips = lambda names=None: {"rgb": ["rgb0", "rgb1", "rgb2", "rgb3"]}
     cs.apply_strip_sequence = (lambda prefix, frames, hold_ms, brightness, loop=True,
-                               holds=None: applied.append((prefix, len(frames), len(frames[0]))) or
+                               holds=None, theme=None: applied.append((prefix, len(frames), len(frames[0]))) or
                                {"ok": True, "strip": prefix})
 
     # unknown / bad theme ids -> None, nothing applied
