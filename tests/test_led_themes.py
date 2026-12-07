@@ -20,6 +20,9 @@ generates a strip-SIZED sequence and plays it. This pins:
 import importlib.util
 import os
 import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location(
@@ -81,6 +84,50 @@ cs._saber_check_wake(spec, 52.0, 26.0)
 check("steady glow does not rearm sound", "ignition_sound_pending" in spec, False)
 check("ignition runs once per wake", (spec["t0"], cs._seq_compute_frame(spec, 52.0)),
       (50.0, spec["frames"][0]))
+
+# Steam menu events may be split across writes or rotate with the Steam log.
+marker = b"SteamUI: INFO: SuspendResume: PrepareForSystemSuspend succeeded\r\n"
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "steam.log"
+    path.write_bytes(marker)
+    events = cs._saber_menu_events(path)
+    check("ignore old menu requests", next(events), False)
+    with path.open("ab") as log:
+        log.write(marker[:20])
+    check("wait for a complete menu event", next(events), False)
+    with path.open("ab") as log:
+        log.write(marker[20:])
+    check("detect menu request", next(events), True)
+    check("handle each menu request once", next(events), False)
+    path.rename(path.with_suffix(".old"))
+    path.write_bytes(marker)
+    check("follow rotated log", next(events), True)
+
+# Replay gdbus monitor output through a pipe, without suspending the test host.
+rfd, wfd = os.pipe()
+stream = os.fdopen(rfd, "rb")
+with os.fdopen(wfd, "wb") as writer:
+    writer.write(b"Monitoring signals on object\n"
+                 b"/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (true,)\n"
+                 b"/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (false,)\n")
+monitor = mock.Mock(stdout=stream)
+before, after = mock.Mock(), mock.Mock()
+seen = []
+blade = {"theme": "crimson_saber", "sleep_request": object()}
+
+def transition(sleeping):
+    seen.append(sleeping)
+    if not sleeping:
+        cs._SEQ_ACTIVE.clear()
+
+with mock.patch.dict(cs._SEQ_ACTIVE, {"strip": blade}, clear=True), \
+     mock.patch.object(cs, "_saber_prepare_sleep", side_effect=transition), \
+     mock.patch.object(cs.subprocess, "Popen", side_effect=[monitor, before, after]):
+    cs._saber_watch_sleep()
+check("received sleep and wake", seen, [True, False])
+check("sleep consumed pending cancellation timer token", "sleep_request" in blade, False)
+check("released inhibitor before sleep and on deselection",
+      (before.stdin.close.call_count, after.stdin.close.call_count), (1, 1))
 
 # --- 3. deterministic -------------------------------------------------------
 print("3. same theme renders identically (flicker is a hash, not random)")

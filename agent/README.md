@@ -476,4 +476,4 @@ For sound, place your own WAV files under `~/.local/share/couchside/crimson-sabe
 | `deactivation.wav` | Manual retraction and Couchside suspend. The blade retracts over 0.95 seconds. |
 | `deactivation-menu.wav` | Steam power-menu retraction. Use a roughly 0.66-second closing clip to fit the menu animation. |
 
-SteamOS sleep integration uses logind and Python GObject bindings. The early Steam menu cue follows the successful suspend-preparation event in the Steam UI log.
+SteamOS sleep integration uses logind via the system gdbus and systemd-inhibit tools. The early Steam menu cue follows the successful suspend-preparation event in the Steam UI log.
