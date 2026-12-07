@@ -85,6 +85,11 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 for f in "${files[@]}"; do cp "$agent/$f" "$tmp/$f"; done
 
+for cue in ignition deactivation deactivation-menu; do
+    cp "$agent/crimson-saber/$cue.wav" "$tmp/$cue.wav"
+    files+=("$cue.wav")
+done
+
 # Windows agent files, flattened into the same signed set so install.ps1 can
 # fetch a PINNED, MAINTAINER-SIGNED agent from the release instead of raw main.
 # (Live on couchside.tv/install.ps1's download base = releases/latest/download.)
