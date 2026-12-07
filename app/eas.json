@@ -41,6 +41,7 @@
       }
     },
     "production": {
+      "env": { "EXPO_PUBLIC_STORE_EDITION": "1" },
       "autoIncrement": true
     },
     "tf-local": {

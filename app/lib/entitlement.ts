@@ -322,6 +322,8 @@ export async function revalidateWithStore(local: Entitlement): Promise<Entitleme
       unlockedByFallback: false,
     };
   }
+  // Official builds keep the local trial or purchase when billing is offline.
+  if (process.env.EXPO_PUBLIC_STORE_EDITION === '1') return local;
   if (result.state === 'unavailable') {
     return {
       state: 'purchased',
