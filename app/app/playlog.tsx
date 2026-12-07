@@ -1,3 +1,4 @@
+import { withForeverUnlock } from '@/components/Gated';
 /**
  * Playlog — a dedicated page to manage the game backlog: the ordered queue of
  * games you want to play next. (Spec: docs/memory/project_game-backlog.md.)
@@ -82,7 +83,7 @@ const ROW_DEFAULT_H = 84;
  *  grip's active pan responder — the drag would then never track the finger. */
 const DragKeyContext = createContext<string | null>(null);
 
-export default function PlaylogScreen() {
+function PlaylogScreen() {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
@@ -567,3 +568,5 @@ const makeStyles = (t: Palette) =>
     controls: { flexDirection: 'row', alignItems: 'center', gap: 2 },
     ctrl: { padding: 8, alignItems: 'center', justifyContent: 'center' },
   });
+
+export default withForeverUnlock(PlaylogScreen);

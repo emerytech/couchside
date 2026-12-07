@@ -1,6 +1,7 @@
 import { PadGuidanceContext } from '@/components/PadGuidanceContext';
 import { TabSwipeContext } from '@/components/TabSwipeContext';
 import { useLicenseActivation } from '@/hooks/useLicenseActivation';
+import { View, type ColorValue } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, Tabs, useSegments, useRootNavigationState } from 'expo-router';
 import { currentStep, isFinalStep, tourLink } from '@/lib/tour';
@@ -8,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useCapsSync } from '@/hooks/useCapsSync';
 import { hapticSelection } from '@/lib/haptics';
+import { useEntitlement } from '@/lib/EntitlementContext';
 import { useImmersive } from '@/lib/immersive';
 import { setPref, usePref, usePrefsReady } from '@/lib/prefs';
 import { airMouseIntroState } from '@/lib/airMouseIntro';
@@ -39,11 +41,14 @@ export default function TabLayout() {
   const activation = useLicenseActivation();
   const { boxes, activeBox, ready } = useBoxes();
   const landingTab = usePref('landingTab');
+  const { entitlement, ready: entitlementReady } = useEntitlement();
+  const basic = entitlement.state === 'expired';
   // REMOTE-ONLY MODE: the app is just a smart-TV remote, no box anywhere. Every
   // box tab is hidden and the Remote tab (which talks to the TV directly, see
   // lib/tvdirect/) takes over. A pref rather than derived state, so a box owner
   // can flip to it while the box is off and flip back without the box answering.
-  const remoteOnly = usePref('remoteOnlyMode');
+  const remoteOnlyPref = usePref('remoteOnlyMode');
+  const remoteOnly = !basic && remoteOnlyPref;
   // Landscape gamepad: the tab bar is the thing that was cutting off the d-pad's
   // DOWN arrow, so hiding it is both the feature and half the bug fix. Derived
   // from state here rather than set imperatively from pad.tsx, so there is no
@@ -104,7 +109,7 @@ export default function TabLayout() {
     }
   }, [ready, tvsReady, prefsReady, airMouseIntroDone, boxes.length, tvs.length]);
   const tourEnabled = usePref('featureTour');
-  const tour = useFeatureTour(boxes.length > 0, tourEnabled && !activation);
+  const tour = useFeatureTour(boxes.length > 0, tourEnabled && entitlementReady && !basic && !activation);
   const thanksVisible = useTourThanks();
   // Offer the new first-run flow to people who were already set up before it
   // existed — the exact mirror of the fleet guard, which refuses to force it on
@@ -188,7 +193,7 @@ export default function TabLayout() {
   // Pad still needs Setup first, or they land on a remote wired to nothing.
   const redirected = useRef(false);
   useEffect(() => {
-    if (!ready || !navigationReady || redirected.current) return;
+    if (!ready || !entitlementReady || !navigationReady || redirected.current) return;
     if (activation) { redirected.current = true; return; }
     // THE TOUR OWNS NAVIGATION WHILE IT IS UP. This effect is declared after the
     // tour's, so without this guard it ran second and overwrote the tour's first
@@ -220,14 +225,15 @@ export default function TabLayout() {
     }
     // 'index' is already what renders, so redirecting to it would be a wasted
     // navigation on every cold start.
-    if (landingTab !== 'index') {
-      router.replace(`/(tabs)/${landingTab}`);
+    const landing = basic ? (hidePad || landingTab === 'actions' ? 'actions' : 'pad') : landingTab;
+    if (landing !== 'index') {
+      router.replace(`/(tabs)/${landing}`);
     }
     // onboardingDone/tvs are read inside but deliberately NOT deps: this is a
     // one-shot redirect guarded by `redirected`, and re-running it when the
     // flag flips would fight the navigation that flip just caused.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, boxes.length, landingTab, remoteOnly, navigationReady, activation]);
+  }, [ready, entitlementReady, basic, hidePad, boxes.length, landingTab, remoteOnly, navigationReady, activation, tour.visible]);
 
   // Bounce off a tab hidden for the active box — landing on the Pad initial
   // route for a server box, or switching from an HTPC to a server box while the
@@ -253,6 +259,15 @@ export default function TabLayout() {
       router.replace('/(tabs)');
     }
   }, [ready, hidePad, hideLaunch, hidePlay, remoteOnly, segments, navigationReady, activation]);
+
+  const premiumTabIcon = (name: keyof typeof Ionicons.glyphMap, color: ColorValue) => (
+    <View>
+      <Ionicons name={name} size={24} color={color} />
+      {basic && <View style={{ position: 'absolute', right: -6, bottom: -1, borderRadius: 7, backgroundColor: t.tabBar }}>
+        <Ionicons name="lock-closed" size={12} color={t.textDim} />
+      </View>}
+    </View>
+  );
 
   return (
     <>
@@ -280,7 +295,8 @@ export default function TabLayout() {
         name="index"
         options={{
           title: 'Console',
-          tabBarIcon: ({ color }) => <Ionicons name="pulse" size={24} color={color} />,
+          tabBarAccessibilityLabel: basic ? 'Console, requires Forever Unlock' : 'Console',
+          tabBarIcon: ({ color }) => premiumTabIcon('pulse', color),
           // A box dashboard with no box is an empty screen, so Console goes too
           // in remote-only mode — the only tab left is the Remote (plus Setup).
           href: remoteOnly ? null : undefined,
@@ -294,7 +310,8 @@ export default function TabLayout() {
         name="remote"
         options={{
           title: 'Remote',
-          tabBarIcon: ({ color }) => <Ionicons name="tv" size={24} color={color} />,
+          tabBarAccessibilityLabel: basic ? 'Remote, requires Forever Unlock' : 'Remote',
+          tabBarIcon: ({ color }) => premiumTabIcon('tv', color),
           href: remoteOnly ? undefined : null,
         }}
       />
@@ -302,7 +319,8 @@ export default function TabLayout() {
         name="play"
         options={{
           title: 'Play',
-          tabBarIcon: ({ color }) => <Ionicons name="sparkles" size={24} color={color} />,
+          tabBarAccessibilityLabel: basic ? 'Play, requires Forever Unlock' : 'Play',
+          tabBarIcon: ({ color }) => premiumTabIcon('sparkles', color),
           // Shown for a box that can game (has Steam); hidden in remote-only mode
           // and on a box that reports no gaming. api.recommend() probes the same cap.
           href: hidePlay ? null : undefined,
@@ -329,7 +347,8 @@ export default function TabLayout() {
         name="launch"
         options={{
           title: 'Launch',
-          tabBarIcon: ({ color }) => <Ionicons name="rocket" size={24} color={color} />,
+          tabBarAccessibilityLabel: basic ? 'Launch, requires Forever Unlock' : 'Launch',
+          tabBarIcon: ({ color }) => premiumTabIcon('rocket', color),
           // Hidden on a server box (no Steam install). null = no tab bar entry.
           href: hideLaunch ? null : undefined,
         }}

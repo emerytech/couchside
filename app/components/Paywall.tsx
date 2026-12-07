@@ -19,7 +19,7 @@ import type { Palette } from '@/lib/theme';
 const FALLBACK_PRICE = '$7.99';
 
 /**
- * Full-screen gate shown on Console/Actions/Pad/Logs once the 7-day trial is
+ * Full-screen gate shown on premium features once the 7-day trial is
  * over and the unlock hasn't been purchased. Setup stays reachable via the
  * tab bar.
  */
@@ -97,8 +97,8 @@ export default function Paywall() {
         <Text style={styles.appName}>Couchside</Text>
         <Text style={styles.title}>7-day trial ended</Text>
         <Text style={styles.blurb}>
-          If Couchside has earned a spot in your setup, one purchase unlocks it permanently and
-          supports the work. No subscription, no account, no tracking.
+          Pad stays free for one paired PC. Open Actions for session controls on supported boxes.
+          A one-time Forever Unlock adds unlimited boxes, the gamepad, game launcher and Console.
         </Text>
 
         {/* Direct (off-store) edition unlocks with a signed license key; it has

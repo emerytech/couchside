@@ -279,6 +279,10 @@ does not — eight suites had been committed and never run before that guard exi
 
 ## 3. TypeScript app (`app/`)
 
+A partially free tab supplies its expired-trial view through the `Gated` fallback.
+Derive the free controls from the entitlement and the paired box’s capabilities.
+Keep the saved controller layout so a purchase or restore brings it back.
+
 ### Probe-and-appear
 
 The app never shows a control a box cannot back. Optional features resolve `null` and the UI hides,

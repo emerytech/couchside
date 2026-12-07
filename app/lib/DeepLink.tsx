@@ -1,3 +1,5 @@
+import { router } from 'expo-router';
+import { BoxLimitError } from './basicRemote';
 import * as Linking from 'expo-linking';
 import { useCallback, useEffect, useRef } from 'react';
 
@@ -58,7 +60,8 @@ export function DeepLinkHandler() {
 
       // Navigate only once the box is actually stored and active, so the Pad
       // opens against the box that was just paired rather than the previous one.
-      void addBox({ host, port, token, lastIp: ip, tlsPort, fp }).then(navigateAfterPair, () => {
+      void addBox({ host, port, token, lastIp: ip, tlsPort, fp }).then(navigateAfterPair, (error) => {
+        if (error instanceof BoxLimitError) router.navigate({ pathname: '/(tabs)/setup', params: { tab: 'account' } });
         // addBox failed (storage write) — stay put rather than opening a remote
         // for a box that was never saved.
       });

@@ -4,6 +4,7 @@
  * drops a card listing visible boxes with per-box online dots: tap one to
  * switch, or "+ Add a box" to jump to Setup.
  */
+import { useEntitlement } from '@/lib/EntitlementContext';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
 import React, { useMemo, useState } from 'react';
@@ -43,10 +44,11 @@ function Dot({ status }: { status: BoxReachability | undefined }) {
 }
 
 export function BoxSwitcher() {
+  const { ready, entitlement } = useEntitlement();
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
-  const { boxes, activeBox, activeBoxId, switchBox } = useBoxes();
+  const { boxes, activeBox, activeBoxId, switchBox, lockedBoxCount, boxLimitReached } = useBoxes();
   const [open, setOpen] = useState(false);
 
   // Poll each box while the sheet is open (fast feedback), plus a shared slow
@@ -75,8 +77,8 @@ export function BoxSwitcher() {
   const layout = useFleetLayout();
   const visibleBoxes = useMemo(() => {
     const hidden = new Set(layout.hidden);
-    return boxes.filter((box) => !hidden.has(box.id));
-  }, [boxes, layout.hidden]);
+    return boxes.filter((box) => boxLimitReached || !hidden.has(box.id));
+  }, [boxes, layout.hidden, boxLimitReached]);
 
   /**
    * Measured width of the header row, and the threshold below which the Couch
@@ -129,7 +131,7 @@ export function BoxSwitcher() {
         </Pressable>
 
         {/* Power + volume controls fill the otherwise-empty right of the row. */}
-        <RemotePowerBar compact={compactPowerBar} />
+        {ready && entitlement.state !== 'expired' && <RemotePowerBar compact={compactPowerBar} />}
       </View>
 
       {/* Dropdown sheet: a Modal so it floats above tab content without any
@@ -172,13 +174,19 @@ export function BoxSwitcher() {
               })}
 
               <Pressable
-                onPress={goToSetup}
+                onPress={boxLimitReached ? () => {
+                  hapticSelection();
+                  setOpen(false);
+                  router.navigate({ pathname: '/(tabs)/setup', params: { tab: 'account' } });
+                } : goToSetup}
                 style={({ pressed }) => [
                   styles.addRow,
                   pressed && styles.rowPressed,
                 ]}>
-                <Ionicons name="add" size={18} color={t.blue} />
-                <Text style={styles.addText}>Add a box</Text>
+                <Ionicons name={boxLimitReached ? "lock-closed-outline" : "add"} size={18} color={t.blue} />
+                <Text style={styles.addText}>{boxLimitReached
+                  ? (lockedBoxCount ? `${lockedBoxCount} more saved · Unlock unlimited boxes` : 'Unlock unlimited boxes')
+                  : 'Add a box'}</Text>
               </Pressable>
 
               {/* Second door to the same screen "Add a box" already opens, named

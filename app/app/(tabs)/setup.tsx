@@ -347,7 +347,7 @@ function BoxEditPanel({
   }, [conn]);
 
   const hostEmpty = host.trim().length === 0;
-  const save = useCallback(() => {
+  const save = useCallback(async () => {
     if (hostEmpty) return;
     const c = conn();
     if (conflict(c.host, c.port)) {
@@ -381,7 +381,11 @@ function BoxEditPanel({
       // newer auto-learned MAC with the value that was on screen at open time.
       if (n !== seedMac) patch.mac = n;
     }
-    void onSave(patch);
+    try {
+      await onSave(patch);
+    } catch (error) {
+      setError(errDetail(error));
+    }
   }, [conn, hostEmpty, name, box.token, conflict, onSave, mac, seedMac]);
 
   const showSteps = pingStep.state !== 'idle' || authStep.state !== 'idle';
@@ -757,14 +761,14 @@ const SETUP_TABS: { key: SetupTab; label: string; icon: IoniconName }[] = [
   { key: 'account', label: 'Account', icon: 'card-outline' },
 ];
 
-function CategoryTabs({ tab, onTab }: { tab: SetupTab; onTab: (t: SetupTab) => void }) {
+function CategoryTabs({ tab, onTab, basic }: { basic: boolean; tab: SetupTab; onTab: (t: SetupTab) => void }) {
   const pal = useTheme();
   const styles = useThemedStyles(makeStyles);
   return (
     // TourAnchor REPLACES the bar's View and inherits styles.tabBar, so the row
     // is the same box it always was — see components/TourAnchor.tsx.
     <TourAnchor id="setup.tabs" style={styles.tabBar}>
-      {SETUP_TABS.map((t) => {
+      {SETUP_TABS.filter(t => !basic || t.key === 'boxes' || t.key === 'account').map((t) => {
         const active = t.key === tab;
         const seg = (
           <Pressable
@@ -935,9 +939,11 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
     ? styles.prefFlat
     : [styles.card, styles.cardGroup];
   const { entitlement, recordPurchase } = useEntitlement();
+  const basic = entitlement.state === 'expired';
   const {
     boxes,
     activeBoxId,
+    boxLimitReached,
     ready,
     addBox,
     removeBox,
@@ -1167,14 +1173,20 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
   const save = useCallback(async () => {
     const conn = draftConn();
     if (!conn.host) return;
-    const added = await addBox({
-      host: conn.host,
-      port: conn.port,
-      token: conn.token,
-      name: name.trim() || undefined,
-      // The one hand-typed path — see AddBoxInput.userTypedHost.
-      userTypedHost: true,
-    });
+    let added: Box;
+    try {
+      added = await addBox({
+        host: conn.host,
+        port: conn.port,
+        token: conn.token,
+        name: name.trim() || undefined,
+        // The one hand-typed path — see AddBoxInput.userTypedHost.
+        userTypedHost: true,
+      });
+    } catch (error) {
+      setAuthStep({ state: 'fail', detail: errDetail(error) });
+      return;
+    }
     // Clear the add form after a successful add/pair.
     setName('');
     setHost('');
@@ -1207,7 +1219,8 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
   const fleetOpen = boxes.length === 0 || !fleetCollapsed;
 
   // Active category tab (Boxes / Preferences / Account).
-  const [tab, setTab] = useState<SetupTab>('boxes');
+  const [selectedTab, setTab] = useState<SetupTab>('boxes');
+  const tab = basic && (selectedTab === 'prefs' || selectedTab === 'logs') ? 'boxes' : selectedTab;
 
   // Select locally; clearing params during cold startup used to navigate before
   // the root navigator mounted. Re-apply on focus and every new activation.
@@ -1279,12 +1292,31 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
     [],
   );
 
+  const replaceBoxButton = boxLimitReached && activeBox && (
+    <Pressable accessibilityRole="button" accessibilityLabel="Replace paired box"
+      style={styles.advancedToggle}
+      onPress={async () => {
+        if (!await confirm({
+          title: 'Remove paired box?',
+          message: `Remove “${activeBox.name}” from this phone to pair a different box for free. You can pair this box again later.`,
+          confirmText: 'Remove box',
+          destructive: true,
+        })) return;
+        await removeBox(activeBox.id);
+        setTab('boxes');
+        scrollRef.current?.scrollTo({ y: 0, animated: false });
+      }}>
+      <Text style={styles.advancedToggleText}>Replace paired box</Text>
+      <Ionicons name="swap-horizontal-outline" size={18} color={t.textDim} />
+    </Pressable>
+  );
+
   return (
     <KeyboardAvoidingView
       style={styles.screen}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={styles.header}>
-        <CategoryTabs tab={tab} onTab={next => { finishPadSettingsRequest(); setTab(next); }} />
+        <CategoryTabs basic={basic} tab={tab} onTab={next => { finishPadSettingsRequest(); setTab(next); }} />
       </View>
       {/* The unlock is a one-time purchase buried under the Account category,
           and during the trial nothing else points at it — App Review could not
@@ -1301,7 +1333,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
           <Ionicons name="lock-open-outline" size={18} color={t.blue} />
           <View style={styles.unlockRowBody}>
             <Text style={styles.unlockRowTitle}>
-              {boxes.length > 0 ? (entitlement.trialDaysLeft > 0 ? `${entitlement.trialDaysLeft} day${entitlement.trialDaysLeft === 1 ? '' : 's'} left in trial · Unlock` : 'Trial ended · Unlock Couchside') : IS_DIRECT_BUILD
+              {boxes.length > 0 ? (entitlement.trialDaysLeft > 0 ? `${entitlement.trialDaysLeft} day${entitlement.trialDaysLeft === 1 ? '' : 's'} left in trial · Unlock` : 'Basic remote · Unlock all features') : IS_DIRECT_BUILD
                 ? 'Enjoying Couchside? Unlock with a license'
                 : `Enjoying Couchside? Unlock for ${price ?? '$7.99'}`}
             </Text>
@@ -1310,7 +1342,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                 ? `Trial: ${entitlement.trialDaysLeft} day${
                     entitlement.trialDaysLeft === 1 ? '' : 's'
                   } left · one-time purchase, no subscription · supports the work`
-                : 'Trial ended · one-time purchase, no subscription · supports the work'}
+                : 'PC touchpad and keyboard stay free · one payment unlocks all features'}
             </Text>}
           </View>
           <Ionicons name="chevron-forward" size={18} color={t.textDim} />
@@ -1374,13 +1406,15 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
              the installer is still scrolling on their PC. It keeps the setup
              guide link inside it as the escape hatch. */
           <SetupProgress />
+        ) : basic && activeBox ? (
+          <Text style={styles.fieldLabel}>{activeBox.name} · Paired</Text>
         ) : (
           <FleetDashboard onEditConnection={(box) => setEditingId(box.id)} renderManagement={(box) => {
             const isActive = box.id === activeBoxId;
             const isEditing = editingId === box.id;
             return (
               <View>
-                {box.caps?.steam !== false && !isEditing && <Pressable
+                {!basic && box.caps?.steam !== false && !isEditing && <Pressable
                   onPress={() => router.push({ pathname: '/steam-themes', params: { boxId: box.id } })}
                   accessibilityRole="button" accessibilityLabel={`Steam appearance for ${box.name}`}
                   style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.cardBorder }}>
@@ -1472,11 +1506,14 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
               </View>}
             </View>
 
+        {replaceBoxButton}
+
         {/* ---- TV remote without a box ---- */}
         {/* Above the box-pairing section on purpose: someone who has no gaming
             machine has nothing to pair, and the fleet empty state above already
             spends its whole card telling them to install the service. This is
             the answer to "I only have a TV". */}
+        {!basic && <>
         <Text style={[styles.sectionLabel, { marginTop: 18 }]}>NO GAMING BOX?</Text>
         {/* null = not yet touched, so the default is derived rather than frozen
             at first render: it opens by itself for a user with no box. */}
@@ -1491,16 +1528,17 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
           />
         </Pressable>
         {(showTvRemote ?? tvRemoteOpenByDefault) ? <DirectTvSetup /> : null}
+        </>}
 
         {/* ---- Add / pair ---- */}
-        <Pressable onPress={() => { animateSection(); setShowAddBox((v) => !v); }}
-          disabled={boxes.length === 0} accessibilityRole="button" accessibilityLabel="Add box"
-          accessibilityState={{ expanded: boxes.length === 0 || showAddBox, disabled: boxes.length === 0 }}
+        <Pressable onPress={() => { if (boxLimitReached) { setTab('account'); return; } animateSection(); setShowAddBox((v) => !v); }}
+          disabled={boxes.length === 0} accessibilityRole="button" accessibilityLabel={boxLimitReached ? 'Unlock unlimited boxes' : 'Add box'}
+          accessibilityState={{ expanded: !boxLimitReached && (boxes.length === 0 || showAddBox), disabled: boxes.length === 0 }}
           style={styles.advancedToggle}>
-          <Text style={styles.advancedToggleText}>＋ Add box</Text>
-          <Ionicons name={boxes.length === 0 || showAddBox ? 'chevron-up' : 'chevron-down'} size={16} color={t.textDim} />
+          <Text style={styles.advancedToggleText}>{boxLimitReached ? 'Pair more boxes with Forever Unlock' : '＋ Add box'}</Text>
+          <Ionicons name={boxLimitReached ? 'lock-closed-outline' : boxes.length === 0 || showAddBox ? 'chevron-up' : 'chevron-down'} size={16} color={t.textDim} />
         </Pressable>
-        {(boxes.length === 0 || showAddBox) && <>
+        {!boxLimitReached && (boxes.length === 0 || showAddBox) && <>
         {/* Scan the LAN + PIN-pair (no IP/token typing) is the primary method.
             Hidden on builds without the UDP native module — the manual card then
             carries the whole flow. */}
@@ -2512,16 +2550,20 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
 
         {tab === 'account' && (
           <>
+            {boxLimitReached && (
+              <Text style={styles.fieldLabel}>Basic pairs one box at a time. Replace it for free, or keep multiple boxes with Forever Unlock.</Text>
+            )}
+            {replaceBoxButton}
             <AgentUpdateBanner />
             {/* Phone-app update check (direct, anonymous) sits with the
                 agent check; then the box-software card. */}
             <AppUpdateRow />
             <NewsletterCard permanent />
-            <SystemUpdatesCard />
+            {!basic && <SystemUpdatesCard />}
             {/* Decky Loader: install / manage from the phone. Probe-and-appear on
                 /api/decky/loader; not pref-gated — the box's `couchside
                 allow-decky on` is the consent (docs/memory/project_decky-manager.md). */}
-            <DeckyCard />
+            {!basic && <DeckyCard />}
             <View style={styles.accountBadges}>
               <EarlyAdopterBadge />
               <EntitlementPill />
@@ -2559,7 +2601,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                 )}
                 {!isGenuinelyPurchased(entitlement) && (
                   <Text style={styles.purchaseHint}>
-                    One-time unlock · no subscription, no account, no tracking.
+                    Unlimited paired boxes and all features · one-time purchase.
                   </Text>
                 )}
                 {!isGenuinelyPurchased(entitlement) && (

@@ -16,6 +16,10 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 
 ## 🔨 In Progress
 
+### Basic PC remote after the seven-day trial
+
+After the trial the phone keeps its active paired PC, mouse and keyboard input, and the session recovery and mode-switch actions advertised by the paired PC. Additional saved PCs stay on the phone and become selectable again with Forever Unlock. The full trial and Forever Unlock allow unlimited paired PCs, full controller layouts and the game launcher. Physical phone and Bazzite acceptance are pending.
+
 ### Optional PAD presets and rotation Help (2026-10-29)
 - **priority:** P2 · **risk:** medium (input lifecycle) · **affects:** phone app only · **depends_on:** existing controller transport and host bindings.
 - **Status:** integrated for the next release cycle; gameplay acceptance remains open. No release is included in this change.

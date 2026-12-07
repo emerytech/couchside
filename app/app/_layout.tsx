@@ -65,8 +65,8 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }} onTouchStart={stopCursorFlings}>
-    <SettingsProvider>
-      <EntitlementProvider>
+    <EntitlementProvider>
+      <SettingsProvider>
         <ThemeProvider value={navTheme}>
           <ConfirmProvider>
           <StatusBar style={scheme === 'light' ? 'dark' : 'light'} />
@@ -152,8 +152,8 @@ export default function RootLayout() {
         </TapCapture>
           </ConfirmProvider>
         </ThemeProvider>
-      </EntitlementProvider>
-    </SettingsProvider>
+      </SettingsProvider>
+    </EntitlementProvider>
     </GestureHandlerRootView>
   );
 }

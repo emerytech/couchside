@@ -1,3 +1,4 @@
+import { withForeverUnlock } from '@/components/Gated';
 /**
  * Controller theme picker — a scrollable grid of PREVIEW cards, one per theme.
  *
@@ -143,7 +144,7 @@ function Card({
   );
 }
 
-export default function ThemePickerPage() {
+function ThemePickerPage() {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
@@ -225,3 +226,5 @@ const makeStyles = (t: Palette) =>
     name: { color: t.textDim, fontSize: 12, fontWeight: '600', marginTop: 6, paddingHorizontal: 2 },
     hint: { color: t.textFaint, fontSize: 10, paddingHorizontal: 2, marginTop: 1 },
   });
+
+export default withForeverUnlock(ThemePickerPage);

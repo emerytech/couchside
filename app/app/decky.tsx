@@ -1,3 +1,4 @@
+import { withForeverUnlock } from '@/components/Gated';
 /**
  * Decky — manage Decky Loader and its plugins from the phone.
  * (Spec: docs/memory/project_decky-manager.md §12 bullet 3.)
@@ -234,7 +235,7 @@ type ListItem =
   | { key: string; kind: 'store'; e: DeckyStoreEntry }
   | { key: string; kind: 'msg'; text: string; spinner?: boolean; retry?: boolean };
 
-export default function DeckyPage() {
+function DeckyPage() {
   const { settings } = useSettings();
   // Remount box-local operation notices/menus as well as polls when switching boxes.
   return <DeckyContent key={hostKey(settings)} />;
@@ -1088,3 +1089,5 @@ const makeStyles = (t: Palette) =>
     msg: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 16, justifyContent: 'center' },
     msgText: { color: t.textFaint, fontSize: 13, lineHeight: 19, textAlign: 'center', flexShrink: 1 },
   });
+
+export default withForeverUnlock(DeckyPage);

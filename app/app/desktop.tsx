@@ -1,3 +1,4 @@
+import { withForeverUnlock } from '@/components/Gated';
 /**
  * Desktop control — a fullscreen remote-desktop surface (P1 of the remote-desktop
  * project; see docs/memory/project_remote-desktop.md). Reached from the Console
@@ -58,7 +59,7 @@ const DEVICE_LABEL = 'Couchside Desktop';
 // hardware-decodes. Bump to 1080p* for sharper text at more bandwidth.
 const H264_PROFILE: H264Profile = '720p60';
 
-export default function DesktopControlScreen() {
+function DesktopControlScreen() {
   // Portrait = the laptop layout; landscape = the fullscreen "Remote Desktop"
   // surface (the whole screen is the touch input). Rotate freely between them.
   useLockOrientation('allow-landscape');
@@ -515,3 +516,5 @@ const makeStyles = (t: Palette) =>
       shadowColor: '#000', shadowOpacity: 0.9, shadowRadius: 1.5,
     },
   });
+
+export default withForeverUnlock(DesktopControlScreen);

@@ -1,3 +1,4 @@
+import { withForeverUnlock } from '@/components/Gated';
 import { AppearancePacks } from '@/components/AppearancePacks';
 import { useLockOrientation } from '@/hooks/useLockOrientation';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
@@ -27,7 +28,7 @@ function LayoutPreview({ theme }: { theme: SteamTheme }) {
   </View>;
 }
 
-export default function SteamThemesScreen() {
+function SteamThemesScreen() {
   useLockOrientation('portrait');
   const { boxId } = useLocalSearchParams<{ boxId?: string }>();
   const { boxes, activeBox, ready } = useBoxes();
@@ -139,3 +140,5 @@ function ThemePicker({ settings, boxName, boxId }: { settings: ConnSettings; box
   </KeyboardAvoidingView>;
 }
 const styles = StyleSheet.create({ content: { padding: 20, paddingBottom: 24, gap: 16, maxWidth: 720, width: '100%', alignSelf: 'center' }, heading: { fontSize: 26, fontWeight: '800' }, search: { borderWidth: 1, padding: 14, borderRadius: 12, fontSize: 16 }, notice: { padding: 16, borderRadius: 12, gap: 6 }, card: { borderWidth: 2, borderRadius: 18, overflow: 'hidden' }, apply: { padding: 17, borderRadius: 14, alignItems: 'center' } });
+
+export default withForeverUnlock(SteamThemesScreen);

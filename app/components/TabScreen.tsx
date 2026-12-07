@@ -11,7 +11,7 @@ import { swipeDestination, blockTabSwipe, resetTabSwipe, isTabSwipeBlocked } fro
 import { hapticSelection } from '@/lib/haptics';
 import { useIsFocused } from 'expo-router';
 import { MotionActivityContext, useReducedMotion } from '@/lib/skin/motion';
-import { Animated, AppState, PanResponder, TextInput, StyleSheet, Text, View } from 'react-native';
+import { Animated, AppState, PanResponder, Platform, TextInput, StyleSheet, Text, View } from 'react-native';
 
 import { BoxSwitcher } from '@/components/BoxSwitcher';
 import { AirMouseUpdateCard } from '@/components/AirMouseUpdateCard';
@@ -62,8 +62,8 @@ export function TabScreen({ children }: { children: React.ReactNode }) {
       const p = live.current;
       if (Math.abs(gesture.dy) > 24 || gesture.numberActiveTouches !== 1) blockTabSwipe();
       return p.swipe.enabled && p.focused && !p.immersive && !isTabSwipeBlocked() &&
-        !TextInput.State.currentlyFocusedInput() &&
-        swipeDestination(p.swipe.order, p.current, gesture.dx, gesture.dy, gesture.numberActiveTouches) != null;
+        swipeDestination(p.swipe.order, p.current, gesture.dx, gesture.dy, gesture.numberActiveTouches) != null &&
+        !(Platform.OS === 'web' ? TextInput.State.currentlyFocusedField() : TextInput.State.currentlyFocusedInput());
     },
     onPanResponderMove: (_event, gesture) => {
       if (Math.abs(gesture.dy) > 24 || gesture.numberActiveTouches !== 1) blockTabSwipe();

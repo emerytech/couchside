@@ -24,6 +24,7 @@ import { useArmedAction } from '@/hooks/useArmedAction';
 import { useLockOrientation } from '@/hooks/useLockOrientation';
 import { usePoll } from '@/hooks/usePoll';
 import { ActionInfo, ActionResult, api, Danger, hostKey } from '@/lib/api';
+import { basicSessionActions } from '@/lib/basicRemote';
 import { effectiveOrder, moveSection } from '@/lib/cardLayout';
 import { useActionsLayout, setActionsLayout } from '@/lib/actionsLayout';
 import {
@@ -85,14 +86,14 @@ export default function ActionsTab() {
   useLockOrientation('portrait');
   return (
     <TabScreen>
-      <Gated>
+      <Gated fallback={<ActionsScreen key="basic" basic />}>
         <ActionsScreen />
       </Gated>
     </TabScreen>
   );
 }
 
-function ActionsScreen() {
+function ActionsScreen({ basic = false }: { basic?: boolean }) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { settings, ready } = useSettings();
@@ -187,7 +188,7 @@ function ActionsScreen() {
   const groups = DANGER_ORDER.map((danger) => ({
     danger,
     items: (actions.data?.actions ?? []).filter(
-      (a) => a.danger === danger && a.id !== 'suspend',
+      (a) => a.danger === danger && a.id !== 'suspend' && (!basic || basicSessionActions.has(a.id)),
     ),
   })).filter((g) => g.items.length > 0);
 
@@ -234,7 +235,7 @@ function ActionsScreen() {
   const renderGroup = (g: { danger: Danger; items: ActionInfo[] }) => (
     // TourAnchor REPLACES the group's View and inherits styles.group, so the
     // layout and the tour anchor are unchanged by the wrapping EditableSection.
-    <TourAnchor id={TOUR_ANCHOR[g.danger]} style={styles.group}>
+    <TourAnchor key={g.danger} id={TOUR_ANCHOR[g.danger]} style={styles.group}>
       <Text style={[styles.groupTitle, { color: DANGER_COLOR[g.danger] }]}>
         {GROUP_TITLE[g.danger]}
       </Text>
@@ -294,7 +295,7 @@ function ActionsScreen() {
         <Text style={styles.title}>Actions</Text>
         {/* CUSTOMIZE: a visible way into hold-to-edit, and the way back in when a
             section is hidden. Gone while editing — the Done bar owns the exit. */}
-        {configured && !editing && (
+        {!basic && configured && !editing && (
           <Pressable
             onPress={() => { hapticSelection(); setEditing(true); }}
             accessibilityRole="button"
@@ -342,7 +343,7 @@ function ActionsScreen() {
             unasked. Self-hides on boxes without the utilities endpoint too.
             PINNED above the movable sections — an advanced flashing tool is not
             something to reorder or hide by accident. */}
-        {configured && utilitiesEnabled && <UtilitiesSection context="actions" />}
+        {!basic && configured && utilitiesEnabled && <UtilitiesSection context="actions" />}
         {/* Movable sections — the Boot Session card and the three impact groups —
             with hold-to-edit reorder + hide (Customize in the header, Done bar
             below). Each is inert while editing so a tap lands on the reorder/hide
@@ -351,7 +352,10 @@ function ActionsScreen() {
             The group blocks keep their tour anchors (actions.routine/medium/high),
             matching lib/tour.ts; a group with no items renders null and that tour
             step skips itself rather than pointing at a header that is not there. */}
-        {configured && order.map((id) => renderSection(id))}
+        {configured && (basic ? groups.map(renderGroup) : order.map(renderSection))}
+        {basic && configured && actions.data && !groups.length && (
+          <Text style={styles.dim}>This box has no session recovery or mode switching actions available.</Text>
+        )}
       </ScrollView>
 
       {/* Edit-layout bar: hold any section (or tap Customize) to enter; reorder /

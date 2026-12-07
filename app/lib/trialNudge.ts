@@ -89,7 +89,7 @@ export function nudgeCopy(daysLeft: number): { title: string; sub: string } {
   if (daysLeft <= 1) {
     return {
       title: 'Trial ends today',
-      sub: 'Unlock Couchside to keep the console, pad, and launcher.',
+      sub: 'PC touchpad and keyboard stay free. Unlock to keep the gamepad and launcher.',
     };
   }
   return {
