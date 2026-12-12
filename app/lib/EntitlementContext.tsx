@@ -10,6 +10,7 @@ import React, {
 
 import {
   Entitlement,
+  IS_PERSONAL_BUILD,
   getEntitlement,
   markPurchased,
   recordPurchaseDate,
@@ -152,6 +153,7 @@ export function EntitlementProvider({ children }: { children: React.ReactNode })
     })();
     // Out-of-band purchases delivered by the store listener (e.g. a purchase
     // interrupted by an app kill and completed on next launch).
+    if (IS_PERSONAL_BUILD) return () => { cancelled = true; };
     setOnPurchased((purchaseDateMs) => {
       void (async () => {
         if (purchaseDateMs != null) await recordPurchaseDate(purchaseDateMs);

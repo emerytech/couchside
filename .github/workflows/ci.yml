@@ -1266,6 +1266,8 @@ jobs:
       # nobody's job but the author's memory.
       - name: Install app deps
         run: npm ci --prefix app --no-audit --no-fund
+      - name: Test personal build unlock and gamepad after trial expiration
+        run: node --experimental-strip-types --test --test-timeout=60000 app/__tests__/personalBuild.test.ts
       - name: Verify native Hermes memory-regression fix
         run: |
           node --test tests/test_hermes_memory_check.cjs

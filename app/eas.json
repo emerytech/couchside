@@ -40,7 +40,12 @@
         "simulator": false
       }
     },
+    "personal": {
+      "distribution": "internal",
+      "env": { "EXPO_PUBLIC_PERSONAL_BUILD": "1" }
+    },
     "production": {
+      "env": { "EXPO_PUBLIC_STORE_EDITION": "1" },
       "autoIncrement": true
     },
     "tf-local": {
