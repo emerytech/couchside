@@ -27,7 +27,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { dismissTourThanks } from '@/hooks/useTourThanks';
-import { isGenuinelyPurchased } from '@/lib/entitlement';
+import { IS_PERSONAL_BUILD, isGenuinelyPurchased } from '@/lib/entitlement';
 import { useEntitlement } from '@/lib/EntitlementContext';
 import { hapticLight } from '@/lib/haptics';
 import { getProduct } from '@/lib/purchase';
@@ -46,7 +46,7 @@ export function TourThanks() {
   // inventing one.
   const [price, setPrice] = React.useState<string | null>(null);
   React.useEffect(() => {
-    if (owned) return;
+    if (IS_PERSONAL_BUILD || owned) return;
     let alive = true;
     void (async () => {
       const p = await getProduct();
@@ -78,7 +78,7 @@ export function TourThanks() {
             committed to making it better as time goes on.
           </Text>
 
-          {owned ? (
+          {IS_PERSONAL_BUILD ? null : owned ? (
             <Text style={styles.body}>
               You have already bought the unlock, and that is the thing that keeps this going.
               Thank you, sincerely.
@@ -92,7 +92,7 @@ export function TourThanks() {
           )}
 
           <View style={styles.actions}>
-            {owned ? null : (
+            {IS_PERSONAL_BUILD || owned ? null : (
               <Pressable
                 onPress={() => {
                   hapticLight();

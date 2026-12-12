@@ -64,7 +64,7 @@ const LICENSE_KEY = 'couchpilot.entitlement.license.v1';
 /** True on beta builds (drives both the unlock and the in-app BETA badge). */
 export const IS_BETA_BUILD = process.env.EXPO_PUBLIC_BETA_UNLOCK === '1';
 const BETA_UNLOCK = IS_BETA_BUILD;
-const BETA_ENTITLEMENT: Entitlement = {
+const BUILD_ENTITLEMENT: Entitlement = {
   state: 'purchased',
   trialDaysLeft: 0,
   isEarlyAdopter: false,
@@ -84,6 +84,12 @@ const BETA_ENTITLEMENT: Entitlement = {
  * flag, not a runtime toggle. The store builds leave it unset and are unchanged.
  */
 export const IS_DIRECT_BUILD = process.env.EXPO_PUBLIC_DIRECT === '1';
+
+// Local Expo development builds and explicitly marked personal release builds.
+// An unmarked release keeps the store policy, including older build scripts.
+export const IS_PERSONAL_BUILD = !IS_DIRECT_BUILD && !IS_BETA_BUILD
+  && process.env.EXPO_PUBLIC_STORE_EDITION !== '1'
+  && (__DEV__ || process.env.EXPO_PUBLIC_PERSONAL_BUILD === '1');
 
 /** Friendly, non-leaky reasons a pasted key was refused. */
 const LICENSE_ERROR_TEXT: Record<string, string> = {
@@ -142,7 +148,7 @@ export async function redeemLicenseKey(input: string): Promise<RedeemResult> {
  * a fail-open build stays unlocked.
  */
 export function isGenuinelyPurchased(e: Entitlement): boolean {
-  return e.state === 'purchased' && !e.unlockedByFallback;
+  return !IS_PERSONAL_BUILD && e.state === 'purchased' && !e.unlockedByFallback;
 }
 
 /** True iff a known purchase timestamp falls before the early-adopter cutoff. */
@@ -247,7 +253,7 @@ export async function markPurchased(): Promise<void> {
  */
 export async function getEntitlement(): Promise<Entitlement> {
   // Beta builds are unlocked outright, ahead of the trial clock and the cache.
-  if (BETA_UNLOCK) return BETA_ENTITLEMENT;
+  if (BETA_UNLOCK || IS_PERSONAL_BUILD) return BUILD_ENTITLEMENT;
   // A validly signed license key (direct edition) is a genuine unlock, checked
   // ahead of the store cache. Re-verified here every read, so it cannot be faked
   // by tampering with storage.
@@ -290,7 +296,7 @@ export async function getEntitlement(): Promise<Entitlement> {
 export async function revalidateWithStore(local: Entitlement): Promise<Entitlement> {
   // Beta builds stay unlocked without ever touching the store (so Android open
   // testers are not prompted to buy, and nothing can downgrade them).
-  if (BETA_UNLOCK) return BETA_ENTITLEMENT;
+  if (BETA_UNLOCK || IS_PERSONAL_BUILD) return BUILD_ENTITLEMENT;
   // The direct edition has no store to validate against and must never fail-open
   // (see IS_DIRECT_BUILD). Its only unlock is the signed license key, already
   // resolved by getEntitlement into `local`; trust it verbatim and stop here.

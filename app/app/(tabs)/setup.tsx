@@ -54,7 +54,7 @@ import { useLockOrientation } from '@/hooks/useLockOrientation';
 import { api, ApiError } from '@/lib/api';
 import { APP_BUILD, APP_VERSION } from '@/lib/appVersion';
 import { CrashLogCard } from '@/components/CrashLogCard';
-import { isGenuinelyPurchased, recordPurchaseDate, IS_DIRECT_BUILD } from '@/lib/entitlement';
+import { isGenuinelyPurchased, recordPurchaseDate, IS_PERSONAL_BUILD, IS_DIRECT_BUILD } from '@/lib/entitlement';
 import { useEntitlement } from '@/lib/EntitlementContext';
 import { LicenseRedeemCard } from '@/components/LicenseRedeemCard';
 import { openWriteReview } from '@/lib/review';
@@ -236,12 +236,12 @@ function EntitlementPill() {
   // A store-unreachable fail-open must not claim "Unlocked": report the real
   // trial clock it still carries, so the Buy button beside it makes sense.
   const purchased = isGenuinelyPurchased(entitlement);
-  const label = purchased
+  const label = IS_PERSONAL_BUILD ? 'Unlocked · personal build' : purchased
     ? 'Unlocked, thank you'
     : entitlement.trialDaysLeft > 0
       ? `Trial: ${entitlement.trialDaysLeft} day${entitlement.trialDaysLeft === 1 ? '' : 's'} left`
       : 'Trial ended';
-  const color = purchased
+  const color = IS_PERSONAL_BUILD || purchased
     ? t.green
     : entitlement.trialDaysLeft > 0
       ? t.amber
@@ -1035,6 +1035,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
   const [price, setPrice] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
+    if (IS_PERSONAL_BUILD) return;
     void getProduct().then((p) => {
       if (!cancelled && p?.displayPrice) setPrice(p.displayPrice);
     }).catch(() => {});
@@ -1289,7 +1290,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
           and during the trial nothing else points at it — App Review could not
           find it at all (2.1(b), build 27). This row is the signpost: always on
           screen while unpurchased, on whichever category is open. */}
-      {!isGenuinelyPurchased(entitlement) && tab !== 'account' && (
+      {!IS_PERSONAL_BUILD && !isGenuinelyPurchased(entitlement) && tab !== 'account' && (
         <Pressable
           onPress={() => {
             hapticLight();
@@ -2525,7 +2526,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
             {/* Direct (off-store) edition unlocks via a signed license key, not
                 the store. Its build has no in-app purchase to offer, so it shows
                 the redeem card in place of Buy/Restore. */}
-            {IS_DIRECT_BUILD ? (
+            {IS_PERSONAL_BUILD ? null : IS_DIRECT_BUILD ? (
               <LicenseRedeemCard activation={licenseActivation} />
             ) : (
               <View style={styles.card}>
