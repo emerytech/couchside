@@ -6,7 +6,7 @@ import ts from 'typescript';
 import React from 'react';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
-import { GamepadClient } from '../gamepad.ts';
+import { GamepadClient } from '../lib/gamepad.ts';
 
 const { Server: WebSocketServer } = createRequire(import.meta.url)('ws');
 
@@ -30,7 +30,7 @@ function loadModule(file: string, dependencies: Record<string, unknown>, flags =
 function expiredInstall(flags: Record<string, string>, dev = false) {
   let restores = 0;
   const stored = new Map([['couchpilot.entitlement.first-launch.v1', String(Date.now() - 8 * 86400000)]]);
-  const entitlement = loadModule('../entitlement.ts', {
+  const entitlement = loadModule('../lib/entitlement.ts', {
     'react-native': { Platform: { OS: 'android' } },
     'expo-secure-store': { getItemAsync: (k: string) => stored.get(k), setItemAsync: (k: string, v: string) => stored.set(k, v) },
     './license': {},
@@ -48,7 +48,7 @@ for (const dev of [true, false]) {
     assert.equal(entitlement.isGenuinelyPurchased(validated), false);
     assert.equal(restores(), 0);
     assert.equal(stored.size, 1);
-    const { Gated } = loadModule('../../components/Gated.tsx', {
+    const { Gated } = loadModule('../components/Gated.tsx', {
       react: React,
       '@/components/Paywall': {},
       '@/lib/EntitlementContext': { useEntitlement: () => ({ entitlement: validated, ready: true }) },
