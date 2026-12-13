@@ -3,7 +3,7 @@ import { airMousePlacement } from '@/lib/airMousePlacement';
 import { useInputLatency } from '@/hooks/useInputLatency';
 import { syntheticUsbRoute } from '@/lib/airMouseSynthetic';
 import { AirMouseControls } from '@/components/AirMouseControls';
-import { portraitPadMetrics } from '@/lib/portraitPad';
+import { COMPACT_PAD_HEIGHT, portraitPadMetrics } from '@/lib/portraitPad';
 import { CustomPresetPad } from '@/components/LandscapePad';
 import { isGamePadId } from '@/lib/gamePadCatalog';
 /**
@@ -36,6 +36,7 @@ import {
   AppState,
   InputAccessoryView,
   Keyboard,
+  Modal,
   PanResponder,
   Platform,
   ScrollView,
@@ -966,7 +967,9 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
   const navigation = useNavigation();
   const router = useRouter();
   const { width, height, fontScale } = useWindowDimensions();
-  const portrait = portraitPadMetrics(width - insets.left - insets.right - 2 * PORTRAIT_PAD_CHROME.padding);
+  const [padHeight, setPadHeight] = useState<number>();
+  const portrait = portraitPadMetrics(width - insets.left - insets.right - 2 * PORTRAIT_PAD_CHROME.padding, padHeight);
+  const compactPad = padHeight !== undefined && padHeight < COMPACT_PAD_HEIGHT;
   const portraitButton = { width: portrait.button, height: portrait.button };
   const landscape = width > height;
   // Landscape "laptop mode" (opt-out pref, default on): the pointer/keyboard
@@ -1055,9 +1058,18 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
   // rotate into a trackpad + mini-QWERTY instead of force-locking to portrait.
   // `note` stays a portrait scratchpad; gamepad/move keep their own spreads.
   // Declared before useLockOrientation because the policy below reads it.
+  const widePad = landscape && width >= 760 && height >= 440;
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [stayInMode, setStayInMode] = useState(false);
+  useEffect(() => {
+    if (!widePad || basic) {
+      setStayInMode(false);
+      setPickerOpen(false);
+    }
+  }, [widePad, basic]);
   const laptopEligible =
     !basic && !((mode === 'trackpad' || mode === 'swipe') && (airMouseEnabled || airMouseActive)) && !(mode === 'remote' && airMouseActive) && landscapeLaptopPref && mode !== 'gamepad' && mode !== 'move' && mode !== 'note';
-  const laptop = laptopEligible && landscape && !exited;
+  const laptop = !(widePad && stayInMode) && laptopEligible && landscape && !exited;
 
   useLockOrientation(
     // MOVE is the one mode with layouts in BOTH orientations, so it never
@@ -1069,7 +1081,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
         ? (exited ? 'portrait' : padLock ? 'landscape-locked' : 'allow-landscape')
         // Every other surface: allow rotation into laptop mode when the pref is on
         // (and the user hasn't just exited it), else stay portrait as before.
-        : laptopEligible && !exited ? 'allow-landscape'
+        : ((widePad && stayInMode) || laptopEligible) && !exited ? 'allow-landscape'
           : 'portrait',
   );
 
@@ -2181,13 +2193,13 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
           />
         ) : preset.custom ? (
           <CustomPresetPad preset={preset} key={`${layoutIdentity}:${status}:${inputBlocked ?? ''}`} layout={landGeom} {...surfaceInputs}
-            locked={padLock} onToggleLock={() => setPadLock(v => !v)} onExit={exitLandscape} onSettings={openPadSettings} onVariant={() => setMode('move')} />
+            locked={padLock} onToggleLock={() => setPadLock(v => !v)} onExit={exitLandscape} onMode={widePad && !basic ? () => setPickerOpen(true) : undefined} onSettings={openPadSettings} onVariant={() => setMode('move')} />
         ) : isGamePadId(preset.id) ? (
           <CatalogPad presetId={preset.id} background={preset.background} key={`${layoutIdentity}:${status}:${inputBlocked ?? ''}`} layout={landGeom} {...surfaceInputs}
-            locked={padLock} onToggleLock={() => setPadLock(v => !v)} onExit={exitLandscape} onSettings={openPadSettings} />
+            locked={padLock} onToggleLock={() => setPadLock(v => !v)} onExit={exitLandscape} onMode={widePad && !basic ? () => setPickerOpen(true) : undefined} onSettings={openPadSettings} />
         ) : preset.id === 'stardew' || preset.id === 'vampire' ? (
           <StardewPad variant={preset.id} background={preset.background} key={`${layoutIdentity}:${status}:${inputBlocked ?? ''}`} layout={landGeom} {...surfaceInputs}
-            locked={padLock} onToggleLock={() => setPadLock((v) => !v)} onExit={exitLandscape} onSettings={openPadSettings} />
+            locked={padLock} onToggleLock={() => setPadLock((v) => !v)} onExit={exitLandscape} onMode={widePad && !basic ? () => setPickerOpen(true) : undefined} onSettings={openPadSettings} />
         ) : (
           <LandscapePad
             layout={landGeom}
@@ -2195,11 +2207,39 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
             {...surfaceInputs}
             locked={padLock}
             onToggleLock={() => setPadLock((v) => !v)}
-            onExit={exitLandscape}
+            onExit={exitLandscape} onMode={widePad && !basic ? () => setPickerOpen(true) : undefined}
             onSettings={openPadSettings}
             onVariant={() => setMode('move')}
           />
         )}
+        {pickerOpen && <Modal transparent animationType="fade" supportedOrientations={['portrait', 'landscape']}
+          onRequestClose={() => setPickerOpen(false)}>
+          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#0009' }}>
+            <View style={{ width: 300, maxHeight: '90%', backgroundColor: t.card, borderRadius: 16, padding: 12 }}>
+              <Text style={{ color: t.text, textAlign: 'center', fontWeight: '700', margin: 8 }}>Switch mode</Text>
+              <ScrollView bounces={false}>
+                {modes.map(m => <Pressable key={m.key} accessibilityRole="button"
+                  accessibilityState={{ selected: m.key === tabMode }}
+                  style={styles.modeChoice} onPress={() => {
+                    setPickerOpen(false);
+                    setStayInMode(true);
+                    setPadLock(false);
+                    setMode(m.key);
+                  }}>
+                  <Text style={[styles.modeSegText, m.key === tabMode && styles.modeSegTextActive]}>{m.label}</Text>
+                </Pressable>)}
+                <Pressable accessibilityRole="button" style={styles.modeChoice} onPress={() => {
+                  setPickerOpen(false);
+                  setStayInMode(false);
+                  exitLandscape();
+                }}><Text style={styles.modeSegText}>Exit full screen</Text></Pressable>
+                <Pressable accessibilityRole="button" style={styles.modeChoice} onPress={() => setPickerOpen(false)}>
+                  <Text style={styles.modeSegText}>Cancel</Text>
+                </Pressable>
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>}
         {landGeom.ok && !recovery && airAnchor && <View pointerEvents="box-none" style={{position:'absolute',left:airAnchor.x,top:airAnchor.y,width:airAnchor.w,height:airAnchor.h,zIndex:20}}>{controllerAir}</View>}
         {landGeom.ok && recovery && (
           <View pointerEvents="box-none" style={{ position: 'absolute', top: recoveryTop,
@@ -2615,7 +2655,8 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
       ) : (
         // ---------- Portrait gamepad: original stacked layout ----------
         <>
-          <PadTouchSurface key={`${layoutIdentity}:${status}:${inputBlocked ?? ''}:${stale}`} {...surfaceInputs} style={{ flex: 1 }}>
+          <PadTouchSurface key={`${layoutIdentity}:${status}:${inputBlocked ?? ''}:${stale}`} {...surfaceInputs} style={{ flex: 1 }}
+            onLayout={e => setPadHeight(e.nativeEvent.layout.height)}>
           {/* Top row: triggers + bumpers */}
           <PadTouchRow style={styles.topRow}>
             <PadButton label="LT" {...trig('lt')} style={styles.shoulderBtn} />
@@ -2638,7 +2679,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
           </PadTouchRow>
 
           {/* Middle row: select / guide / start */}
-          <PadTouchRow style={styles.menuRow}>
+          <PadTouchRow style={[styles.menuRow, compactPad && { marginTop: 0 }]}>
             <PadButton label="SELECT" {...btn('select')} style={styles.menuBtn} fontSize={11} />
             <PadButton
               label="STEAM"
@@ -2659,7 +2700,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
           </PadTouchRow>
 
           {/* Main clusters: d-pad left, ABXY right */}
-          <PadTouchRow style={[styles.clusterRow, { minHeight: portrait.clusterHeight }]}
+          <PadTouchRow style={[styles.clusterRow, { minHeight: portrait.clusterHeight }, compactPad && { marginVertical: 0 }]}
             onLayout={(e) => setPortraitClusterRoom({ key: portraitMeasureKey, room: Math.round(e.nativeEvent.layout.height + (rotationTipVisible ? rotationTipHeight : 0)) })}>
             <PadTouchRow style={styles.dpad}>
               <PadTouchRow style={styles.dpadRow}>
@@ -2906,6 +2947,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
   // the same time. They are stacked now, each spanning the full width, which
   // makes the status readable and lets the segments spread evenly.
 
+  modeChoice: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   modeToggle: {
     flexDirection: 'row',
     marginBottom: 10,

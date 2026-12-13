@@ -3,7 +3,7 @@
  * Callback replacement, resize, blur and unmount revoke all local ownership.
  */
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ReactNode } from 'react';
-import { Platform, StyleSheet, View, type GestureResponderEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, StyleSheet, View, type GestureResponderEvent, type StyleProp, type ViewStyle, type ViewProps } from 'react-native';
 import type { LandscapePadProps } from './LandscapePad';
 import { hapticSelection } from '@/lib/haptics';
 import { createPadTouches, type PadAction, type PadControl, type PadTouchVisual } from '@/lib/padTouches';
@@ -17,10 +17,10 @@ type ContextValue = { generation: RefObject<number>; geometry: number; remeasure
 const TouchContext = createContext<ContextValue | null>(null);
 export const usePadTouchVisual = () => useContext(TouchContext);
 type Props = Pick<LandscapePadProps, 'btn' | 'trig' | 'stickMove' | 'stickRelease'> & {
-  controls?: PadControl[]; excluded?: Rect[]; children: ReactNode; style?: StyleProp<ViewStyle>;
+  controls?: PadControl[]; excluded?: Rect[]; children: ReactNode; onLayout?: ViewProps['onLayout']; style?: StyleProp<ViewStyle>;
 };
 
-export function PadTouchSurface({ controls = NO_CONTROLS, excluded = NO_EXCLUSIONS, btn, trig, stickMove, stickRelease, children, style }: Props) {
+export function PadTouchSurface({ controls = NO_CONTROLS, excluded = NO_EXCLUSIONS, btn, trig, stickMove, stickRelease, children, style, onLayout }: Props) {
   const root = useRef<View>(null), origin = useRef<{ x: number; y: number } | null>(null), generation = useRef(0);
   const register = useCallback((id: string, control: PadControl | null) => { setRegistered(old => { const next = { ...old }; if (control) next[id] = control; else delete next[id]; return next; }); }, []);
   const [geometry, setGeometry] = useState(0);
@@ -56,9 +56,9 @@ export function PadTouchSurface({ controls = NO_CONTROLS, excluded = NO_EXCLUSIO
     router.current[kind](e.nativeEvent.changedTouches.map(p => ({ identifier: Number(p.identifier), x: p.pageX - origin.current!.x, y: p.pageY - origin.current!.y })));
     setVisual(router.current.visual());
   };
-  if (Platform.OS === 'web') return <View style={style}>{children}</View>;
+  if (Platform.OS === 'web') return <View style={style} onLayout={onLayout}>{children}</View>;
   return <TouchContext.Provider value={context}>
-    <View ref={root} collapsable={false} style={style ?? StyleSheet.absoluteFill} onLayout={measure}
+    <View ref={root} collapsable={false} style={style ?? StyleSheet.absoluteFill} onLayout={e => { measure(); onLayout?.(e); }}
       onTouchStart={e => dispatch('start', e)} onTouchMove={e => dispatch('move', e)} onTouchEnd={e => dispatch('end', e)}
       onTouchCancel={() => { router.current?.cancel(); setVisual(EMPTY); }}>{children}</View>
   </TouchContext.Provider>;

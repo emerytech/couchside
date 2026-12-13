@@ -208,10 +208,10 @@ export function RemoteView({
   const [surface, setSurface] = useState<'dpad' | 'track'>('dpad');
   const trackpad = nav === 'box' && hasDesktop && surface === 'track';
   const [joyActive, setJoyActive] = useState(false);
+  const [trackpadActive, setTrackpadActive] = useState(false);
   // The nav circle is ELASTIC: it sizes to whatever vertical space is left
   // after the fixed rows (which vary — TV keys, the desktop cluster). Measured
-  // from its own container so the whole remote always fits ONE screen with no
-  // scroll, on any phone and with any set of rows present.
+  // from its own container, with scrolling available in short windows.
   const [circleSize, setCircleSize] = useState(240);
   const onCircleLayout = React.useCallback(
     (e: { nativeEvent: { layout: { width: number; height: number } } }) => {
@@ -365,6 +365,7 @@ export function RemoteView({
   // The nav circle's trackpad responder. Created unconditionally (a hook); its
   // panHandlers are only attached to the surface while `trackpad` is on.
   const trackpadResponder = useTrackpad({
+    onActiveChange: setTrackpadActive,
     onMove: (dx, dy) => client.sendMouseMove(dx, dy),
     onLeftClick: leftClick,
     onRightClick: rightClick,
@@ -392,15 +393,27 @@ export function RemoteView({
   const navHome = () => (nav === 'tv' ? tvKey('home') : steam());
   const navSettings = () => (nav === 'tv' ? tvKey('settings') : padTap('select'));
 
+  const [wide, setWide] = useState(false);
+  const shortcuts = hasDesktop && nav === 'box' ? (
+    <View style={[styles.deskCluster, wide && styles.shortcutColumn]}>
+      <DeskBtn icon="grid" label="START" onPress={startMenu} />
+      <DeskBtn icon="copy-outline" label="OVERVIEW" onPress={overview} />
+      <DeskBtn icon="close" label="ESC" onPress={escKey} />
+      <DeskBtn icon="ellipse-outline" label="L-CLICK" onPress={leftClick} />
+      <DeskBtn icon="ellipse" label="R-CLICK" onPress={rightClick} />
+    </View>
+  ) : null;
+
   return (
-    // Fixed, non-scrolling column: the elastic nav circle absorbs any leftover
-    // height so nothing ever scrolls or clips (see circleSize).
-    <View style={styles.root}>
+    <View style={{ flex: 1 }} onLayout={({ nativeEvent: { layout } }) =>
+      setWide(layout.width >= 760 && layout.width > layout.height)}>
       {target==='tv' && remoteBackend==='webos' && tv?.pointer_backends?.includes('webos') && <AirMouseControls quickClick onActiveChange={onAirMouseActive} floating key={hostKey(settings)+':lg'} targetKey={hostKey(settings)+':lg'} available={!tvPoll.error && (!tv?.pointer_stream || client.getStatus()==='connected')} touchpadActive={joyActive}
         onMove={(dx,dy,current)=>{if(current()){if(tv?.pointer_stream)client.sendTvPointer('move',dx,dy);else return api.tvPointer(settings,'move',dx,dy);}}}
         onClick={current=>{if(current()){if(tv?.pointer_stream)client.sendTvPointer('click');else return api.tvPointer(settings,'click');}}}
         onStop={()=>{if(tv?.pointer_stream)client.sendTvPointer('stop');else void api.tvPointer(settings,'stop').catch(()=>{});}} />}
 
+      <ScrollView contentContainerStyle={styles.root} alwaysBounceVertical={false}
+        scrollEnabled={!trackpadActive && !joyActive} keyboardShouldPersistTaps="handled">
       {/* Nav target toggle — only meaningful with an RS-232 panel */}
       {hasTvKeys && (
         <View style={styles.targetRow}>
@@ -485,93 +498,88 @@ export function RemoteView({
         </View>
       )}
 
-      {/* Corner keys + D-pad / trackpad. navBlock flexes to fill leftover
-          height; circleArea (flex) centers the elastic circle between the two
-          corner rows and is what onCircleLayout measures. */}
-      <View style={styles.navBlock}>
-        <View style={[styles.cornerRow,styles.cornerTop]}>
-          <CornerBtn compact icon="menu" label="MENU" onPress={navMenu} />
-          <CornerBtn compact icon="settings-outline" label={nav === 'tv' ? 'SETTINGS' : 'VIEW'} onPress={navSettings} />
-        </View>
+      <View style={[styles.controls, wide && styles.wideControls]}>
+        {wide && shortcuts}
+        {/* Corner keys + D-pad / trackpad. navBlock flexes to fill leftover
+            height; circleArea (flex) centers the elastic circle between the two
+            corner rows and is what onCircleLayout measures. */}
+        <View style={styles.navBlock}>
+          <View style={[styles.cornerRow,styles.cornerTop]}>
+            <CornerBtn compact icon="menu" label="MENU" onPress={navMenu} />
+            <CornerBtn compact icon="settings-outline" label={nav === 'tv' ? 'SETTINGS' : 'VIEW'} onPress={navSettings} />
+          </View>
 
-        <View style={styles.circleArea} onLayout={onCircleLayout}>
-          {trackpad ? (
-            <NavTrackpad size={circleSize} responder={trackpadResponder} />
-          ) : (
-            <Dpad key={hostKey(settings)+':'+nav+':'+remoteBackend}
-              size={circleSize}
-              onUp={navUp}
-              onDown={navDown}
-              onLeft={navLeft}
-              onRight={navRight}
-              onOk={navOk}
-              // LG uses its native pointer; other TVs repeat directional keys.
-              joyEnabled={nav === 'box' || hasTvKeys}
-              onJoyMove={joystickMove}
-              onJoyActive={joystickActive}
+          <View style={styles.circleArea} onLayout={onCircleLayout}>
+            {trackpad ? (
+              <NavTrackpad size={circleSize} responder={trackpadResponder} />
+            ) : (
+              <Dpad key={hostKey(settings)+':'+nav+':'+remoteBackend}
+                size={circleSize}
+                onUp={navUp}
+                onDown={navDown}
+                onLeft={navLeft}
+                onRight={navRight}
+                onOk={navOk}
+                // LG uses its native pointer; other TVs repeat directional keys.
+                joyEnabled={nav === 'box' || hasTvKeys}
+                onJoyMove={joystickMove}
+                onJoyActive={joystickActive}
+              />
+            )}
+          </View>
+
+          <View style={[styles.cornerRow,styles.cornerBottom]}>
+            <CornerBtn compact icon="arrow-undo" label="BACK" onPress={navBack} />
+            <CornerBtn compact
+              icon={nav === 'tv' ? 'home-outline' : 'logo-steam'}
+              label={nav === 'tv' ? 'HOME' : 'STEAM'}
+              onPress={navHome}
             />
-          )}
+          </View>
         </View>
 
-        <View style={[styles.cornerRow,styles.cornerBottom]}>
-          <CornerBtn compact icon="arrow-undo" label="BACK" onPress={navBack} />
-          <CornerBtn compact
-            icon={nav === 'tv' ? 'home-outline' : 'logo-steam'}
-            label={nav === 'tv' ? 'HOME' : 'STEAM'}
-            onPress={navHome}
-          />
-        </View>
-      </View>
+        {!wide && shortcuts}
 
-      {/* Desktop cluster: Plasma start menu, overview, esc, explicit clicks */}
-      {hasDesktop && nav === 'box' && (
-        <View style={styles.deskCluster}>
-          <DeskBtn icon="grid" label="START" onPress={startMenu} />
-          <DeskBtn icon="copy-outline" label="OVERVIEW" onPress={overview} />
-          <DeskBtn icon="close" label="ESC" onPress={escKey} />
-          <DeskBtn icon="ellipse-outline" label="L-CLICK" onPress={leftClick} />
-          <DeskBtn icon="ellipse" label="R-CLICK" onPress={rightClick} />
-        </View>
-      )}
-
-      {/* Rockers + center stack (vol | mute/blank | brightness) */}
-      <View style={styles.rockerRow}>
-        <Rocker
-          label="VOL"
-          onPlus={() => tvOp('volume_up')}
-          onMinus={() => tvOp('volume_down')}
-        />
-        <View style={styles.midStack}>
-          <MidBtn
-            icon={muted ? 'volume-mute' : 'volume-high'}
-            label="MUTE"
-            color={muted ? t.red : t.text}
-            onPress={() => {
-              setMuted((m) => !m);
-              tvOp('mute');
-            }}
-          />
-          {/* Both ride the gamepad Guide button, which does not exist in
-              keyboard mode. Ctrl+1 / Ctrl+2 looked like Steam-menu and QAM
-              bindings in one on-box trial and then failed to reproduce from
-              the same state, so nothing replaces them -- a button that works
-              intermittently is worse than a button that is not there. */}
-          {!keyboardMode && (
-            <>
-              <MidBtn icon="logo-steam" label="STEAM" color={t.green} onPress={steam} />
-              <MidBtn icon="ellipsis-horizontal" label="QAM" color={t.amber} onPress={qam} />
-            </>
-          )}
-        </View>
-        {hasTvKeys ? (
+        {/* Rockers + center stack (vol | mute/blank | brightness) */}
+        <View style={[styles.rockerRow, wide && styles.rockerColumn]}>
           <Rocker
-            label="BRT"
-            onPlus={() => tvKey('bright_up')}
-            onMinus={() => tvKey('bright_down')}
+            label="VOL"
+            onPlus={() => tvOp('volume_up')}
+            onMinus={() => tvOp('volume_down')}
           />
-        ) : (
-          <View style={styles.rockerGhost} />
-        )}
+          <View style={styles.midStack}>
+            <MidBtn
+              icon={muted ? 'volume-mute' : 'volume-high'}
+              label="MUTE"
+              color={muted ? t.red : t.text}
+              onPress={() => {
+                setMuted((m) => !m);
+                tvOp('mute');
+              }}
+            />
+            {/* Both ride the gamepad Guide button, which does not exist in
+                keyboard mode. Ctrl+1 / Ctrl+2 looked like Steam-menu and QAM
+                bindings in one on-box trial and then failed to reproduce from
+                the same state, so nothing replaces them -- a button that works
+                intermittently is worse than a button that is not there. */}
+            {!keyboardMode && (
+              <>
+                <MidBtn icon="logo-steam" label="STEAM" color={t.green} onPress={steam} />
+                <MidBtn icon="ellipsis-horizontal" label="QAM" color={t.amber} onPress={qam} />
+              </>
+            )}
+          </View>
+          {hasTvKeys ? (
+            <Rocker
+              label="BRT"
+              onPlus={() => tvKey('bright_up')}
+              onMinus={() => tvKey('bright_down')}
+            />
+          ) : (
+            !wide && <View style={styles.rockerGhost} />
+          )}
+        </View>
+
       </View>
 
       {/* Server-detected inputs; CEC never fabricates missing TV ports. */}
@@ -606,6 +614,8 @@ export function RemoteView({
         <Pressable disabled={sourceBusy||tv.sources_loading} accessibilityRole="button" accessibilityLabel="Refresh TV inputs" onPress={()=>{setSourceFeedback('');void api.tvRefreshSources(settings).then(tvPoll.refresh).catch(()=>setSourceFeedback('Could not refresh inputs.'));}}><Ionicons name="refresh-outline" size={20} color={t.textDim}/></Pressable>
       </View>}
 
+
+      </ScrollView>
 
       {/* On-TV text entry (webOS / Samsung / Roku). Gated by tv.text. */}
       <Modal
@@ -962,9 +972,9 @@ export function MidBtn({
 // ---- styles ----------------------------------------------------------------
 
 const makeStyles = (t: Palette) => StyleSheet.create({
-  // Fixed, non-scrolling column. gap spaces the rows; navBlock (flex:1) eats
-  // the leftover so the elastic circle fits without any scroll.
-  root: { flex: 1, gap: 6, paddingBottom: 6 },
+  // Grow the navigation area when space permits. Short windows can scroll
+  // the remaining rows above the keyboard bar.
+  root: { flexGrow: 1, gap: 6, paddingBottom: 6 },
   pressed: { opacity: 0.6 },
 
   targetRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -1027,6 +1037,10 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     justifyContent: 'center',
   },
 
+  controls: { flexGrow: 1, gap: 6 },
+  wideControls: { flexDirection: 'row', gap: 12 },
+  shortcutColumn: { width: 160, alignSelf: 'center' },
+  rockerColumn: { alignSelf: 'center' },
   navBlock: { flex: 1, gap: 6, minHeight: 190 },
   circleArea: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   cornerRow: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 8 },
