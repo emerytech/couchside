@@ -1012,6 +1012,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
   const naturalScroll = usePref('naturalScroll');
   const padMouseRow = usePref('padMouseRow');
   const padSteamRow = usePref('padSteamRow');
+  const mutedRemoteDpad = usePref('mutedRemoteDpad');
   const padDesktopNav = usePref('padDesktopNav');
   const padWinShortcuts = usePref('padWinShortcuts');
   const padKeyboardBar = usePref('padKeyboardBar');
@@ -2351,6 +2352,15 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                 value={padSteamRow}
                 onValueChange={(v) => {
                   void setPref('padSteamRow', v);
+                  hapticSelection();
+                }}
+              />
+              <TogglePref
+                label="Dim D-pad in dark mode"
+                sub="Use a softer gray for the Remote arrows and OK button background."
+                value={mutedRemoteDpad}
+                onValueChange={(v) => {
+                  void setPref('mutedRemoteDpad', v);
                   hapticSelection();
                 }}
               />

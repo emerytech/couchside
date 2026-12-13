@@ -219,6 +219,7 @@ export type Prefs = {
   padSteamRow: boolean;
   /** Desktop-nav cluster (Start/Overview/Esc…) + the D-pad↔trackpad toggle. */
   padDesktopNav: boolean;
+  mutedRemoteDpad: boolean;
   /** Windows shortcut row (WIN/ALT+TAB/LOCK/TASK) on ViGEm boxes. */
   padWinShortcuts: boolean;
   /** The KEYBOARD bar at the bottom of the Pad tab. */
@@ -382,6 +383,7 @@ export const DEFAULTS: Prefs = {
   padMouseRow: true,
   padSteamRow: true,
   padDesktopNav: true,
+  mutedRemoteDpad: true,
   padWinShortcuts: true,
   padKeyboardBar: true,
   padCombosHold: false,
@@ -523,6 +525,7 @@ function normalize(raw: unknown): Prefs {
     naturalScroll: bool(o.naturalScroll, DEFAULTS.naturalScroll),
     padMouseRow: bool(o.padMouseRow, DEFAULTS.padMouseRow),
     padSteamRow: bool(o.padSteamRow, DEFAULTS.padSteamRow),
+    mutedRemoteDpad: bool(o.mutedRemoteDpad, DEFAULTS.mutedRemoteDpad),
     padDesktopNav: bool(o.padDesktopNav, DEFAULTS.padDesktopNav),
     padWinShortcuts: bool(o.padWinShortcuts, DEFAULTS.padWinShortcuts),
     padKeyboardBar: bool(o.padKeyboardBar, DEFAULTS.padKeyboardBar),

@@ -54,6 +54,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 
 import { ComboPanel } from '@/components/ComboPanel';
+import { keepsPadSurface } from '@/lib/remoteNavigation';
 import { effectivePadMode } from '@/lib/basicRemote';
 import { Gated } from '@/components/Gated';
 import { LandscapeLaptop } from '@/components/LandscapeLaptop';
@@ -1069,7 +1070,8 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
   }, [widePad, basic]);
   const laptopEligible =
     !basic && !((mode === 'trackpad' || mode === 'swipe') && (airMouseEnabled || airMouseActive)) && !(mode === 'remote' && airMouseActive) && landscapeLaptopPref && mode !== 'gamepad' && mode !== 'move' && mode !== 'note';
-  const laptop = !(widePad && stayInMode) && laptopEligible && landscape && !exited;
+  const keepSurface = keepsPadSurface(width, height, mode, stayInMode);
+  const laptop = !keepSurface && laptopEligible && landscape && !exited;
 
   useLockOrientation(
     // MOVE is the one mode with layouts in BOTH orientations, so it never
@@ -1081,7 +1083,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
         ? (exited ? 'portrait' : padLock ? 'landscape-locked' : 'allow-landscape')
         // Every other surface: allow rotation into laptop mode when the pref is on
         // (and the user hasn't just exited it), else stay portrait as before.
-        : ((widePad && stayInMode) || laptopEligible) && !exited ? 'allow-landscape'
+        : (keepSurface || laptopEligible) && !exited ? 'allow-landscape'
           : 'portrait',
   );
 

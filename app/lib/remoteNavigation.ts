@@ -6,3 +6,8 @@ export function remoteJoystickDirection(dx:number,dy:number):'up'|'down'|'left'|
   if(![dx,dy].every(Number.isFinite)||Math.hypot(dx,dy)<.1)return null;
   return Math.abs(dx)>=Math.abs(dy)?(dx>0?'right':'left'):(dy>0?'down':'up');
 }
+
+// Wide landscape has enough height for the full Remote and keyboard bar.
+export function keepsPadSurface(width: number, height: number, mode: string, picked: boolean) {
+  return width > height && width >= 760 && height >= 440 && (mode === 'remote' || picked);
+}

@@ -24,7 +24,7 @@ import { GamepadClient, SpecialKey } from '@/lib/gamepad';
 import { hapticLight, hapticWarning } from '@/lib/haptics';
 import { usePref } from '@/lib/prefs';
 import { Settings } from '@/lib/settings';
-import { mono, useTheme, useThemedStyles, type Palette } from '@/lib/theme';
+import { mono, relLum, useTheme, useThemedStyles, type Palette } from '@/lib/theme';
 
 // Shown once per app session: a Roku that 403s control needs its "Control by
 // mobile apps" network access made permissive (surfaced from tvKey below).
@@ -744,6 +744,7 @@ export function Dpad({
   const styles = useThemedStyles(makeStyles);
   const sens = usePref('trackpadSensitivity');
   const [joy, setJoy] = useState(false);
+  const dim = usePref('mutedRemoteDpad') && relLum(t.bg) < 0.5;
   const geo = dpadGeometry(size);
 
   // All gesture state in refs: the responder is created once.
@@ -839,7 +840,7 @@ export function Dpad({
 
   const chevron = Math.round(size * 0.13);
   return (
-    <View style={[styles.dpad, geo.disc]}>
+    <View style={[styles.dpad, geo.disc, dim && styles.dimDisc]}>
       <Pressable onPress={onUp} style={({ pressed }) => [styles.wedge, geo.wedge, geo.wedgeUp, pressed && styles.wedgePressed]}>
         <Ionicons name="chevron-up" size={chevron} color="#0b1220" />
       </Pressable>
@@ -852,7 +853,7 @@ export function Dpad({
       <Pressable onPress={onRight} style={({ pressed }) => [styles.wedge, geo.wedge, geo.wedgeRight, pressed && styles.wedgePressed]}>
         <Ionicons name="chevron-forward" size={chevron} color="#0b1220" />
       </Pressable>
-      <View {...okResponder.panHandlers} accessible accessibilityRole="button" accessibilityLabel={joyEnabled?"OK. Hold and drag for joystick control":"OK"} onAccessibilityTap={onOk} style={[styles.ok, geo.ok, joy && styles.okJoy]}>
+      <View {...okResponder.panHandlers} accessible accessibilityRole="button" accessibilityLabel={joyEnabled?"OK. Hold and drag for joystick control":"OK"} onAccessibilityTap={onOk} style={[styles.ok, geo.ok, dim && styles.dimOk, joy && styles.okJoy]}>
         {joy ? (
           <Ionicons name="move" size={Math.round(size * 0.15)} color={t.onAccent} />
         ) : (
@@ -1072,6 +1073,8 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     backgroundColor: '#e8edf6',
     alignSelf: 'center',
   },
+  dimDisc: { backgroundColor: '#8998ad' },
+  dimOk: { backgroundColor: '#a8b5c7' },
   wedge: {
     position: 'absolute',
     alignItems: 'center',
