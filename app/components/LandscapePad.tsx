@@ -71,6 +71,7 @@ export type LandscapePadProps = {
   qam: () => void;
   locked: boolean;
   onToggleLock: () => void;
+  onMode?: () => void;
   onExit: () => void;
   /** Open the existing PAD preferences; never a gamepad protocol action. */
   onSettings: () => void;
@@ -671,7 +672,7 @@ function ChromeButton({
 }
 
 export function LandscapePad({
-  layout, btn, trig, stickMove, stickRelease, qam, locked, onToggleLock, onExit, onVariant, onSettings,
+  layout, btn, trig, stickMove, stickRelease, qam, locked, onToggleLock, onExit, onMode, onVariant, onSettings,
 }: LandscapePadProps) {
   const t = useControllerTheme();
   const { byId, u } = layout;
@@ -745,9 +746,9 @@ export function LandscapePad({
         accessibilityLabel={locked ? 'Orientation locked' : 'Orientation follows the phone'}
       />
       <ChromeButton
-        node={byId.exit} u={u} text="✕ EXIT"
-        onPress={onExit}
-        accessibilityLabel="Exit full-screen controller"
+        node={byId.exit} u={u} text={onMode ? 'MODE' : '✕ EXIT'}
+        onPress={onMode ?? onExit}
+        accessibilityLabel={onMode ? 'Switch pad mode' : 'Exit full-screen controller'}
       />
       <ChromeButton node={byId.preferences} u={u} text="⚙ PREFS" onPress={onSettings}
         accessibilityLabel="Open pad settings" />
@@ -848,7 +849,7 @@ const NO_TRIGGER = () => ({ onDown: NOOP, onUp: NOOP });
 
 /** Optional game-focused PAD surface, using the same controls and theme resolver. */
 export function StardewPad({
-  variant = 'stardew', background = 'farm', layout, btn, trig, stickMove, stickRelease, locked, onToggleLock, onExit, onSettings,
+  variant = 'stardew', background = 'farm', layout, btn, trig, stickMove, stickRelease, locked, onToggleLock, onExit, onMode, onSettings,
 }: Omit<LandscapePadProps, 'onVariant' | 'qam'> & { background?: 'farm' | 'ruins' | 'themed' | 'current'; variant?: 'stardew' | 'vampire' }) {
   const t = useControllerTheme();
   const { byId, u } = layout;
@@ -875,8 +876,8 @@ export function StardewPad({
       <ChromeButton node={byId.lock} u={u} text={locked ? '🔒 LOCKED' : '🔓 AUTO'}
         color={locked ? t.amber : undefined} onPress={onToggleLock} checked={locked}
         accessibilityLabel={locked ? 'Orientation locked' : 'Orientation follows the phone'} />
-      <ChromeButton node={byId.exit} u={u} text="✕ EXIT" onPress={onExit}
-        accessibilityLabel="Exit full-screen controller" />
+      <ChromeButton node={byId.exit} u={u} text={onMode ? 'MODE' : '✕ EXIT'} onPress={onMode ?? onExit}
+        accessibilityLabel={onMode ? 'Switch pad mode' : 'Exit full-screen controller'} />
       <ChromeButton node={byId.preferences} u={u} text="⚙ PREFS" onPress={onSettings}
         accessibilityLabel="Open pad settings" />
     </View>
@@ -884,7 +885,7 @@ export function StardewPad({
 }
 
 /** Catalog presets reuse the same native multi-touch surface and release gate. */
-export function CatalogPad({ presetId, background, layout, btn, trig, stickMove, stickRelease, locked, onToggleLock, onExit, onSettings,
+export function CatalogPad({ presetId, background, layout, btn, trig, stickMove, stickRelease, locked, onToggleLock, onExit, onMode, onSettings,
 }: Omit<LandscapePadProps, 'onVariant' | 'qam'> & { presetId: GamePadId; background?: string }) {
   const t = useControllerTheme();
   const def = GAME_PADS[presetId];
@@ -901,7 +902,7 @@ export function CatalogPad({ presetId, background, layout, btn, trig, stickMove,
         {...(a.kind === 'trigger' ? trig(a.key) : btn(a.key))} />)}
     </Surface>
     <ChromeButton node={byId.lock} u={u} text={locked ? '🔒 LOCKED' : '🔓 AUTO'} onPress={onToggleLock} checked={locked} accessibilityLabel="Toggle orientation lock" />
-    <ChromeButton node={byId.exit} u={u} text="✕ EXIT" onPress={onExit} accessibilityLabel="Exit full-screen controller" />
+    <ChromeButton node={byId.exit} u={u} text={onMode ? 'MODE' : '✕ EXIT'} onPress={onMode ?? onExit} accessibilityLabel={onMode ? 'Switch pad mode' : 'Exit full-screen controller'} />
     <ChromeButton node={byId.preferences} u={u} text="⚙ PREFS" onPress={onSettings} accessibilityLabel="Open pad settings" />
   </View>;
 }
