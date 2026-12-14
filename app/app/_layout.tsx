@@ -1,3 +1,4 @@
+import {stopCursorFlings} from '@/lib/cursorFling';
 // FIRST: chain the global JS error handler into the local error log before any
 // other module or screen can throw (lib/crashLog). Nothing is ever sent.
 import '@/lib/crashLog';
@@ -63,9 +64,9 @@ export default function RootLayout() {
   }, [t, scheme]);
 
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
-    <SettingsProvider>
-      <EntitlementProvider>
+    <GestureHandlerRootView style={{ flex: 1 }} onTouchStart={stopCursorFlings}>
+    <EntitlementProvider>
+      <SettingsProvider>
         <ThemeProvider value={navTheme}>
           <ConfirmProvider>
           <StatusBar style={scheme === 'light' ? 'dark' : 'light'} />
@@ -155,8 +156,8 @@ export default function RootLayout() {
         </TapCapture>
           </ConfirmProvider>
         </ThemeProvider>
-      </EntitlementProvider>
-    </SettingsProvider>
+      </SettingsProvider>
+    </EntitlementProvider>
     </GestureHandlerRootView>
   );
 }

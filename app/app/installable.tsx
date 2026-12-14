@@ -1,3 +1,4 @@
+import { withForeverUnlock } from '@/components/Gated';
 /**
  * "Install a game you own but haven't downloaded" — the FULL library page, with
  * sort + filters.
@@ -287,7 +288,7 @@ const COLUMNS = 3;
 // a module const keeps it from looping into "Maximum update depth".
 const SCREEN_OPTIONS = { headerShown: false };
 
-export default function InstallablePage() {
+function InstallablePage() {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
@@ -749,3 +750,5 @@ const makeStyles = (t: Palette) =>
     doneBtn: { backgroundColor: t.blue, paddingVertical: 10, paddingHorizontal: 20, borderRadius: 10 },
     doneText: { color: t.onAccent, fontWeight: '700', fontSize: 14 },
   });
+
+export default withForeverUnlock(InstallablePage);

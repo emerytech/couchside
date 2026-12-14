@@ -445,12 +445,10 @@ export async function loadBoxes(): Promise<BoxesState> {
           if (nb) boxes.push(nb);
         }
         seedCounterFrom(boxes);
-        let activeBoxId =
-          typeof o.activeBoxId === 'string' ? o.activeBoxId : null;
-        if (activeBoxId && !boxes.some((b) => b.id === activeBoxId)) {
-          activeBoxId = boxes.length ? boxes[0].id : null;
-        }
-        if (!activeBoxId && boxes.length) activeBoxId = boxes[0].id;
+        // An explicit null leaves Basic free to pair a replacement even when
+        // other trial-era boxes are still saved. Repair missing or stale IDs.
+        const activeBoxId = o.activeBoxId === null ? null
+          : boxes.find(box => box.id === o.activeBoxId)?.id ?? boxes[0]?.id ?? null;
         return { boxes, activeBoxId };
       }
     }

@@ -121,3 +121,17 @@ test('custom library and active mapping survive actual settings save and cold lo
   assert.equal(again.boxes[1].controlPreset.id, 'current');
   assert.equal(again.boxes[0].customPresets[0].custom.name, 'My farm');
 });
+
+test('a freed Basic slot stays empty across restart with other trial pairings saved', async () => {
+  const stored = persisted({});
+  const { boxes } = await coldLaunch(stored).loadBoxes();
+  await coldLaunch(stored).saveBoxes({ boxes, activeBoxId: null });
+  const reopened = await coldLaunch(stored).loadBoxes();
+  assert.equal(reopened.activeBoxId, null);
+  assert.equal(reopened.boxes[0].token, 't');
+
+  for (const priorId of [undefined, 'missing-box']) {
+    await coldLaunch(stored).saveBoxes({ boxes, activeBoxId: priorId });
+    assert.equal((await coldLaunch(stored).loadBoxes()).activeBoxId, 'box-0');
+  }
+});

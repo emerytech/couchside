@@ -3,7 +3,7 @@
     "name": "Couchside",
     "slug": "rescue-remote",
     "owner": "ets3d-llc",
-    "version": "2.9.81",
+    "version": "2.9.84",
     "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": "couchside",
@@ -11,7 +11,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.ets3d.rescueremote",
-      "buildNumber": "289",
+      "buildNumber": "334",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSAppTransportSecurity": {
@@ -27,7 +27,8 @@
         "BGTaskSchedulerPermittedIdentifiers": [
           "com.expo.modules.backgroundtask.processing",
           "com.ets3d.rescueremote.secure-upload"
-        ]
+        ],
+        "NSMotionUsageDescription": "Allow Couchside to use phone motion for Air Mouse pointing."
       },
       "entitlements": {
         "com.apple.developer.networking.multicast": true
@@ -42,7 +43,10 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "versionCode": 129
+      "versionCode": 137,
+      "blockedPermissions": [
+        "android.permission.ACTIVITY_RECOGNITION"
+      ]
     },
     "web": {
       "bundler": "metro",
@@ -51,6 +55,7 @@
     },
     "plugins": [
       "./plugins/withoutApsEnvironment",
+      "./plugins/withIOSScene",
       "expo-router",
       [
         "expo-splash-screen",
