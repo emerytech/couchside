@@ -21,7 +21,7 @@ export function createCursorFling(sink:{allowed?():boolean;move(x:number,y:numbe
   },
   release(eligible:boolean,distance=1){const now=clock();if(sink.allowed?.()===false||!eligible||!valid||now-last>80||Math.hypot(vx,vy)<.6){cancel();return false;}
    const scale=[1,2,4].includes(distance)?distance:1;vx*=scale;vy*=scale;limit=1400*scale;
-   last=started=now;travel=0;sink.active(true);timer=schedule(tick);return true;
+   last=started=now;travel=0;timer=schedule(tick);return true;
   },
  };
 }

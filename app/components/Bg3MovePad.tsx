@@ -26,10 +26,11 @@ export function Bg3MovePad({layout,client,targetKey,available,locked,onToggleLoc
   button(k,v){if(live.current||v===0)client.sendMouseButton(k,v);},
   key(k){if(live.current)client.sendKey(k);},wheel(n){if(live.current)client.sendWheel(n);},
   camera(k,v){if(live.current||v===0)client.sendCameraKey(k,v);},
-  manual(active){manualRef.current=active;setManual(active);if(active)client.cancelMouseMove();},
+  manual(active){if(active && !manualRef.current)client.cancelMouseMove();manualRef.current=active;setManual(active);},
  }),[client]);
  const cameraMode=camera&&client.supportsCameraKeys();
- useLayoutEffect(()=>{inputs.dispose();inputs.movement(cameraMode?'camera':'cursor');if(usable)inputs.activate();return()=>{inputs.dispose();client.cancelMouseMove();};},[inputs,usable,cameraMode,layout,client]);
+ useLayoutEffect(()=>{inputs.dispose();if(usable)inputs.activate();return()=>{inputs.dispose();client.cancelMouseMove();};},[inputs,usable,layout,client]);
+ useLayoutEffect(()=>{inputs.movement(cameraMode?'camera':'cursor');},[inputs,cameraMode]);
  useFocusEffect(useCallback(()=>{if(live.current&&client.supportsKeyboardOnly())inputs.activate();return()=>inputs.dispose();},[inputs,client]));
  useEffect(()=>{const sub=AppState.addEventListener('change',s=>{if(s!=='active')inputs.dispose();});return()=>sub.remove();},[inputs]);
  useEffect(()=>{if(!usable)return;const timer=setInterval(()=>inputs.tick(),20);return()=>clearInterval(timer);},[inputs,usable]);

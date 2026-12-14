@@ -223,18 +223,25 @@ export function RemoteView({
   );
 
   const tvJoyBusy=useRef(false),tvJoyEpoch=useRef(0),tvJoyLast=useRef(0);
+  const selectionWarning = useRef(false);
+  useFocusEffect(useCallback(() => () => { tvJoyEpoch.current++; }, [remoteBackend, settings.host, settings.port, nav]));
   const joystickMove=(dx:number,dy:number)=>{
     if(nav==='box'){client.sendMouseMove(dx,dy);return;}
+    if (remotes && !remoteBackend) {
+      if (!selectionWarning.current) Alert.alert('Choose a TV remote', 'Select the paired TV you want to control.');
+      selectionWarning.current = true;
+      return;
+    }
     const native=remoteBackend==='webos'&&tv?.pointer_backends?.includes('webos');
     if(tvJoyBusy.current||(!native&&Date.now()-tvJoyLast.current<180))return;
     const direction=remoteJoystickDirection(dx,dy);if(!direction)return;
     tvJoyBusy.current=true;tvJoyLast.current=Date.now();const id=tvJoyEpoch.current;
     void Promise.resolve().then(async()=>{
       if(id!==tvJoyEpoch.current)return;
-      if(native)await api.tvPointer(settings,'move',dx,dy);else await api.tvKey(settings,direction,remoteBackend);
+      if(native)await api.tvPointer(settings,'move',dx,dy,()=>id===tvJoyEpoch.current);else await api.tvKey(settings,direction,remoteBackend);
     }).catch(()=>{}).finally(()=>{tvJoyBusy.current=false;});
   };
-  const joystickActive=(active:boolean)=>{setJoyActive(active);if(!active)tvJoyEpoch.current++;};
+  const joystickActive=(active:boolean)=>{setJoyActive(active);if(!active){tvJoyEpoch.current++;selectionWarning.current=false;}};
 
   // ---- senders -------------------------------------------------------------
 
@@ -408,8 +415,16 @@ export function RemoteView({
     <View style={{ flex: 1 }} onLayout={({ nativeEvent: { layout } }) =>
       setWide(layout.width >= 760 && layout.width > layout.height)}>
       {target==='tv' && remoteBackend==='webos' && tv?.pointer_backends?.includes('webos') && <AirMouseControls quickClick onActiveChange={onAirMouseActive} floating key={hostKey(settings)+':lg'} targetKey={hostKey(settings)+':lg'} available={!tvPoll.error && (!tv?.pointer_stream || client.getStatus()==='connected')} touchpadActive={joyActive}
-        onMove={(dx,dy,current)=>{if(current()){if(tv?.pointer_stream)client.sendTvPointer('move',dx,dy);else return api.tvPointer(settings,'move',dx,dy);}}}
-        onClick={current=>{if(current()){if(tv?.pointer_stream)client.sendTvPointer('click');else return api.tvPointer(settings,'click');}}}
+        onMove={(dx,dy,current,failed)=>{
+          if (!current()) return;
+          if (tv?.pointer_stream) client.sendTvPointer('move',dx,dy,failed);
+          else return api.tvPointer(settings,'move',dx,dy,current);
+        }}
+        onClick={(current,failed)=>{
+          if (!current()) return;
+          if (tv?.pointer_stream) client.sendTvPointer('click',0,0,failed);
+          else return api.tvPointer(settings,'click',undefined,undefined,current);
+        }}
         onStop={()=>{if(tv?.pointer_stream)client.sendTvPointer('stop');else void api.tvPointer(settings,'stop').catch(()=>{});}} />}
 
       <ScrollView contentContainerStyle={styles.root} alwaysBounceVertical={false}
