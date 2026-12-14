@@ -33,7 +33,10 @@ function fixture() {
 }
 test('release while pointer handshake is pending closes it and sends no late motion', async () => {
  const f=fixture();let active=true;const pending=f.session.movePointer(20,10,()=>active);
- await Promise.resolve();active=false;f.session.stopPointer();f.release();await pending;
+ // Wait for discovery to complete and the mocked dial to actually begin.
+ await new Promise<void>(resolve => setImmediate(resolve));
+ assert.equal(f.opens(), 1);
+ active=false;f.session.stopPointer();f.release();await pending;
  assert.deepEqual(f.sent,[]);assert.equal(f.closed(),1);
 });
 test('one pointer connection handles repeated moves; cancelled click is never delivered', async () => {

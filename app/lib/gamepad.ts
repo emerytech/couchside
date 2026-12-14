@@ -887,9 +887,12 @@ export class GamepadClient {
     this.sendRaw({ t: 'm', dx, dy });
   }
 
+  private pointerFailure?: () => void;
+
   /** Only call when /api/tv advertises pointer_stream; older agents reject unknown frames. */
-  sendTvPointer(op: 'move' | 'click' | 'stop', dx = 0, dy = 0): void {
+  sendTvPointer(op: 'move' | 'click' | 'stop', dx = 0, dy = 0, onFailure?: () => void): void {
     if (op === 'move' && (!Number.isFinite(dx) || !Number.isFinite(dy))) return;
+    this.pointerFailure = op === 'stop' ? undefined : onFailure;
     this.sendRaw({ t: 'tvp', op, ...(op === 'move' ? {
       dx: Math.max(-120, Math.min(120, Math.round(dx))),
       dy: Math.max(-120, Math.min(120, Math.round(dy))),
@@ -1190,6 +1193,12 @@ export class GamepadClient {
       } catch {
         return;
       }
+      if (msg.t === 'tvp_error') {
+        const notify = this.pointerFailure;
+        this.pointerFailure = undefined;
+        notify?.();
+        return;
+      }
       if (msg.t === 'hello') {
         this.noPadAcknowledged = msg.no_pad === true || msg.dev === 'keyboard only';
         this.cameraKeys = Array.isArray(msg.camera_keys) && ['w','a','s','d'].every(k=>(msg.camera_keys as unknown[]).includes(k));
@@ -1386,6 +1395,7 @@ export class GamepadClient {
     const ws = this.ws;
     if (ws) {
       this.ws = null;
+      this.pointerFailure = undefined;
       ws.onmessage = null;
       ws.onerror = null;
       ws.onclose = null;

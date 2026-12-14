@@ -17,3 +17,11 @@ test('distance scales travel, while new touch still stops Long immediately',()=>
  assert.ok(Math.abs(totals[1]/totals[0]-2)<.1);assert.ok(Math.abs(totals[2]/totals[0]-4)<.1);
  const r=rig();r.fast();r.pad.release(true,4);r.advance();const n=r.moves.length;stopCursorFlings();r.pad.begin();r.advance();assert.equal(r.moves.length,n);
 });
+
+test('glide retains ownership without restarting manual input', () => {
+  const r = rig();
+  r.fast();
+  assert.ok(r.pad.release(true));
+  assert.equal(r.active.filter(Boolean).length, 1);
+  r.pad.cancel();
+});

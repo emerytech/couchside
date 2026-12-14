@@ -1410,7 +1410,24 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
              guide link inside it as the escape hatch. */
           <SetupProgress />
         ) : basic && activeBox ? (
-          <Text style={styles.fieldLabel}>{activeBox.name} · Paired</Text>
+          editingId === activeBox.id ? (
+            <BoxEditPanel
+              key={activeBox.id}
+              box={activeBox}
+              conflict={(h,p) => boxes.some(b => b.id !== activeBox.id && b.host === h && b.port === p)}
+              onSave={async patch => {
+                await updateBox(activeBox.id, patch.host === activeBox.host ? patch : {...patch, lastIp: undefined});
+                setEditingId(null);
+              }}
+              onVolumeTarget={volumeTarget => void updateBox(activeBox.id, { volumeTarget })}
+              onCancel={() => setEditingId(null)}
+            />
+          ) : (
+            <Pressable accessibilityRole="button" onPress={() => setEditingId(activeBox.id)} style={styles.advancedToggle}>
+              <Text style={styles.fieldLabel}>{activeBox.name} · Paired</Text>
+              <Text style={styles.advancedToggleText}>Edit connection</Text>
+            </Pressable>
+          )
         ) : (
           <FleetDashboard onEditConnection={(box) => setEditingId(box.id)} renderManagement={(box) => {
             const isActive = box.id === activeBoxId;

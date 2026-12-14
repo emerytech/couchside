@@ -189,7 +189,7 @@ export function pinnedRequest(
   host: string,
   port: number,
   pinModulus: string,
-  req: { method?: string; path: string; token?: string; body?: string; caPem?: string; timeoutMs?: number },
+  req: { current?: () => boolean; method?: string; path: string; token?: string; body?: string; caPem?: string; timeoutMs?: number },
 ): Promise<PinnedResponse> {
   const key = `${host}:${port}:${pinModulus.slice(0, 16)}`;
   let conn = POOL.get(key);
@@ -198,5 +198,5 @@ export function pinnedRequest(
     conn = new PinnedConn(() => connectPinned(host, port, pinModulus, { caPem }));
     POOL.set(key, conn);
   }
-  return conn.request(frameHttpRequest(host, req), req.timeoutMs ?? 12000);
+  return conn.request(frameHttpRequest(host, req), req.timeoutMs ?? 12000, req.current);
 }

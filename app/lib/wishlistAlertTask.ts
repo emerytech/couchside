@@ -26,7 +26,7 @@ import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 
-import { getEntitlement } from './entitlement';
+import { canCheckWishlist } from './entitlement';
 import { api } from './api';
 import type { ConnSettings } from './api';
 import { getPref, loadPrefs, setPref } from './prefs';
@@ -82,7 +82,7 @@ if (isNative) {
       await loadPrefs();
       if (!getPref('wishlistNotify')) return BackgroundTask.BackgroundTaskResult.Success;
 
-      if ((await getEntitlement()).state === 'expired') return BackgroundTask.BackgroundTaskResult.Success;
+      if (!await canCheckWishlist()) return BackgroundTask.BackgroundTaskResult.Success;
       const settings = await activeConn();
       if (!settings) return BackgroundTask.BackgroundTaskResult.Success;
 

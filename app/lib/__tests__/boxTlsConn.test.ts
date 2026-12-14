@@ -390,3 +390,21 @@ test('a closed pooled socket identifies ticket reconnects without replaying cont
   assert.equal(socks[1].writes.length, 1);
   assert.ok(socks.every(s => s.writes[0].startsWith('POST /api/ticket?once=1 ')));
 });
+
+test('retired pointer never writes after a TLS dial or behind a busy request', async () => {
+  for (const queued of [false, true]) {
+    const {conn, socks, req} = rig();
+    const first = queued ? req('/api/status') : undefined;
+    let current = true;
+    const pointer = conn.request(frameHttpRequest('box.test', {
+      method: 'POST', path: '/api/tv/webos/pointer',
+    }), 1000, () => current);
+    const next = req('/api/audio');
+    current = false;
+    await assert.rejects(pointer, /Input retired/);
+    await first;
+    assert.ok(JSON.parse((await next).body).sinks);
+    assert.equal(socks.length, 1);
+    assert.ok(socks[0].writes.every(w => !w.includes('pointer')));
+  }
+});

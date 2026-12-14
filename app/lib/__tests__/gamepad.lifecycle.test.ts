@@ -403,3 +403,22 @@ test('BG3 negotiates keyboard-only and camera keys before sending additive frame
  c.sendCameraKey('w',1);c.sendCameraKey('w',0);
  assert.deepEqual(ws.sent.map(s=>JSON.parse(s)).filter(m=>m.t==='kh'),[{t:'kh',key:'w',v:1},{t:'kh',key:'w',v:0}]);c.close();
 });
+
+test('TV errors notify an active pointer once without dropping the box session', () => {
+  const c = freshClient();
+  c.connect(CONN);
+  const ws = MockWebSocket.instances[0];
+  ws.openAndHello();
+  let failures = 0;
+  const fail = () => ws.onmessage?.({data: JSON.stringify({t:'tvp_error'})});
+  c.sendTvPointer('move', 2, 3, () => failures++);
+  fail();
+  fail();
+  assert.equal(failures, 1);
+  c.sendTvPointer('click', 0, 0, () => failures++);
+  c.sendTvPointer('stop');
+  fail();
+  assert.equal(failures, 1);
+  assert.equal(c.getStatus(), 'connected');
+  c.close();
+});

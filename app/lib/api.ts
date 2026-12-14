@@ -2237,9 +2237,11 @@ async function attempt(
     method?: 'GET' | 'POST' | 'DELETE';
     auth?: boolean;
     timeoutMs?: number;
+    current?: () => boolean;
     body?: unknown;
   },
 ): Promise<Response> {
+  if (opts.current && !opts.current()) throw new Error('Input retired');
   const { method = 'GET', auth = true, timeoutMs = TIMEOUT_MS, body } = opts;
   const controller = new AbortController();
   const abortTimer = setTimeout(() => controller.abort(), timeoutMs);
@@ -2271,6 +2273,7 @@ async function attempt(
         pinnedRequest(host, settings.tlsPort, settings.pinModulus, {
           method,
           path,
+          current: opts.current,
           token: auth ? settings.token : undefined,
           body: body !== undefined ? JSON.stringify(body) : undefined,
           timeoutMs,
@@ -2458,6 +2461,7 @@ async function request<T>(
     method?: 'GET' | 'POST' | 'DELETE';
     auth?: boolean;
     timeoutMs?: number;
+    current?: () => boolean;
     body?: unknown;
     // Skip the probe-first dance and send ONE attempt straight to the
     // poll-proven host. For rapid, recoverable POSTs (TV nav keys) only —
@@ -2672,8 +2676,8 @@ export type PortActionResult = {
 };
 
 export const api = {
-  async tvPointer(settings: ConnSettings, op: 'move'|'click'|'stop', dx?: number, dy?: number): Promise<void> {
-    const r = await request<{ok:boolean}>(settings, '/api/tv/webos/pointer', {method:'POST',body:{op,dx:dx===undefined?undefined:Math.round(dx),dy:dy===undefined?undefined:Math.round(dy)}});
+  async tvPointer(settings: ConnSettings, op: 'move'|'click'|'stop', dx?: number, dy?: number, current?: () => boolean): Promise<void> {
+    const r = await request<{ok:boolean}>(settings, '/api/tv/webos/pointer', {method:'POST',current,body:{op,dx:dx===undefined?undefined:Math.round(dx),dy:dy===undefined?undefined:Math.round(dy)}});
     if(!r.ok) throw new Error('TV pointer disconnected');
   },
   async airMouseCursor(settings: ConnSettings, enabled: boolean, lease: string, size = 192): Promise<void> {

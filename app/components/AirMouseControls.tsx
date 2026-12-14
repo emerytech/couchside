@@ -21,8 +21,8 @@ type Props = {
   onActiveChange?: (active:boolean)=>void;
   touchpadActive?: boolean;
   available?: boolean;
-  onMove: (dx: number, dy: number, current: () => boolean) => void | Promise<void>;
-  onClick: (current: () => boolean) => void | Promise<void>;
+  onMove: (dx: number, dy: number, current: () => boolean, failed?: () => void) => void | Promise<void>;
+  onClick: (current: () => boolean, failed?: () => void) => void | Promise<void>;
   onStop?: () => void;
   onGuide?: () => Promise<unknown>;
   onCursor?: (enabled: boolean, lease: string, size: number) => Promise<unknown>;
@@ -92,18 +92,25 @@ export function AirMouseControls(props: Props) {
     });
     return () => { mounted.current = false; stop(false); app.remove(); size.remove(); };
   }, [stop]);
-  useLayoutEffect(() => { stop(false); }, [props.targetKey, stop]);
+  useLayoutEffect(() => { autoStarted.current = false; stop(false); }, [props.targetKey, stop]);
   useLayoutEffect(() => {
+    // A sensor await or calibration cannot survive a loss of availability.
+    // Retire it immediately. On recovery, resolve the current target intent.
+    if (props.available === false) {
+      autoStarted.current = false;
+      stop(false);
+      return;
+    }
     // A stale status poll must block motion, not silently flip the switch OFF.
     // The live current() guard below prevents sends until availability returns.
     handoff.current.invalidate(); engine.current.reset(); latest.current.onStop?.();
-  }, [props.available]);
+  }, [props.available, stop]);
   const touchHandoff = useCallback((active: boolean) => {
     if(handoff.current.setTouch(active,Date.now())) {engine.current.reset();if(active)latest.current.onStop?.();}
   },[]);
   useLayoutEffect(() => { touchHandoff(props.touchpadActive===true); }, [props.touchpadActive,touchHandoff]);
   const begin = async (calibrate = false, latch = false) => {
-    stop(false); latched.current = latch; if(latch)airMouseIntent.set(props.targetKey,true); const id = epoch.current;
+    stop(false); latched.current = latch; const id = epoch.current;
     const current = () => mounted.current && focused.current && epoch.current === id && latest.current.available !== false && AppState.currentState === 'active';
     if (!current()) return;
     if (!latest.current.allowLandscape && Dimensions.get('window').width > Dimensions.get('window').height) { setMessage('Keep the screen in portrait layout; point the phone toward the TV like a remote. Use the touchpad in landscape.'); return; }
@@ -137,14 +144,19 @@ export function AirMouseControls(props: Props) {
         }
         const generation=handoff.current.generation;
         const motionCurrent=()=>current()&&handoff.current.generation===generation&&handoff.current.allows(Date.now());
+        const failed = () => {
+          if (!motionCurrent()) return;
+          stop();
+          setMessage('Connection interrupted. Hold again to retry, or use the touchpad.');
+        };
         const delta = engine.current.step(sample, gain * AIR_MOUSE_REMOTE_GAIN, linear);
         if(busy.current)q.busy++;
         if (!delta || busy.current || Math.abs(delta.dx) + Math.abs(delta.dy) < .05) return;
         q.sent++;
         if(synthetic)console.info('AirSynthetic',JSON.stringify({at:Date.now(),t:rawSample.timestamp,dx:delta.dx,dy:delta.dy}));
         busy.current = true;
-        Promise.resolve().then(() => { if (motionCurrent()) {if(synthetic)qaTrace.current?.send(Date.now(),delta.dx,delta.dy);return latest.current.onMove(delta.dx, delta.dy, motionCurrent);} })
-          .catch(() => { if (current()) { stop(); setMessage('Connection interrupted. Hold again to retry, or use the touchpad.'); } })
+        Promise.resolve().then(() => { if (motionCurrent()) {if(synthetic)qaTrace.current?.send(Date.now(),delta.dx,delta.dy);return latest.current.onMove(delta.dx, delta.dy, motionCurrent, failed);} })
+          .catch(failed)
           .finally(() => { if(epoch.current===id)busy.current = false; });
       };
       subscription.current=synthetic?startSyntheticGyro(receive,()=>{if(current()){
@@ -156,7 +168,8 @@ export function AirMouseControls(props: Props) {
         console.info('AirSynthetic complete');
       }}):Gyroscope.addListener(receive);
       if (calibrate) timer.current = setTimeout(() => {
-        if (!current()) return;
+        if (epoch.current !== id) return;
+        if (!current()) { stop(false); return; }
         const ok = engine.current.calibrate(samples); stop();
         setMessage(ok ? 'Calibrated. Turn Air on to point.' : 'Keep the phone still and try calibrating again.');
       }, 1000);
@@ -168,7 +181,7 @@ export function AirMouseControls(props: Props) {
     const intended=synthetic || airMouseIntent.resolve(props.targetKey,props.defaultOn ?? enabled);
     setToggleOn(intended);
     if (intended) void begin(false, true);
-  }, [focusVersion, prefsReady, props.available, enabled, synthetic]);
+  }, [focusVersion, prefsReady, props.available, props.targetKey, enabled, synthetic]);
   useEffect(() => {
     if (!holding || !toggleOn || !largeCursor || !props.onCursor) return;
     const lease = Date.now().toString(36) + Math.random().toString(36).slice(2);
@@ -207,7 +220,7 @@ export function AirMouseControls(props: Props) {
       const tap = !touch.current.scrolled && Math.hypot(gesture.dx, gesture.dy) < 6 && Date.now() - touch.current.started < 300;
       touchHandoff(false); const id = epoch.current;
       const current = () => mounted.current && focused.current && epoch.current === id && latest.current.available !== false && AppState.currentState === 'active';
-      if (tap) void Promise.resolve().then(() => { if (current()) return latest.current.onClick(current); }).catch(() => { if (current()) setMessage('Click failed. Check the connection.'); });
+      if (tap) void Promise.resolve().then(() => { if (current()) return latest.current.onClick(current, () => { if (current()) setMessage('Click failed. Check the connection.'); }); }).catch(() => { if (current()) setMessage('Click failed. Check the connection.'); });
     },
     onPanResponderTerminate: () => touchHandoff(false),
     onPanResponderTerminationRequest: () => true,
@@ -215,7 +228,7 @@ export function AirMouseControls(props: Props) {
   const clickPointer = () => {
     const id=epoch.current;
     const current=()=>!synthetic&&mounted.current&&focused.current&&epoch.current===id&&AppState.currentState==='active'&&latest.current.available!==false;
-    void Promise.resolve().then(()=>{if(current())return latest.current.onClick(current);})
+    void Promise.resolve().then(()=>{if(current())return latest.current.onClick(current, () => { if (current()) setMessage('Click failed. Check the connection.'); });})
       .catch(()=>{if(current())setMessage('Click failed. Check connection.');});
   };
   const button = { minHeight: 42, justifyContent: 'center' as const, minWidth:44, alignItems:'center' as const, paddingHorizontal: 7, borderRadius: 10, borderWidth: 1, borderColor: t.cardBorder, backgroundColor: t.card };
@@ -226,7 +239,7 @@ export function AirMouseControls(props: Props) {
     <View style={{ alignItems: 'center',gap:4 }}>
 
       <Pressable accessibilityRole="switch" accessibilityLabel="Air Mouse" accessibilityState={{ checked: toggleOn }} disabled={props.available === false}
-        onPress={() => { if (toggleOn) stop(); else void begin(false, true); }} style={button}>
+        onPress={() => { if (toggleOn) stop(); else { airMouseIntent.set(props.targetKey,true); void begin(false, true); } }} style={button}>
         <Text style={{ color: toggleOn ? t.blue : t.textDim, fontWeight: '700', fontSize: 13 }}>{toggleOn ? 'ON' : 'OFF'}</Text>
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Quick calibrate" style={button} onPress={() => { void begin(true); }}><Text style={{ color: t.text, fontSize: 13 }}>Cal</Text></Pressable>

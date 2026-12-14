@@ -39,7 +39,8 @@ export default function TabLayout() {
   const t = useTheme();
   const navigationReady = !!useRootNavigationState()?.key;
   const activation = useLicenseActivation();
-  const { boxes, activeBox, ready } = useBoxes();
+  const { boxes, lockedBoxCount, activeBox, ready } = useBoxes();
+  const savedCount = boxes.length + lockedBoxCount;
   const landingTab = usePref('landingTab');
   const { entitlement, ready: entitlementReady } = useEntitlement();
   const basic = entitlement.state === 'expired';
@@ -104,10 +105,10 @@ export default function TabLayout() {
   useEffect(() => {
     // Retire update-only onboarding before a fresh install pairs its first device.
     if (airMouseIntroState({ready:ready && tvsReady && prefsReady, done:airMouseIntroDone,
-      boxCount:boxes.length, tvCount:tvs.length}) === 'fresh') {
+      boxCount:savedCount, tvCount:tvs.length}) === 'fresh') {
       void setPref('airMouseIntroDone', true).catch(() => {});
     }
-  }, [ready, tvsReady, prefsReady, airMouseIntroDone, boxes.length, tvs.length]);
+  }, [ready, tvsReady, prefsReady, airMouseIntroDone, savedCount, tvs.length]);
   const tourEnabled = usePref('featureTour');
   const tour = useFeatureTour(boxes.length > 0, tourEnabled && entitlementReady && !basic && !activation);
   const thanksVisible = useTourThanks();
@@ -125,7 +126,7 @@ export default function TabLayout() {
     shouldOfferWhatsNew({
       offered: whatsNewOffered,
       done: onboardingDone,
-      boxCount: boxes.length,
+      boxCount: savedCount,
       tvCount: tvs.length,
       ready,
     });
@@ -207,7 +208,7 @@ export default function TabLayout() {
     // end for the smart-TV-only audience. The empty-state guards are what keep
     // an UPGRADING user out of it: the pref defaults false for every install
     // that already exists, so having a box or a TV is what answers the question.
-    if (shouldShowOnboarding({ done: onboardingDone, boxCount: boxes.length, tvCount: tvs.length, ready })) {
+    if (shouldShowOnboarding({ done: onboardingDone, boxCount: savedCount, tvCount: tvs.length, ready })) {
       router.replace('/onboarding');
       return;
     }
@@ -233,11 +234,11 @@ export default function TabLayout() {
     // one-shot redirect guarded by `redirected`, and re-running it when the
     // flag flips would fight the navigation that flip just caused.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, entitlementReady, basic, hidePad, boxes.length, landingTab, remoteOnly, navigationReady, activation, tour.visible]);
+  }, [ready, entitlementReady, basic, hidePad, savedCount, boxes.length, landingTab, remoteOnly, navigationReady, activation, tour.visible]);
 
   // Bounce off a tab hidden for the active box — landing on the Pad initial
   // route for a server box, or switching from an HTPC to a server box while the
-  // Pad/Launch tab is focused. Sends the user to Console (the tabs index).
+  // Pad/Launch tab is focused. Basic must never bounce onto a locked Console.
   useEffect(() => {
     if (!ready || !navigationReady || activation) return;
     const leaf = segments[segments.length - 1];
@@ -251,14 +252,10 @@ export default function TabLayout() {
       if (leaf !== 'remote' && leaf !== 'setup') router.replace('/(tabs)/remote');
       return;
     }
-    if (leaf === 'remote') {
-      router.replace('/(tabs)');
-      return;
+    if (leaf === 'remote' || (hidePad && leaf === 'pad') || (hideLaunch && leaf === 'launch') || (hidePlay && leaf === 'play')) {
+      router.replace(basic ? (boxes.length ? '/(tabs)/actions' : '/(tabs)/setup') : '/(tabs)');
     }
-    if ((hidePad && leaf === 'pad') || (hideLaunch && leaf === 'launch') || (hidePlay && leaf === 'play')) {
-      router.replace('/(tabs)');
-    }
-  }, [ready, hidePad, hideLaunch, hidePlay, remoteOnly, segments, navigationReady, activation]);
+  }, [ready, basic, boxes.length, hidePad, hideLaunch, hidePlay, remoteOnly, segments, navigationReady, activation]);
 
   const premiumTabIcon = (name: keyof typeof Ionicons.glyphMap, color: ColorValue) => (
     <View>
