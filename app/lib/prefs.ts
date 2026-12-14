@@ -190,6 +190,8 @@ export type Prefs = {
    * control would then re-offer the popup instead of replaying the flow.
    */
   whatsNewOffered: boolean;
+  /** One-time update tip; also retired for fresh installs before pairing. */
+  airMouseIntroDone: boolean;
   /** Hide the NOTE segment from the Pad's mode bar. Off by default (visible):
    *  note mode is a phone-side scratchpad for jotting a clue mid-game. On for
    *  people who don't want the extra segment. `hide` polarity to match the
@@ -335,6 +337,16 @@ export type Prefs = {
    *  bed — turning this off keeps every mode portrait-locked as before. The
    *  gamepad and move modes are unaffected: they keep their own landscape spreads. */
   landscapeLaptop: boolean;
+  bg3MovePreset: boolean;
+  bg3MoveCamera: boolean;
+  airMouseEnabled: boolean;
+  airMouseLargeCursor: boolean;
+  airMouseSpeed: number;
+  airMouseLinear: boolean;
+  cursorFling: boolean;
+  cursorFlingDistance: number;
+  airMouseShake: boolean;
+  airMouseCursorSize: number;
 };
 
 export const DEFAULTS: Prefs = {
@@ -359,6 +371,7 @@ export const DEFAULTS: Prefs = {
   onboardingDone: false,
   newsletterInviteDismissed: false,
   whatsNewOffered: false,
+  airMouseIntroDone: false,
   hideNoteMode: false,
   appUpdateReminder: true,
   defaultPadMode: 'swipe',
@@ -394,6 +407,16 @@ export const DEFAULTS: Prefs = {
   tvNavEnabled: false,
   watchEnabled: true,
   landscapeLaptop: true,
+  bg3MovePreset: false,
+  bg3MoveCamera: true,
+  airMouseEnabled: true,
+  airMouseLargeCursor: true,
+  airMouseSpeed: 1,
+  airMouseLinear: true,
+  cursorFling: false,
+  cursorFlingDistance: 2,
+  airMouseShake: true,
+  airMouseCursorSize: 192,
 };
 
 /** The choices each select-style pref offers (kept next to the store it feeds). */
@@ -477,6 +500,7 @@ function normalize(raw: unknown): Prefs {
     onboardingDone,
     newsletterInviteDismissed: bool(o.newsletterInviteDismissed, DEFAULTS.newsletterInviteDismissed),
     whatsNewOffered,
+    airMouseIntroDone: bool(o.airMouseIntroDone, DEFAULTS.airMouseIntroDone),
     hideNoteMode,
     appUpdateReminder,
     animationsEnabled: bool(o.animationsEnabled, DEFAULTS.animationsEnabled),
@@ -535,6 +559,16 @@ function normalize(raw: unknown): Prefs {
     tvNavEnabled: bool(o.tvNavEnabled, DEFAULTS.tvNavEnabled),
     watchEnabled: bool(o.watchEnabled, DEFAULTS.watchEnabled),
     landscapeLaptop: bool(o.landscapeLaptop, DEFAULTS.landscapeLaptop),
+    bg3MovePreset: bool(o.bg3MovePreset, DEFAULTS.bg3MovePreset),
+    bg3MoveCamera: bool(o.bg3MoveCamera, DEFAULTS.bg3MoveCamera),
+    airMouseEnabled: bool(o.airMouseEnabled, DEFAULTS.airMouseEnabled),
+    airMouseLargeCursor: bool(o.airMouseLargeCursor, DEFAULTS.airMouseLargeCursor),
+    airMouseSpeed: num(o.airMouseSpeed, [.25, 1, 1.5], DEFAULTS.airMouseSpeed),
+    airMouseLinear: bool(o.airMouseLinear, DEFAULTS.airMouseLinear),
+    cursorFling: bool(o.cursorFling, DEFAULTS.cursorFling),
+    cursorFlingDistance: num(o.cursorFlingDistance,[1,2,4],DEFAULTS.cursorFlingDistance),
+    airMouseShake: bool(o.airMouseShake, DEFAULTS.airMouseShake),
+    airMouseCursorSize: num(o.airMouseCursorSize, [128,192,256], DEFAULTS.airMouseCursorSize),
   };
 }
 

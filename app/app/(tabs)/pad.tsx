@@ -1,3 +1,8 @@
+import {Bg3MovePad} from '@/components/Bg3MovePad';
+import { airMousePlacement } from '@/lib/airMousePlacement';
+import { useInputLatency } from '@/hooks/useInputLatency';
+import { syntheticUsbRoute } from '@/lib/airMouseSynthetic';
+import { AirMouseControls } from '@/components/AirMouseControls';
 import { COMPACT_PAD_HEIGHT, portraitPadMetrics } from '@/lib/portraitPad';
 import { CustomPresetPad } from '@/components/LandscapePad';
 import { isGamePadId } from '@/lib/gamePadCatalog';
@@ -24,7 +29,7 @@ import { getPref, setPref, usePref, usePrefsReady } from '@/lib/prefs';
 import { planSteps, type StepState } from '@/lib/swipeSteps';
 import { tvStepDelta } from '@/lib/tvNav';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import { useNavigation, useRouter } from 'expo-router';
+import { useNavigation, useRouter, useLocalSearchParams } from 'expo-router';
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
@@ -50,6 +55,7 @@ import { StatusBar } from 'expo-status-bar';
 
 import { ComboPanel } from '@/components/ComboPanel';
 import { isWidePad, keepsPadSurface } from '@/lib/remoteNavigation';
+import { effectivePadMode } from '@/lib/basicRemote';
 import { Gated } from '@/components/Gated';
 import { LandscapeLaptop } from '@/components/LandscapeLaptop';
 import { PadTouchSurface, PadTouchRow, useMeasuredPadControl } from '@/components/PadTouchSurface';
@@ -361,6 +367,8 @@ function SwipeSurface({ onStep, onStepEnd, onSelect }: SwipeSurfaceProps) {
 const TP_HAPTIC_PX = 56;
 
 type TrackpadProps = {
+  flingAllowed?: boolean;
+  onActiveChange?: (active: boolean) => void;
   onMove: (dx: number, dy: number) => void;
   onLeftClick: () => void;
   onRightClick: () => void;
@@ -379,6 +387,8 @@ type TrackpadProps = {
  *  - double-tap + drag    -> hold left button + drag = marquee select
  */
 function Trackpad({
+  flingAllowed,
+  onActiveChange,
   onMove,
   onLeftClick,
   onRightClick,
@@ -386,7 +396,10 @@ function Trackpad({
   onDragStart,
   onDragEnd,
 }: TrackpadProps) {
+  useEffect(() => () => onActiveChange?.(false), [onActiveChange]);
   const responder = useTrackpad({
+    flingAllowed,
+    onActiveChange,
     onMove,
     onLeftClick,
     onRightClick,
@@ -695,7 +708,7 @@ function KeyboardBar({ autoOpenSignal, onText, onBackspace, onEnter, onSwipeMode
     <>
       <View
         style={styles.kbBarRow}
-        {...(open ? panResponder.panHandlers : modeSwipeResponder.panHandlers)}>
+        {...(open ? panResponder.panHandlers : onSwipeMode ? modeSwipeResponder.panHandlers : {})}>
         {/* Search: anchors Steam, walks focus to its global search field, and
             raises this keyboard, so you type a game name on the phone instead
             of picking letters off a grid with a d-pad. Only on the CLOSED bar,
@@ -707,7 +720,7 @@ function KeyboardBar({ autoOpenSignal, onText, onBackspace, onEnter, onSwipeMode
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={open ? "Close keyboard" : "Open keyboard"}
-          accessibilityHint={onHoldForCombos ? "Swipe to switch input mode. Hold for combos." : "Swipe to switch input mode."}
+          accessibilityHint={!onSwipeMode ? undefined : onHoldForCombos ? "Swipe to switch input mode. Hold for combos." : "Swipe to switch input mode."}
           onPress={open ? dismiss : focus}
           onLongPress={!open && onHoldForCombos ? () => { haptic(); onHoldForCombos(); } : undefined}
           delayLongPress={450}
@@ -719,15 +732,15 @@ function KeyboardBar({ autoOpenSignal, onText, onBackspace, onEnter, onSwipeMode
           ]}>
           {open && <View style={styles.kbDragHandle} pointerEvents="none" />}
           {/* Closed: edge chevrons advertise the horizontal mode-switch swipe. */}
-          {!open && <Text style={styles.kbSwipeCue}>‹</Text>}
+          {!open && onSwipeMode && <Text style={styles.kbSwipeCue}>‹</Text>}
           <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.kbBarText, { flexShrink: 1 }, open && styles.kbBarTextOpen]}>
             {open
               ? '⌨  type to send · swipe down or tap Done'
-              : compactKeyboard ? '⌨  KEYBOARD' : onHoldForCombos
+              : compactKeyboard || !onSwipeMode ? '⌨  KEYBOARD' : onHoldForCombos
                 ? '⌨  KEYBOARD  ·  swipe = mode · hold = combos'
                 : '⌨  KEYBOARD  ·  swipe to switch mode'}
           </Text>
-          {!open && <Text style={styles.kbSwipeCue}>›</Text>}
+          {!open && onSwipeMode && <Text style={styles.kbSwipeCue}>›</Text>}
         </Pressable>
         {!open && onSearch && searchSide === 'right' && searchBtn}
         {open && Platform.OS !== 'ios' && (
@@ -904,7 +917,7 @@ export default function PadTab() {
   // note there.
   return (
     <TabScreen>
-      <Gated>
+      <Gated fallback={<PadScreen key="basic" basic />}>
         <PadScreen />
       </Gated>
     </TabScreen>
@@ -932,7 +945,11 @@ const MODES: { key: PadMode; label: string }[] = [
   { key: 'note', label: 'NOTE' },
 ];
 
-function PadScreen() {
+function PadScreen({ basic = false }: { basic?: boolean }) {
+  const [airMouseTouch, setAirMouseTouch] = useState(false);
+  const airMouseTouchRef=useRef(false);
+  const onAirTouch=useCallback((active:boolean)=>{airMouseTouchRef.current=active;setAirMouseTouch(active);},[]);
+  const [airMouseActive,setAirMouseActive]=useState(false);
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const STATUS_COLOR = useMemo<Record<GamepadStatus, string>>(
@@ -961,7 +978,11 @@ function PadScreen() {
   // — turn into a trackpad + mini-QWERTY when the phone is held sideways, instead
   // of force-locking to portrait. See the laptop derivation and early return below.
   const landscapeLaptopPref = usePref('landscapeLaptop');
-  const { settings, ready, update } = useSettings();
+  const airMouseEnabled = usePref('airMouseEnabled');
+  const { settings: savedSettings, ready, update } = useSettings();
+  const qaParams=useLocalSearchParams<{syntheticGyro?:string;syntheticUsb?:string}>();
+  const usbQa=process.env.EXPO_PUBLIC_AIR_SYNTHETIC==='1' && qaParams.syntheticGyro==='1' && qaParams.syntheticUsb==='1';
+  const settings=useMemo(()=>syntheticUsbRoute(savedSettings,usbQa),[savedSettings,usbQa]);
   const { activeBox } = useBoxes();
   const preset = normalizePadPreset(activeBox?.controlPreset);
   const prefsReady = usePrefsReady();
@@ -977,6 +998,7 @@ function PadScreen() {
   // doc comment in lib/prefs.ts. Read here rather than inside the surfaces so
   // ONE value drives both the send path and which segments exist.
   const keyboardModePref = usePref('keyboardMode');
+  const bg3MovePreset = usePref('bg3MovePreset');
   // AUTO-DROP THE PAD (opt-in, see prefs.ts). A running game is folded into the
   // SAME "act as keys, not a pad" state the manual toggle drives, so the box
   // tears its virtual pad down while a game is up and recreates it on exit —
@@ -986,12 +1008,12 @@ function PadScreen() {
   // not up to the idle 15 s the MOVE segment alone is happy with.
   const autoDropPad = usePref('autoDropPad');
   const gamingPoll = usePoll<Gaming | null>(
-    () => api.gaming(settings), autoDropPad ? 5000 : 15000, true, hostKey(settings));
+    () => api.gaming(settings), autoDropPad ? 5000 : 15000, !basic, hostKey(settings));
   const runningGame = gamingPoll.data?.game != null;
   // The EFFECTIVE keyboard-mode every surface below reads: the manual pref OR an
   // armed auto-drop with a game actually running. One value, one code path — so
   // segment list, connect noPad, and the send path all follow automatically.
-  const keyboardMode = keyboardModePref || (autoDropPad && runningGame);
+  const keyboardMode = basic || keyboardModePref || (autoDropPad && runningGame);
   const [localMode, setLocalMode] = useState<PadMode>(getPref('defaultPadMode'));
   // EMPTY_SETTINGS hardcodes padMode:'swipe', so key off "is a box paired"
   // rather than ?? — otherwise the local fallback never engages.
@@ -1002,7 +1024,9 @@ function PadScreen() {
   // has nothing to drive. Fall back rather than render sticks that go nowhere.
   // Keyboard mode covers 'move' too: the movement zone drives the virtual
   // pad's left stick, which a no-pad handshake never creates.
-  const mode: PadMode = keyboardMode && (rawMode === 'gamepad' || rawMode === 'move') ? 'swipe' : rawMode;
+  const bg3Move = !basic && bg3MovePreset && rawMode === 'move';
+  const noPadSession = keyboardMode || bg3Move;
+  const mode = effectivePadMode(rawMode, basic, keyboardMode && !bg3Move);
   /**
    * ONLY THE GAMEPAD ROTATES.
    *
@@ -1037,16 +1061,16 @@ function PadScreen() {
   // Declared before useLockOrientation because the policy below reads it.
   const widePad = isWidePad(width, height);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const openModePicker = widePad ? () => setPickerOpen(true) : undefined;
+  const openModePicker = widePad && !basic ? () => setPickerOpen(true) : undefined;
   const [stayInMode, setStayInMode] = useState(false);
   useEffect(() => {
-    if (!widePad) {
+    if (!widePad || basic) {
       setStayInMode(false);
       setPickerOpen(false);
     }
-  }, [widePad]);
+  }, [widePad, basic]);
   const laptopEligible =
-    landscapeLaptopPref && mode !== 'gamepad' && mode !== 'move' && mode !== 'note';
+    !basic && !((mode === 'trackpad' || mode === 'swipe') && (airMouseEnabled || airMouseActive)) && !(mode === 'remote' && airMouseActive) && landscapeLaptopPref && mode !== 'gamepad' && mode !== 'move' && mode !== 'note';
   const keepSurface = keepsPadSurface(width, height, mode, stayInMode);
   const laptop = !keepSurface && laptopEligible && landscape && !exited;
 
@@ -1145,6 +1169,7 @@ function PadScreen() {
   // polled from the client, it turns the pill amber + tap-to-retry live BEFORE
   // the pong watchdog acts, instead of showing a green pill over a dead pipe.
   const [stale, setStale] = useState(false);
+  useInputLatency(padFocused && status === 'connected');
   const [dev, setDev] = useState<string | null>(null);
   // Non-null when the box is refusing input injection (locked / not the active
   // desktop / an elevated window has focus); the string is the hint to show.
@@ -1158,8 +1183,8 @@ function PadScreen() {
   askToSwitchRef.current = askToSwitch;
   // The no-pad decision is made at HANDSHAKE time, so the live value has to be
   // reachable from the focus effect's connect(), not just from render.
-  const keyboardModeRef = useRef(keyboardMode);
-  keyboardModeRef.current = keyboardMode;
+  const keyboardModeRef = useRef(noPadSession);
+  keyboardModeRef.current = noPadSession;
 
   // Hardware volume buttons -> box/TV volume across EVERY input mode (Pad,
   // Swipe, Track, Remote), mounted here on the always-present Pad screen rather
@@ -1175,7 +1200,7 @@ function PadScreen() {
     [settings],
   );
   useVolumeButtons({
-    enabled: volumeButtons && status === 'connected',
+    enabled: !basic && volumeButtons && status === 'connected',
     onUp: () => sendVol('volume_up'),
     onDown: () => sendVol('volume_down'),
   });
@@ -1349,6 +1374,7 @@ function PadScreen() {
       evaluateWakeLock();
     };
     const disconnect = () => {
+      onAirTouch(false);
       focusedRef.current = false;
       // Chrome comes back the moment the Pad loses focus — see immersiveLive.
       setPadFocused(false);
@@ -1430,9 +1456,9 @@ function PadScreen() {
     client.connect(settingsRef.current, {
       handoffAsk: askToSwitchRef.current,
       deviceName: DEVICE_LABEL,
-      noPad: keyboardMode,
+      noPad: noPadSession,
     });
-  }, [client, ready, keyboardMode]);
+  }, [client, ready, noPadSession]);
 
   // A freshly-learned lastIp should reach the client's stored conn so future
   // reconnects can use it. connect() with an unchanged host/port/token just
@@ -1479,7 +1505,7 @@ function PadScreen() {
       client.connect(settings, {
         handoffAsk: askToSwitch,
         deviceName: DEVICE_LABEL,
-        noPad: keyboardMode,
+        noPad: noPadSession,
       });
     } else if (stale) {
       // Connected on paper but the socket has gone silent. hardReset() rather
@@ -1489,7 +1515,7 @@ function PadScreen() {
       // the switch path performs. See GamepadClient.hardReset.
       client.hardReset();
     }
-  }, [client, settings, status, stale, canForce, askToSwitch, keyboardMode]);
+  }, [client, settings, status, stale, canForce, askToSwitch, noPadSession]);
 
   const btn = useCallback(
     (k: ButtonKey) => ({
@@ -1515,14 +1541,14 @@ function PadScreen() {
   // SteamOS/Bazzite Plasma-desktop nav (Start menu / Overview / Esc). Session-
   // aware: caps.desktop flips with each Game Mode <-> desktop switch, so poll
   // status here like RemoteView does rather than trusting the persisted caps.
-  const deskPoll = usePoll<Status>(() => api.status(settings), 8000, true, hostKey(settings));
+  const deskPoll = usePoll<Status>(() => api.status(settings), 8000, !basic, hostKey(settings));
   // Steam settings shortcuts (agent >= 2.9.31). api.steamMenus is already
   // capability-gated, so an older box resolves null and the mode disappears.
   // Slow poll: this list is static for the life of a Steam install.
   const menusPoll = usePoll<SteamMenus | null>(
     () => api.steamMenus(settings),
     60000,
-    true,
+    !basic,
     hostKey(settings),
   );
   // Is the Couchside Player on screen? A swipe has to send ARROW KEYS when it
@@ -1534,7 +1560,7 @@ function PadScreen() {
   const playerPoll = usePoll<PlayerState | null>(
     () => api.player(settings),
     10000,
-    true,
+    !basic,
     hostKey(settings),
   );
   const playerRunning = playerPoll.data?.running === true;
@@ -1586,12 +1612,12 @@ function PadScreen() {
         // PERSISTED on 'move' keeps working if the game quits — yanking the
         // surface out from under someone on a poll flap would be worse than
         // an idle stick — but the segment hides, so EXIT is the way back.
-        && (m.key !== 'move' || (runningGame && !keyboardMode) || mode === 'move')
+        && (m.key !== 'move' || bg3MovePreset || (runningGame && !keyboardMode) || mode === 'move')
         // NOTE is a local scratchpad, available on any box; the pref hides the
         // segment. A box already PERSISTED on 'note' keeps it so EXIT still works.
         && (m.key !== 'note' || !hideNoteMode || mode === 'note'),
     ),
-    [hasSteamMenus, inGameMode, keyboardMode, runningGame, mode, hideNoteMode],
+    [hasSteamMenus, inGameMode, keyboardMode, runningGame, mode, hideNoteMode, bg3MovePreset],
   );
   const desk = useCallback(
     (name: DesktopKey | 'esc') => () =>
@@ -1621,7 +1647,7 @@ function PadScreen() {
   // toggle is no longer rendered.
   const tvNav = mode === 'tvnav' && tvNavEnabled;
   const largePad =
-    trackpadLarge && (mode === 'trackpad' || mode === 'swipe' || tvNav);
+    !basic && trackpadLarge && (mode === 'trackpad' || mode === 'swipe' || tvNav);
   const [rotationTipHeight, setRotationTipHeight] = useState(0);
   const portraitMeasureKey = `${width}:${height}:${fontScale}:${insets.top}:${insets.right}:${insets.bottom}:${insets.left}`;
   const [portraitClusterRoom, setPortraitClusterRoom] = useState({ key: '', room: 0 });
@@ -1972,7 +1998,7 @@ function PadScreen() {
   const kbBackspace = useCallback(() => client.sendKey('backspace'), [client]);
   const kbEnter = useCallback(() => client.sendKey('enter'), [client]);
 
-  const keyboardBar = showKeyboardBar ? (
+  const keyboardBar = basic || showKeyboardBar ? (
     // Anchored for the feature tour: swiping this bar cycles the pad mode, which
     // is the thumb-reachable way to do what the selector at the very top of the
     // screen does. Nobody discovers it on their own. The anchor is on the bar
@@ -1982,11 +2008,11 @@ function PadScreen() {
         onText={kbText}
         onBackspace={kbBackspace}
         onEnter={kbEnter}
-        onSwipeMode={cycleMode}
+        onSwipeMode={basic ? undefined : cycleMode}
         autoOpenSignal={oskSignal}
-        onSearch={canSearch ? steamSearch : undefined}
+        onSearch={!basic && canSearch ? steamSearch : undefined}
         onDismiss={closeSteamSearch}
-        onHoldForCombos={combosHold ? () => setCombosOpen(true) : undefined}
+        onHoldForCombos={!basic && combosHold ? () => setCombosOpen(true) : undefined}
       />
     </TourAnchor>
   ) : null;
@@ -2088,6 +2114,7 @@ function PadScreen() {
         <LandscapeLaptop
           client={client}
           tp={{
+            flingAllowed: status==='connected'&&!stale&&inputBlocked==null&&!controlReq&&!diagOpen&&!combosOpen,
             onMove: tpMove,
             onLeftClick: tpLeft,
             onRightClick: tpRight,
@@ -2099,7 +2126,7 @@ function PadScreen() {
           onExit={exitLandscape}
         />
         {controlReq != null && (
-          <View style={styles.handoffOverlay}>
+          <View style={[styles.handoffOverlay,{top:insets.top,left:insets.left,right:insets.right}]}>
             <Text style={styles.handoffText} numberOfLines={2}>
               {controlReq} wants control
             </Text>
@@ -2120,6 +2147,18 @@ function PadScreen() {
       </>
     );
   }
+  // Controller layouts opt in separately: normal gameplay must not start a
+  // desktop cursor just because Mouse mode defaults to Air ON.
+  const airAnchor = immersiveLive && landGeom.ok ? airMousePlacement(landGeom.play,landGeom.nodes.map(n=>n.hit)) : null;
+  const controllerAir = !bg3Move && (mode === 'gamepad' || mode === 'move') && !keyboardMode && !remoteOnly ? (
+    <AirMouseControls floating allowLandscape defaultOn={false}
+      key={hostKey(settings)+':controller'} targetKey={hostKey(settings)+':controller'}
+      available={status === 'connected' && !stale && inputBlocked == null}
+      onMove={(dx,dy,current)=>{if(current())client.sendMouseMove(dx,dy);}}
+      onStop={()=>client.cancelMouseMove()}
+      onClick={current=>{if(current())tpLeft();}}
+      onCursor={(enabled,lease,size)=>api.airMouseCursor(settings,enabled,lease,size)} />
+  ) : null;
   if (immersiveLive) {
     const recovery = status !== 'connected' || stale || inputBlocked != null;
     const ownsElsewhere = status === 'waiting' || status === 'released';
@@ -2134,6 +2173,10 @@ function PadScreen() {
             orientation={landscape ? 'landscape' : 'portrait'}
             onExit={mode === 'move' ? exitMove : exitLandscape}
           />
+        ) : bg3Move ? (
+          <Bg3MovePad key={`${layoutIdentity}:${status}:${inputBlocked ?? ''}`} layout={landGeom} client={client} targetKey={hostKey(settings)}
+            available={padFocused && status==='connected' && !stale && inputBlocked==null}
+            locked={padLock} onToggleLock={()=>setPadLock(v=>!v)} onExit={exitMove}/>
         ) : mode === 'move' ? (
           // Movement mode: one big thumb zone driving the LEFT STICK plus a
           // small A/B/NAV/START cluster — the landscape spread or the vertical
@@ -2200,6 +2243,7 @@ function PadScreen() {
             </View>
           </View>
         </Modal>}
+        {landGeom.ok && !recovery && airAnchor && <View pointerEvents="box-none" style={{position:'absolute',left:airAnchor.x,top:airAnchor.y,width:airAnchor.w,height:airAnchor.h,zIndex:20}}>{controllerAir}</View>}
         {landGeom.ok && recovery && (
           <View pointerEvents="box-none" style={{ position: 'absolute', top: recoveryTop,
             left: landGeom.play.x, width: landGeom.play.w,
@@ -2228,7 +2272,7 @@ function PadScreen() {
             long enough lets the other device force the takeover — so it cannot
             be a piece of chrome that full-screen play hides. */}
         {controlReq != null && (
-          <View style={styles.handoffOverlay}>
+          <View style={[styles.handoffOverlay,{top:insets.top,left:insets.left,right:insets.right}]}>
             <Text style={styles.handoffText} numberOfLines={2}>
               {controlReq} wants control
             </Text>
@@ -2278,7 +2322,7 @@ function PadScreen() {
             // long-press on the PILL: the panel has to be reachable WITHOUT
             // leaving the Pad tab, because blurring the tab closes the socket
             // and destroys the stuck state worth reading.
-            onLongPress={() => {
+            onLongPress={basic ? undefined : () => {
               hapticLight();
               setDiagOpen(true);
             }}
@@ -2304,20 +2348,24 @@ function PadScreen() {
               It sits inside the same conditional as before, so large-pad mode
               (which hides the selector) simply leaves the anchor unregistered
               and the tour skips those steps. */}
-          <TourAnchor id="pad.modes" style={styles.modeToggle}>
-            {modes.map((m) => (
-              <Pressable
-                key={m.key}
-                onPress={() => setMode(m.key)}
-                style={[styles.modeSeg, tabMode === m.key && styles.modeSegActive]}>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.modeSegText, tabMode === m.key && styles.modeSegTextActive]}>
-                  {m.label}
-                </Text>
-              </Pressable>
-            ))}
-          </TourAnchor>
+          {basic ? (
+            <Text style={styles.basicTitle}>Touchpad &amp; keyboard</Text>
+          ) : (
+            <TourAnchor id="pad.modes" style={styles.modeToggle}>
+              {modes.map((m) => (
+                <Pressable
+                  key={m.key}
+                  onPress={() => setMode(m.key)}
+                  style={[styles.modeSeg, tabMode === m.key && styles.modeSegActive]}>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.modeSegText, tabMode === m.key && styles.modeSegTextActive]}>
+                    {m.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </TourAnchor>
+          )}
           {rotationTipCandidate && (
             <View style={{ height: rotationTipVisible ? rotationTipHeight : 0 }} pointerEvents={rotationTipVisible ? 'auto' : 'none'}>
               {/* Measure the real text, including font scaling, before spending
@@ -2404,7 +2452,7 @@ function PadScreen() {
         </>
       ) : mode === 'remote' ? (
         <>
-          <RemoteView client={client} settings={settings} />
+          <RemoteView client={client} settings={settings} onAirMouseActive={setAirMouseActive} />
           {keyboardBar}
         </>
       ) : mode === 'swipe' || tvNav ? (
@@ -2414,11 +2462,19 @@ function PadScreen() {
               and a tap clicks; otherwise a step is an arrow key and a tap is
               select. */}
           <View style={styles.tpWrap}>
+            <View style={{flex:1}} onTouchStart={() => onAirTouch(true)} onTouchEnd={e => onAirTouch(e.nativeEvent.touches.length > 0)} onTouchCancel={() => onAirTouch(false)}>
             <SwipeSurface
               onStep={tvNav ? tvStep : dpadStep}
               onStepEnd={tvNav ? NOOP : dpadRelease}
               onSelect={tvNav ? tvClick : selectTap}
             />
+            </View>
+            <AirMouseControls onActiveChange={setAirMouseActive} floating key={hostKey(settings)+':swipe'} targetKey={hostKey(settings)+':swipe'} touchpadActive={airMouseTouch}
+              available={status === 'connected' && !stale && inputBlocked == null}
+              onCursor={(enabled,lease,size)=>api.airMouseCursor(settings,enabled,lease,size)}
+              onStop={()=>client.cancelMouseMove()}
+              onMove={(dx,dy,current)=>{if(current() && !airMouseTouchRef.current)client.sendMouseMove(dx,dy);}}
+              onClick={current=>{if(current())tpLeft();}} />
             {tvToggleChip}
             {padToggleChip}
           </View>
@@ -2472,7 +2528,10 @@ function PadScreen() {
         <>
           {/* Relative-mouse surface + a mouse-button row + keyboard */}
           <View style={styles.tpWrap}>
+            <View style={{flex:1}}>
             <Trackpad
+              flingAllowed={!basic && status==='connected'&&!stale&&inputBlocked==null&&!controlReq&&!diagOpen&&!combosOpen}
+              onActiveChange={onAirTouch}
               onMove={tpMove}
               onLeftClick={tpLeft}
               onRightClick={tpRight}
@@ -2480,9 +2539,24 @@ function PadScreen() {
               onDragStart={tpDragStart}
               onDragEnd={tpDragEnd}
             />
-            {padToggleChip}
+            </View>
+          {!basic && <AirMouseControls onActiveChange={setAirMouseActive} floating key={hostKey(settings)} targetKey={hostKey(settings)} touchpadActive={airMouseTouch}
+            available={status === 'connected' && !stale && inputBlocked == null}
+            onCursor={(enabled, lease, size) => api.airMouseCursor(settings, enabled, lease, size)}
+            onStop={() => client.cancelMouseMove()}
+            onMove={(dx, dy, current) => { if (current() && !airMouseTouchRef.current) client.sendMouseMove(dx, dy); }}
+            onClick={current => { if (current()) tpLeft(); }} />}
+            {!basic && padToggleChip}
           </View>
-          {!largePad && (showMouseRow || showSteamRow) && (
+          {basic && (
+            <View style={styles.swipeBtnRow}>
+              {(['esc', 'left', 'up', 'down', 'right', 'enter'] as const).map((key) => (
+                <PadButton key={key} label={key.toUpperCase()} style={styles.tpBtn} fontSize={11}
+                  onDown={() => client.sendKey(key)} onUp={NOOP} />
+              ))}
+            </View>
+          )}
+          {!basic && !largePad && (showMouseRow || showSteamRow) && (
             <View style={styles.swipeBtnRow}>
               {showMouseRow && (
                 <>
@@ -2549,7 +2623,7 @@ function PadScreen() {
             </View>
           )}
           {/* Plasma desktop nav — SteamOS/Bazzite boxes on the desktop only. */}
-          {!largePad && hasDesktop && showDesktopNav && (
+          {!basic && !largePad && hasDesktop && showDesktopNav && (
             <View style={styles.swipeBtnRow}>
               <PadButton label="START" onDown={desk('meta')} onUp={NOOP}
                 style={[styles.tpBtn, styles.tpBtnWide]} fontSize={11} />
@@ -2560,7 +2634,7 @@ function PadScreen() {
             </View>
           )}
           {/* Windows desktop shortcuts — one-shot chords, ViGEm boxes only. */}
-          {!largePad && isWindows && showWinShortcuts && (
+          {!basic && !largePad && isWindows && showWinShortcuts && (
             <View style={styles.swipeBtnRow}>
               <PadButton label="⊞ WIN" onDown={sys('win')} onUp={NOOP}
                 style={[styles.tpBtn, styles.tpBtnWide]} fontSize={12} />
@@ -2573,7 +2647,7 @@ function PadScreen() {
             </View>
           )}
           {!largePad && keyboardBar}
-          {!largePad && (
+          {!basic && !largePad && (
             <ComboPanel
               client={client}
               open={combosOpen}
@@ -2681,7 +2755,10 @@ function PadScreen() {
             </PadTouchRow>
           </PadTouchRow>
           </PadTouchSurface>
-          {keyboardBar}
+          {controllerAir ? <View style={{flexDirection:'row',alignItems:'center',gap:8}}>
+            <View style={{flex:1,minWidth:0}}>{keyboardBar}</View>
+            <View pointerEvents="box-none" style={{width:60,height:52}}>{controllerAir}</View>
+          </View> : keyboardBar}
         </>
       )}
 
@@ -3209,6 +3286,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     height: 8,
     borderRadius: 4,
   },
+  basicTitle: { fontSize: 18, fontWeight: '700', color: t.text, marginBottom: 8 },
   pillText: {
     color: t.textDim,
     fontFamily: mono,

@@ -56,7 +56,7 @@ export function TrialEndsToast() {
     <View pointerEvents="none" style={[styles.wrap, { bottom: insets.bottom + 76 }]}>
       <View style={styles.toast}>
         <Text style={styles.title}>Trial ends today</Text>
-        <Text style={styles.sub}>Setup › Account to unlock — one-time, no subscription.</Text>
+        <Text style={styles.sub}>Your PC touchpad and keyboard stay free.</Text>
       </View>
     </View>
   );

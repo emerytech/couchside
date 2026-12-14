@@ -1,3 +1,4 @@
+import { withForeverUnlock } from '@/components/Gated';
 import { AppearancePacks } from '@/components/AppearancePacks';
 import { hostKey } from '@/lib/api';
 import { useLockOrientation } from '@/hooks/useLockOrientation';
@@ -28,7 +29,7 @@ import { THEME_LAYOUTS, THEME_WALLPAPERS, newTheme, parseThemeDocument, type The
 const STORAGE = 'couchside.theme-studio.drafts.v1';
 type Draft = { id: string; theme: ThemeDocument };
 const backgrounds = { original: '#142438', midnight: '#171730', ocean: '#125661', forest: '#234132', sunset: '#704151' };
-export default function ThemeStudio() {
+function ThemeStudio() {
   useLockOrientation('portrait');
   const t = useTheme();
   const { boxId } = useLocalSearchParams<{ boxId?: string }>();
@@ -111,3 +112,5 @@ export default function ThemeStudio() {
     {button('Restore Steam default', () => void apply(false), false, !box)}
   </ScrollView></>;
 }
+
+export default withForeverUnlock(ThemeStudio);

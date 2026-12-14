@@ -1,8 +1,11 @@
-import { remoteCircleDiameter } from '@/lib/remoteNavigation';
+import { useFocusEffect } from 'expo-router';
+import {remoteCircleDiameter,remoteJoystickDirection} from '@/lib/remoteNavigation';
+import { AirMouseControls } from './AirMouseControls';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
+  AppState,
   Modal,
   PanResponder,
   PanResponderInstance,
@@ -61,7 +64,9 @@ const KEYBOARD_EQUIV: Partial<Record<
 export function RemoteView({
   client,
   settings,
+  onAirMouseActive,
 }: {
+  onAirMouseActive?: (active:boolean)=>void;
   client: GamepadClient;
   settings: Settings;
 }) {
@@ -183,6 +188,11 @@ export function RemoteView({
   const hasDesktop = statusPoll.data?.caps?.desktop === true && showDesktopNav;
 
   const [target, setTarget] = useState<'box' | 'tv'>('box');
+  const lgAutoTarget=useRef('');
+  useEffect(()=>{
+    const key=hostKey(settings);
+    if(remoteBackend==='webos' && tv?.pointer_backends?.includes('webos') && lgAutoTarget.current!==key){lgAutoTarget.current=key;setTarget('tv');}
+  },[remoteBackend,tv?.pointer_backends,settings.host,settings.port]);
   const nav = hasTvKeys ? target : 'box';
 
   // MUTE button color reflects the reported mute state (tv.muted, refreshed by
@@ -206,11 +216,25 @@ export function RemoteView({
   const onCircleLayout = React.useCallback(
     (e: { nativeEvent: { layout: { width: number; height: number } } }) => {
       const { width, height } = e.nativeEvent.layout;
-      const s = remoteCircleDiameter(width, height);
+      const s = remoteCircleDiameter(width,height);
       setCircleSize((prev) => (Math.abs(prev - s) > 1 ? s : prev));
     },
     [],
   );
+
+  const tvJoyBusy=useRef(false),tvJoyEpoch=useRef(0),tvJoyLast=useRef(0);
+  const joystickMove=(dx:number,dy:number)=>{
+    if(nav==='box'){client.sendMouseMove(dx,dy);return;}
+    const native=remoteBackend==='webos'&&tv?.pointer_backends?.includes('webos');
+    if(tvJoyBusy.current||(!native&&Date.now()-tvJoyLast.current<180))return;
+    const direction=remoteJoystickDirection(dx,dy);if(!direction)return;
+    tvJoyBusy.current=true;tvJoyLast.current=Date.now();const id=tvJoyEpoch.current;
+    void Promise.resolve().then(async()=>{
+      if(id!==tvJoyEpoch.current)return;
+      if(native)await api.tvPointer(settings,'move',dx,dy);else await api.tvKey(settings,direction,remoteBackend);
+    }).catch(()=>{}).finally(()=>{tvJoyBusy.current=false;});
+  };
+  const joystickActive=(active:boolean)=>{setJoyActive(active);if(!active)tvJoyEpoch.current++;};
 
   // ---- senders -------------------------------------------------------------
 
@@ -383,6 +407,11 @@ export function RemoteView({
   return (
     <View style={{ flex: 1 }} onLayout={({ nativeEvent: { layout } }) =>
       setWide(layout.width >= 760 && layout.width > layout.height)}>
+      {target==='tv' && remoteBackend==='webos' && tv?.pointer_backends?.includes('webos') && <AirMouseControls quickClick onActiveChange={onAirMouseActive} floating key={hostKey(settings)+':lg'} targetKey={hostKey(settings)+':lg'} available={!tvPoll.error && (!tv?.pointer_stream || client.getStatus()==='connected')} touchpadActive={joyActive}
+        onMove={(dx,dy,current)=>{if(current()){if(tv?.pointer_stream)client.sendTvPointer('move',dx,dy);else return api.tvPointer(settings,'move',dx,dy);}}}
+        onClick={current=>{if(current()){if(tv?.pointer_stream)client.sendTvPointer('click');else return api.tvPointer(settings,'click');}}}
+        onStop={()=>{if(tv?.pointer_stream)client.sendTvPointer('stop');else void api.tvPointer(settings,'stop').catch(()=>{});}} />}
+
       <ScrollView contentContainerStyle={styles.root} alwaysBounceVertical={false}
         scrollEnabled={!trackpadActive && !joyActive} keyboardShouldPersistTaps="handled">
       {/* Nav target toggle — only meaningful with an RS-232 panel */}
@@ -484,16 +513,17 @@ export function RemoteView({
             {trackpad ? (
               <NavTrackpad size={circleSize} responder={trackpadResponder} />
             ) : (
-              <Dpad
+              <Dpad key={hostKey(settings)+':'+nav+':'+remoteBackend}
                 size={circleSize}
                 onUp={navUp}
                 onDown={navDown}
                 onLeft={navLeft}
                 onRight={navRight}
                 onOk={navOk}
-                joyEnabled={nav === 'box'}
-                onJoyMove={(dx, dy) => client.sendMouseMove(dx, dy)}
-                onJoyActive={setJoyActive}
+                // LG uses its native pointer; other TVs repeat directional keys.
+                joyEnabled={nav === 'box' || hasTvKeys}
+                onJoyMove={joystickMove}
+                onJoyActive={joystickActive}
               />
             )}
           </View>
@@ -578,12 +608,10 @@ export function RemoteView({
         </View>
       )}
 
-      {tv?.sources_backend === 'cec' && <View style={styles.sourceRow}>
-        <Text style={[styles.sourceText, { flexShrink: 1, textAlign: 'center' }]}>{tv.sources_loading ? 'Finding TV inputs…' : sourceFeedback || tv.sources_error || 'Selecting a CEC device may wake it. Some TV inputs may not appear.'}</Text>
-        <Pressable disabled={sourceBusy || tv.sources_loading} accessibilityRole="button" accessibilityLabel="Refresh TV inputs"
-          onPress={() => { setSourceFeedback(''); void api.tvRefreshSources(settings).then(tvPoll.refresh).catch(() => setSourceFeedback('Could not refresh inputs.')); }}>
-          <Text style={styles.sourceText}>Refresh inputs</Text>
-        </Pressable>
+      {tv?.sources_backend === 'cec' && <View style={{flexDirection:'row',alignItems:'center',justifyContent:'center',gap:12,minHeight:28}}>
+        {!!(tv.sources_loading||sourceFeedback||tv.sources_error)&&<Text numberOfLines={1} style={[styles.sourceText,{flexShrink:1}]}>{tv.sources_loading?'Finding inputs…':sourceFeedback||tv.sources_error}</Text>}
+        <Pressable accessibilityRole="button" accessibilityLabel="About TV inputs" onPress={()=>Alert.alert('TV inputs','Selecting a CEC device may wake it. Some TV inputs may not appear.')}><Ionicons name="information-circle-outline" size={20} color={t.textDim}/></Pressable>
+        <Pressable disabled={sourceBusy||tv.sources_loading} accessibilityRole="button" accessibilityLabel="Refresh TV inputs" onPress={()=>{setSourceFeedback('');void api.tvRefreshSources(settings).then(tvPoll.refresh).catch(()=>setSourceFeedback('Could not refresh inputs.'));}}><Ionicons name="refresh-outline" size={20} color={t.textDim}/></Pressable>
       </View>}
 
 
@@ -766,7 +794,9 @@ export function Dpad({
   }, []);
 
   // Never leak the tick loop (unmount mid-hold, box switch, tab change).
-  React.useEffect(() => disarm, [disarm]);
+  React.useEffect(() => {const sub=AppState.addEventListener('change',state=>{if(state!=='active')disarm();});return()=>{sub.remove();disarm();};},[disarm]);
+  useFocusEffect(useCallback(()=>()=>disarm(),[disarm]));
+  React.useEffect(()=>{if(!joyEnabled)disarm();},[joyEnabled,disarm]);
 
   const okResponder = React.useRef(
     PanResponder.create({
@@ -1022,7 +1052,8 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     minWidth: 92,
     alignItems: 'center',
     gap: 3,
-    paddingVertical: 10,
+    paddingVertical: 6,
+    minHeight:44,
     paddingHorizontal: 12,
     borderRadius: 12,
     backgroundColor: t.card,

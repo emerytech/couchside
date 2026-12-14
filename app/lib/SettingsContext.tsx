@@ -9,6 +9,8 @@ import React, {
 } from 'react';
 import { AppState, AppStateStatus } from 'react-native';
 
+import { useEntitlement } from './EntitlementContext';
+import { usableBoxes, checkPairingLimit } from './basicRemote';
 import { pingMatchesBox } from './api';
 import { readTlsAdvert } from './boxDiscovery';
 import { resolveTlsPin } from './boxTlsPair';
@@ -59,6 +61,8 @@ export type AddBoxInput = {
 
 type BoxesContextValue = {
   boxes: Box[];
+  lockedBoxCount: number;
+  boxLimitReached: boolean;
   activeBox: Box | null;
   activeBoxId: string | null;
   /** True once persisted fleet has been loaded. */
@@ -76,6 +80,8 @@ type BoxesContextValue = {
 
 const BoxesContext = createContext<BoxesContextValue>({
   boxes: [],
+  lockedBoxCount: 0,
+  boxLimitReached: false,
   activeBox: null,
   activeBoxId: null,
   ready: false,
@@ -99,14 +105,22 @@ function sameTarget(box: Box, host: string, port: number): boolean {
 
 export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<BoxesState>({ boxes: [], activeBoxId: null });
-  const [ready, setReady] = useState(false);
+  const [fleetReady, setReady] = useState(false);
+  const { ready: entitlementReady, entitlement } = useEntitlement();
+  const ready = fleetReady && entitlementReady;
+  const basic = entitlement.state === 'expired';
+  const access = useRef({ basic, ready });
+  access.current = { basic, ready };
+  const writes = useRef(Promise.resolve());
   // Authoritative copy for read-modify-write across rapid updates.
   const current = useRef<BoxesState>({ boxes: [], activeBoxId: null });
 
   const commit = useCallback(async (next: BoxesState): Promise<void> => {
     current.current = next;
     setState(next);
-    await saveBoxes(next);
+    const write = writes.current.then(() => saveBoxes(next));
+    writes.current = write.catch(() => {});
+    await write;
   }, []);
 
   useEffect(() => {
@@ -123,9 +137,17 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  // Restoring full access makes the saved fleet usable again.
+  useEffect(() => {
+    const cur = current.current;
+    if (ready && !basic && cur.activeBoxId === null && cur.boxes.length) {
+      void commit({ ...cur, activeBoxId: cur.boxes[0].id });
+    }
+  }, [ready, basic, commit]);
+
   const switchBox = useCallback((id: string) => {
     const cur = current.current;
-    if (!cur.boxes.some((b) => b.id === id)) return;
+    if (!access.current.ready || access.current.basic || !cur.boxes.some((b) => b.id === id)) return;
     if (cur.activeBoxId === id) return;
     const next: BoxesState = { ...cur, activeBoxId: id };
     // fire-and-forget persist; state update is synchronous-enough for UX
@@ -134,7 +156,6 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
 
   const addBox = useCallback(
     async (input: AddBoxInput): Promise<Box> => {
-      const cur = current.current;
       const host = input.host.trim();
       // CHOKE POINT (CLAUDE.md §3): every machine-supplied host must pass the
       // pairing allowlist HERE, not only in the callers that remembered. The
@@ -162,6 +183,14 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       // mDNS `.local` host may not resolve on the phone (observed on iOS), which
       // would silently drop the box to plaintext. The pin binds to the cert (its
       // modulus), not the address, so fetching by IP is equivalent + reliable.
+      function checkTarget() {
+        if (!access.current.ready) throw new Error('Pairing is loading. Try again in a moment.');
+        const cur = current.current;
+        const existing = cur.boxes.find(box => sameTarget(box, host, port));
+        checkPairingLimit(access.current.basic, cur.activeBoxId, existing?.id);
+        return { cur, existing };
+      }
+      checkTarget();
       const pin =
         typeof input.tlsPort === 'number' && input.fp
           ? await resolveTlsPin(inputIp || host, port, input.tlsPort, input.fp)
@@ -170,7 +199,8 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         ? { secure: true as const, tlsPort: pin.tlsPort, fp: pin.fp, pinModulus: pin.pinModulus }
         : {};
 
-      const existing = cur.boxes.find((b) => sameTarget(b, host, port));
+      // A concurrent pairing or entitlement change can finish during TLS verification.
+      const { cur, existing } = checkTarget();
       if (existing) {
         // Update the match's token/name in place; make it active. No duplicate.
         const updated: Box = {
@@ -212,7 +242,12 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const updateBox = useCallback(
     async (id: string, patch: Partial<Omit<Box, 'id'>>): Promise<void> => {
       const cur = current.current;
-      if (!cur.boxes.some((b) => b.id === id)) return;
+      if (!access.current.ready || (access.current.basic && cur.activeBoxId !== id)) return;
+      const box = cur.boxes.find(b => b.id === id);
+      if (!box) return;
+      if ((patch.host !== undefined || patch.port !== undefined) && cur.boxes.some(
+        b => b.id !== id && sameTarget(b, patch.host ?? box.host, patch.port ?? box.port),
+      )) throw new Error('Another saved box already uses this address and port.');
       const boxes = cur.boxes.map((b) => (b.id === id ? { ...b, ...patch } : b));
       await commit({ ...cur, boxes });
     },
@@ -222,10 +257,11 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const removeBox = useCallback(
     async (id: string): Promise<void> => {
       const cur = current.current;
+      if (!access.current.ready || (access.current.basic && cur.activeBoxId !== id)) return;
       const boxes = cur.boxes.filter((b) => b.id !== id);
       let activeBoxId = cur.activeBoxId;
       if (activeBoxId === id) {
-        activeBoxId = boxes.length ? boxes[0].id : null;
+        activeBoxId = access.current.basic ? null : boxes[0]?.id ?? null;
       }
       await commit({ boxes, activeBoxId });
     },
@@ -246,10 +282,14 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     [state.boxes, state.activeBoxId],
   );
 
+  const visibleBoxes = useMemo(() => ready ? usableBoxes(state.boxes, state.activeBoxId, basic) : [],
+    [ready, basic, state.boxes, state.activeBoxId]);
   const value = useMemo<BoxesContextValue>(
     () => ({
-      boxes: state.boxes,
-      activeBox,
+      boxes: visibleBoxes,
+      boxLimitReached: basic && activeBox !== null,
+      lockedBoxCount: ready ? state.boxes.length - visibleBoxes.length : 0,
+      activeBox: ready ? activeBox : null,
       activeBoxId: state.activeBoxId,
       ready,
       switchBox,
@@ -258,7 +298,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       removeBox,
       renameBox,
     }),
-    [state.boxes, state.activeBoxId, activeBox, ready, switchBox, addBox, updateBox, removeBox, renameBox],
+    [visibleBoxes, basic, state.boxes.length, state.activeBoxId, activeBox, ready, switchBox, addBox, updateBox, removeBox, renameBox],
   );
 
   return <BoxesContext.Provider value={value}>{children}</BoxesContext.Provider>;

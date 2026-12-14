@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { keepsPadSurface, remoteCircleDiameter } from '../remoteNavigation.ts';
+import { keepsPadSurface, remoteJoystickDirection, remoteCircleDiameter } from '../remoteNavigation.ts';
 
 test('remote pad fits between the corner controls and grows on wide screens', () => {
   assert.equal(remoteCircleDiameter(400, 300), 296);
@@ -17,4 +17,10 @@ test('unfolded Remote opens with buttons, including after changing modes', () =>
   assert.equal(keepsPadSurface(951, 669, 'remote', true), true);
   assert.equal(keepsPadSurface(932, 430, 'remote', false), false);
   assert.equal(keepsPadSurface(669, 951, 'remote', true), false);
+});
+
+test('TV joystick chooses cardinal repeat direction; resting or invalid movement sends nothing',()=>{
+ assert.equal(remoteJoystickDirection(2,.5),'right');assert.equal(remoteJoystickDirection(-2,1),'left');
+ assert.equal(remoteJoystickDirection(.4,-3),'up');assert.equal(remoteJoystickDirection(-.2,4),'down');
+ assert.equal(remoteJoystickDirection(0,0),null);assert.equal(remoteJoystickDirection(NaN,1),null);
 });

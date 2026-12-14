@@ -1,3 +1,4 @@
+import { withForeverUnlock } from '@/components/Gated';
 /**
  * Discover — search the Steam store from inside the app (engagement Phase 3).
  *
@@ -30,7 +31,7 @@ import { mono, useTheme, useThemedStyles, type Palette } from '@/lib/theme';
 // module const is the house pattern now.
 const SCREEN_OPTIONS = { headerShown: false };
 
-export default function DiscoverScreen() {
+function DiscoverScreen() {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
@@ -197,3 +198,5 @@ const makeStyles = (t: Palette) =>
     foot: { color: t.textFaint, fontSize: 11, textAlign: 'center', paddingVertical: 10, paddingHorizontal: 16 },
     pressed: { opacity: 0.7 },
   });
+
+export default withForeverUnlock(DiscoverScreen);

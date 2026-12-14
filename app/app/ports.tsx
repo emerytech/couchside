@@ -1,3 +1,4 @@
+import { withForeverUnlock } from '@/components/Gated';
 /**
  * Ports — install Couchside-Ports (native game ports) onto the paired Steam
  * Machine from the phone.
@@ -39,7 +40,7 @@ import { mono, useTheme, useThemedStyles, type Palette } from '@/lib/theme';
 const SCREEN_OPTIONS = { headerShown: false };
 type Note = { tone: 'ok' | 'err' | 'info'; msg: string } | null;
 
-export default function PortsScreen() {
+function PortsScreen() {
   useLockOrientation('portrait');
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -315,3 +316,5 @@ const makeStyles = (t: Palette) =>
     },
     flowText: { color: t.textDim, fontSize: 12, lineHeight: 18, flex: 1 },
   });
+
+export default withForeverUnlock(PortsScreen);
