@@ -19,6 +19,7 @@ import { ReviewPrompt } from '@/components/ReviewPrompt';
 import { ReviewToast } from '@/components/ReviewToast';
 import { AppUpdateReminderToast } from '@/components/AppUpdateReminderToast';
 import { TrialEndsToast } from '@/components/TrialEndsToast';
+import { ReducedControlMotion } from '@/components/ControlMotion';
 import { AppToast } from '@/components/AppToast';
 import { CrashBanner } from '@/components/CrashBanner';
 import { SplashIntro } from '@/components/SplashIntro';
@@ -68,6 +69,7 @@ export default function RootLayout() {
     <EntitlementProvider>
       <SettingsProvider>
         <ThemeProvider value={navTheme}>
+          <ReducedControlMotion.Provider value={reducedMotion}>
           <ConfirmProvider>
           <StatusBar style={scheme === 'light' ? 'dark' : 'light'} />
           <DeepLinkHandler />
@@ -155,6 +157,7 @@ export default function RootLayout() {
           <SplashIntro />
         </TapCapture>
           </ConfirmProvider>
+          </ReducedControlMotion.Provider>
         </ThemeProvider>
       </SettingsProvider>
     </EntitlementProvider>

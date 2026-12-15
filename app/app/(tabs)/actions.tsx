@@ -1,3 +1,4 @@
+import { FeedbackButton } from '@/components/ControlMotion';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
@@ -240,7 +241,7 @@ function ActionsScreen({ basic = false }: { basic?: boolean }) {
         {GROUP_TITLE[g.danger]}
       </Text>
       {g.items.map((a) => (
-        <Pressable
+        <FeedbackButton
           key={a.id}
           onPress={() => onTap(a)}
           style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
@@ -254,7 +255,7 @@ function ActionsScreen({ basic = false }: { basic?: boolean }) {
               </View>
             )}
           </View>
-        </Pressable>
+        </FeedbackButton>
       ))}
     </TourAnchor>
   );
@@ -296,14 +297,14 @@ function ActionsScreen({ basic = false }: { basic?: boolean }) {
         {/* CUSTOMIZE: a visible way into hold-to-edit, and the way back in when a
             section is hidden. Gone while editing — the Done bar owns the exit. */}
         {!basic && configured && !editing && (
-          <Pressable
+          <FeedbackButton
             onPress={() => { hapticSelection(); setEditing(true); }}
             accessibilityRole="button"
             accessibilityLabel="Reorder or hide sections"
             hitSlop={8}
             style={({ pressed }) => [styles.customizeBtn, pressed && styles.pressed]}>
             <Ionicons name="options-outline" size={18} color={t.textDim} />
-          </Pressable>
+          </FeedbackButton>
         )}
       </View>
       <ScrollView

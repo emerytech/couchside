@@ -4,11 +4,13 @@
  * drops a card listing visible boxes with per-box online dots: tap one to
  * switch, or "+ Add a box" to jump to Setup.
  */
+import { FeedbackButton, ReducedControlMotion } from '@/components/ControlMotion';
 import { useEntitlement } from '@/lib/EntitlementContext';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Animated,
   Modal,
   Pressable,
   StyleSheet,
@@ -40,7 +42,35 @@ function dotColor(status: BoxReachability | undefined, t: Palette): string {
 function Dot({ status }: { status: BoxReachability | undefined }) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
-  return <View style={[styles.dot, { backgroundColor: dotColor(status, t) }]} />;
+  const reduced = useContext(ReducedControlMotion);
+  const previous = useRef(status);
+  const pulse = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    const connected = status === 'reachable' && previous.current !== status;
+    previous.current = status;
+    if (!connected || reduced) {
+      pulse.setValue(1);
+      return;
+    }
+    pulse.setValue(0);
+    const halo = Animated.timing(pulse, {
+      toValue: 1, duration: 420, useNativeDriver: true, isInteraction: false,
+    });
+    halo.start();
+    return () => halo.stop();
+  }, [pulse, reduced, status]);
+
+  return (
+    <View style={[styles.dot, { backgroundColor: dotColor(status, t) }]}>
+      {!reduced && status === 'reachable' && (
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
+          backgroundColor: t.green, borderRadius: 5,
+          opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.32, 0] }),
+          transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 2.15] }) }],
+        }]} />
+      )}
+    </View>
+  );
 }
 
 export function BoxSwitcher() {
@@ -110,13 +140,13 @@ export function BoxSwitcher() {
   return (
     <View style={[styles.headerWrap, { paddingTop: insets.top + 8 }]}>
       <View style={styles.headerRow}>
-        <Pressable
+        <FeedbackButton radius={999}
           onPress={() =>
             boxes.length === 0 ? goToSetup() : (hapticSelection(), setOpen(true))
           }
           style={({ pressed }) => [styles.pill, pressed && styles.pressed]}
           hitSlop={6}>
-          {boxes.length > 0 && <Dot status={activeStatus} />}
+          {boxes.length > 0 && <Dot key={activeBoxId} status={activeStatus} />}
           <Text style={styles.pillLabel} numberOfLines={1}>
             {pillLabel}
           </Text>
@@ -128,7 +158,7 @@ export function BoxSwitcher() {
               color={t.textDim}
             />
           )}
-        </Pressable>
+        </FeedbackButton>
 
         {/* Power + volume controls fill the otherwise-empty right of the row. */}
         {ready && entitlement.state !== 'expired' && <RemotePowerBar compact={compactPowerBar} />}

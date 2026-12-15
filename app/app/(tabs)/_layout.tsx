@@ -1,3 +1,4 @@
+import { TabGlyph } from '@/components/ControlMotion';
 import { PadGuidanceContext } from '@/components/PadGuidanceContext';
 import { TabSwipeContext } from '@/components/TabSwipeContext';
 import { useLicenseActivation } from '@/hooks/useLicenseActivation';
@@ -260,6 +261,9 @@ export default function TabLayout() {
     }
   }, [ready, hidePad, hideLaunch, hidePlay, remoteOnly, segments, navigationReady, activation]);
 
+  // The tab bar can render both icon states at once. Follow the actual route.
+  const leaf = segments[segments.length - 1];
+  const selectedTab = leaf === '(tabs)' ? 'index' : leaf;
   const premiumTabIcon = (name: keyof typeof Ionicons.glyphMap, color: ColorValue) => (
     <View>
       <Ionicons name={name} size={24} color={color} />
@@ -296,7 +300,7 @@ export default function TabLayout() {
         options={{
           title: 'Console',
           tabBarAccessibilityLabel: basic ? 'Console, requires Forever Unlock' : 'Console',
-          tabBarIcon: ({ color }) => premiumTabIcon('pulse', color),
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'index'}>{premiumTabIcon('pulse', color)}</TabGlyph>,
           // A box dashboard with no box is an empty screen, so Console goes too
           // in remote-only mode — the only tab left is the Remote (plus Setup).
           href: remoteOnly ? null : undefined,
@@ -311,7 +315,7 @@ export default function TabLayout() {
         options={{
           title: 'Remote',
           tabBarAccessibilityLabel: basic ? 'Remote, requires Forever Unlock' : 'Remote',
-          tabBarIcon: ({ color }) => premiumTabIcon('tv', color),
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'remote'}>{premiumTabIcon('tv', color)}</TabGlyph>,
           href: remoteOnly ? undefined : null,
         }}
       />
@@ -320,7 +324,7 @@ export default function TabLayout() {
         options={{
           title: 'Play',
           tabBarAccessibilityLabel: basic ? 'Play, requires Forever Unlock' : 'Play',
-          tabBarIcon: ({ color }) => premiumTabIcon('sparkles', color),
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'play'}>{premiumTabIcon('sparkles', color)}</TabGlyph>,
           // Shown for a box that can game (has Steam); hidden in remote-only mode
           // and on a box that reports no gaming. api.recommend() probes the same cap.
           href: hidePlay ? null : undefined,
@@ -330,7 +334,7 @@ export default function TabLayout() {
         name="actions"
         options={{
           title: 'Actions',
-          tabBarIcon: ({ color }) => <Ionicons name="flash" size={24} color={color} />,
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'actions'}>{<Ionicons name="flash" size={24} color={color} />}</TabGlyph>,
           href: remoteOnly ? null : undefined,
         }}
       />
@@ -338,7 +342,7 @@ export default function TabLayout() {
         name="pad"
         options={{
           title: 'Pad',
-          tabBarIcon: ({ color }) => <Ionicons name="game-controller" size={24} color={color} />,
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'pad'}>{<Ionicons name="game-controller" size={24} color={color} />}</TabGlyph>,
           // Hidden on a server box (no virtual gamepad). null = no tab bar entry.
           href: hidePad ? null : undefined,
         }}
@@ -348,7 +352,7 @@ export default function TabLayout() {
         options={{
           title: 'Launch',
           tabBarAccessibilityLabel: basic ? 'Launch, requires Forever Unlock' : 'Launch',
-          tabBarIcon: ({ color }) => premiumTabIcon('rocket', color),
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'launch'}>{premiumTabIcon('rocket', color)}</TabGlyph>,
           // Hidden on a server box (no Steam install). null = no tab bar entry.
           href: hideLaunch ? null : undefined,
         }}
@@ -364,7 +368,7 @@ export default function TabLayout() {
         name="setup"
         options={{
           title: 'Setup',
-          tabBarIcon: ({ color }) => <Ionicons name="settings-sharp" size={24} color={color} />,
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'setup'}>{<Ionicons name="settings-sharp" size={24} color={color} />}</TabGlyph>,
         }}
       />
     </Tabs>

@@ -4,6 +4,7 @@
  * custom launchers are user-defined argv commands that can be added and
  * deleted here. Tapping a tile launches it (haptic + brief toast).
  */
+import { ToastSurface } from '@/components/ControlMotion';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -1251,9 +1252,9 @@ function LaunchScreen() {
 
       {/* Toast */}
       {toast && (
-        <View style={styles.toast} pointerEvents="none">
+        <ToastSurface key={toast} style={styles.toast} pointerEvents="none">
           <Text style={styles.toastText}>{toast}</Text>
-        </View>
+        </ToastSurface>
       )}
 
       <AddLauncherForm visible={addOpen} onClose={() => setAddOpen(false)} onSubmit={add} />

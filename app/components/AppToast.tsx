@@ -9,6 +9,7 @@
  * information, not a decision, and it must never land on top of the control
  * someone is reaching for.
  */
+import { ToastSurface } from '@/components/ControlMotion';
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -26,11 +27,11 @@ export function AppToast() {
     // pointerEvents none throughout: a toast that swallows a tap is worse than
     // one you missed.
     <View style={[styles.wrap, { bottom: insets.bottom + 64 }]} pointerEvents="none">
-      <View style={styles.toast}>
+      <ToastSurface key={msg} style={styles.toast}>
         <Text style={styles.text} numberOfLines={2}>
           {msg}
         </Text>
-      </View>
+      </ToastSurface>
     </View>
   );
 }
