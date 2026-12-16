@@ -43,7 +43,7 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "versionCode": 137,
+      "versionCode": 138,
       "blockedPermissions": [
         "android.permission.ACTIVITY_RECOGNITION"
       ]
