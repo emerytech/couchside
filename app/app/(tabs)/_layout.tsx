@@ -110,7 +110,11 @@ export default function TabLayout() {
     }
   }, [ready, tvsReady, prefsReady, airMouseIntroDone, boxes.length, tvs.length]);
   const tourEnabled = usePref('featureTour');
-  const tour = useFeatureTour(boxes.length > 0, tourEnabled && entitlementReady && !basic && !activation);
+  const tour = useFeatureTour(
+    boxes.length > 0,
+    prefsReady && tourEnabled && entitlementReady && !basic && !activation && !remoteOnly,
+    tabOrder,
+  );
   const thanksVisible = useTourThanks();
   // Offer the new first-run flow to people who were already set up before it
   // existed — the exact mirror of the fleet guard, which refuses to force it on
@@ -146,19 +150,11 @@ export default function TabLayout() {
     tour.next();
   }, [tour]);
 
-  // Take the user TO the tab being described. A spotlight on "Console" while
-  // they are looking at the Pad screen explains a screen they cannot see —
-  // reported from a device. Keyed on the step so it navigates once per step,
-  // not on every render, and only while the tour is actually up.
+  // Navigation and the spotlight share the same resolved, visible step.
   const tourStep = tour.visible ? currentStep(tour.state) : null;
   const tourTab = tourStep?.tab ?? null;
-  const navigatedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!navigationReady || activation) return;
-    if (!tourTab) {
-      navigatedFor.current = null;
-      return;
-    }
+    if (!navigationReady || activation || !tourTab) return;
     // ASSERT the tab, do not just fire once at it. `segments` is in the deps so
     // this re-checks after navigation settles, because a single replace() can
     // lose a race with the router's own initial route: on ANDROID the app comes
@@ -173,11 +169,7 @@ export default function TabLayout() {
     // typed-routes union has no 'index' member, which is the compiler telling
     // you the same thing.
     const onTourTab = tourTab === 'index' ? leaf === '(tabs)' : leaf === tourTab;
-    if (onTourTab) {
-      navigatedFor.current = tourTab;
-      return;
-    }
-    navigatedFor.current = tourTab;
+    if (onTourTab) return;
     router.replace(tourTab === 'index' ? '/(tabs)' : `/(tabs)/${tourTab}`);
   }, [tourTab, segments, navigationReady, activation]);
 
@@ -240,7 +232,9 @@ export default function TabLayout() {
   // route for a server box, or switching from an HTPC to a server box while the
   // Pad/Launch tab is focused. Sends the user to Console (the tabs index).
   useEffect(() => {
-    if (!ready || !navigationReady || activation) return;
+    // The tour already targets a visible tab. A second replace here can
+    // race it if the current tab just disappeared during a status poll.
+    if (!ready || !navigationReady || activation || tourTab) return;
     const leaf = segments[segments.length - 1];
     // Remote-only hides every box tab INCLUDING Console, so the bounce target
     // is the Remote, not the tabs index. This is also what carries a runtime
@@ -259,7 +253,7 @@ export default function TabLayout() {
     if ((hidePad && leaf === 'pad') || (hideLaunch && leaf === 'launch') || (hidePlay && leaf === 'play')) {
       router.replace('/(tabs)');
     }
-  }, [ready, hidePad, hideLaunch, hidePlay, remoteOnly, segments, navigationReady, activation]);
+  }, [ready, hidePad, hideLaunch, hidePlay, remoteOnly, segments, navigationReady, activation, tourTab]);
 
   // The tab bar can render both icon states at once. Follow the actual route.
   const leaf = segments[segments.length - 1];

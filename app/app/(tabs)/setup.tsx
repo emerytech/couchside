@@ -1774,23 +1774,20 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                   back on resets the state and the tour immediately takes over
                   the screen. A control whose two positions are "nothing" and
                   "start a walkthrough" is a button wearing a switch. */}
-              <PrefAction
-                label="Replay the feature tour"
-                sub="The spotlight walkthrough of the tabs. It starts straight away, on the Console tab."
-                icon="footsteps-outline"
-                onPress={async () => {
-                  hapticLight();
-                  // Asking for a replay IS consent to run it, so re-enable the
-                  // gate as well as clearing the finished state. Anyone who
-                  // turned the old switch off would otherwise press this and
-                  // watch nothing happen — the same dead control, one layer down.
-                  await setPref('featureTour', true);
-                  await resetFeatureTour();
-                  // The tips are the same idea to the person flipping this
-                  // switch ("show me the onboarding again"), so they reset too.
-                  await resetTips();
-                }}
-              />
+              {!remoteOnlyOn && !basic && boxes.length > 0 ? (
+                <PrefAction
+                  label="Replay the feature tour"
+                  sub="Walk through the tabs available on your PC, starting with Console."
+                  icon="footsteps-outline"
+                  onPress={async () => {
+                    hapticLight();
+                    // Replay also opts back in after the old feature-tour switch was turned off.
+                    await setPref('featureTour', true);
+                    await resetFeatureTour();
+                    await resetTips();
+                  }}
+                />
+              ) : null}
               {/* A BUTTON, not a toggle. There is nothing to switch off — the
                   first run either happened or it did not — and more importantly
                   the trigger also requires an empty fleet, so on a paired phone

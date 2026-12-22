@@ -52,6 +52,7 @@ import {
   currentStep,
   dimRects,
   onlineSinceMs,
+  previousTour,
   scrollDeltaFor,
   spotlightRect,
   stepLabel,
@@ -134,6 +135,7 @@ export function FeatureTour({
 
   const step = currentStep(state);
   const idx = step ? tabOrder.indexOf(step.tab) : -1;
+  const count = stepLabel(state, tabOrder);
 
   const [hole, setHole] = React.useState<Rect | null>(null);
   const [cardH, setCardH] = React.useState(150);
@@ -178,22 +180,8 @@ export function FeatureTour({
 
     if (!step) return;
 
-    // A tab this build does not show — remote-only mode, or a box whose caps
-    // say it has no gamepad. Rendering nothing here USED TO WEDGE THE TOUR: no
-    // card meant no way to press GOT IT, so it stayed "visible" forever,
-    // resumed at the same dead step every launch, and (because the landing
-    // redirect is guarded on tour.visible) quietly disabled that too. Skip it,
-    // for the same reason a missing anchor skips.
-    if (idx < 0) {
-      void (async () => {
-        // Caps arrive after the first render, so a tab can be legitimately
-        // missing for a moment. Give it the same grace as a slow anchor rather
-        // than skipping steps on a cold start.
-        await delay(RETRY_FOR_MS);
-        if (live()) onNext();
-      })();
-      return;
-    }
+    // useFeatureTour resolves hidden tabs before navigation or measurement.
+    if (idx < 0) return;
 
     // No anchor: the tab-bar icon, computed arithmetically, no measuring.
     if (!anchor) {
@@ -359,7 +347,7 @@ export function FeatureTour({
           ]}>
           <View style={styles.noticeHead}>
             <Ionicons name="warning-outline" size={16} color={t.amber} />
-            <Text style={styles.count}>{stepLabel(state)}</Text>
+            <Text style={styles.count}>{count}</Text>
           </View>
           <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 8 }}>
             <Text style={styles.title}>{TOUR_OFFLINE_TITLE}</Text>
@@ -392,7 +380,7 @@ export function FeatureTour({
     }
     return (
       <View style={[styles.card, { bottom }]}>
-        <Text style={styles.count}>{stepLabel(state)}</Text>
+        <Text style={styles.count}>{count}</Text>
         <Text style={styles.body} accessibilityLiveRegion="polite">
           {held === 'checking' && idx >= 0 ? TOUR_CHECKING : 'Finding the next control…'}
         </Text>
@@ -448,7 +436,7 @@ export function FeatureTour({
         pointerEvents="box-none">
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
           <Image source={require('../assets/images/icon.png')} style={{ width: 24, height: 24 }} accessibilityLabel="Couchside" />
-          <Text style={styles.count}>{stepLabel(state)}</Text>
+          <Text style={styles.count}>{count}</Text>
         </View>
         <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 8 }}>
         <Text style={styles.title}>{step.title}</Text>
@@ -457,7 +445,7 @@ export function FeatureTour({
         {/* Skip sits BESIDE Next, not as small print in a corner: a tour with a
             dozen steps needs an obvious way out, or it is a hostage situation. */}
         <View style={styles.actions}>
-          {state.step > 0 ? (
+          {previousTour(state, tabOrder).step < state.step ? (
             <Pressable
               onPress={() => {
                 hapticLight();
