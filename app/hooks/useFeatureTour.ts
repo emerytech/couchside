@@ -15,10 +15,10 @@
  * a write is observed live by whoever is rendering.
  */
 import * as SecureStore from 'expo-secure-store';
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 
-import { advanceTour, dismissTour, previousTour, shouldRun, TOUR_FINISHED, TOUR_NOT_STARTED, type TourState } from '@/lib/tour';
+import { advanceTour, dismissTour, previousTour, shouldRun, TOUR_FINISHED, TOUR_NOT_STARTED, visibleTourState, type TourState } from '@/lib/tour';
 
 const KEY = 'couchside.tour.v1';
 
@@ -121,14 +121,25 @@ export async function resetFeatureTour(): Promise<void> {
   await set(KEY, JSON.stringify(TOUR_NOT_STARTED));
 }
 
-export function useFeatureTour(paired: boolean, enabled: boolean) {
+export function useFeatureTour(paired: boolean, enabled: boolean, tabOrder: readonly string[]) {
   const s = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const running = s.ready && shouldRun(s.state, paired, enabled);
+  const state = running ? visibleTourState(s.state, tabOrder) : s.state;
+
+  // Repair only the tour cursor. Never overwrite a newer tap or dismissal.
+  useEffect(() => {
+    if (snap === s && state !== s.state) save(state);
+  }, [s, state]);
 
   return {
-    visible: s.ready && shouldRun(s.state, paired, enabled),
-    state: s.state,
-    next: useCallback(() => save(advanceTour(snap.state)), []),
-    back: useCallback(() => save(previousTour(snap.state)), []),
+    visible: running && !state.done,
+    state,
+    next: () => {
+      if (snap.state === state) save(advanceTour(state, tabOrder));
+    },
+    back: () => {
+      if (snap.state === state) save(previousTour(state, tabOrder));
+    },
     skip: useCallback(() => save(dismissTour()), []),
   };
 }

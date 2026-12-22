@@ -144,11 +144,22 @@ export function currentStep(state: TourState): TourStep | null {
   return TOUR_STEPS[state.step];
 }
 
-/** Advance. The LAST "next" finishes the tour rather than leaving it dangling
- *  one past the end, so a resumed session cannot show an empty toast. */
-export function advanceTour(state: TourState): TourState {
+/** Keep persisted indices in the original tour. Resolve the target BEFORE the
+ *  router sees it, including on cold start or when a box loses a capability. */
+export function visibleTourState(state: TourState, tabs: readonly string[]): TourState {
+  if (state.done) return state;
+  if (!Number.isInteger(state.step) || state.step < 0) return TOUR_FINISHED;
+  let step = state.step;
+  while (step < TOUR_STEPS.length && !tabs.includes(TOUR_STEPS[step].tab)) step++;
+  if (step >= TOUR_STEPS.length) return TOUR_FINISHED;
+  return step === state.step ? state : { step, done: false };
+}
+
+export function advanceTour(state: TourState, tabs?: readonly string[]): TourState {
   const next = state.step + 1;
-  return next >= TOUR_STEPS.length ? TOUR_FINISHED : { step: next, done: false };
+  if (next >= TOUR_STEPS.length) return TOUR_FINISHED;
+  const target = { step: next, done: false };
+  return tabs ? visibleTourState(target, tabs) : target;
 }
 
 /**
@@ -162,8 +173,11 @@ export function advanceTour(state: TourState): TourState {
  * shown, so going back past one lands where it started — correct, if slightly
  * surprising, and better than pretending the step exists.
  */
-export function previousTour(state: TourState): TourState {
-  return { step: Math.max(0, state.step - 1), done: false };
+export function previousTour(state: TourState, tabs?: readonly string[]): TourState {
+  for (let step = Math.min(state.step, TOUR_STEPS.length) - 1; step >= 0; step--) {
+    if (!tabs || tabs.includes(TOUR_STEPS[step].tab)) return { step, done: false };
+  }
+  return state;
 }
 
 /** "Skip" and finishing land in the same place: never shown again. */
@@ -187,9 +201,10 @@ export function isFinalStep(state: TourState): boolean {
 }
 
 /** 1-based position for the "2 of 4" label. */
-export function stepLabel(state: TourState): string {
-  const n = Math.min(state.step + 1, TOUR_STEPS.length);
-  return `${n} of ${TOUR_STEPS.length}`;
+export function stepLabel(state: TourState, tabs?: readonly string[]): string {
+  const shown = TOUR_STEPS.filter(step => !tabs || tabs.includes(step.tab));
+  const index = shown.indexOf(TOUR_STEPS[state.step]);
+  return `${index < 0 ? shown.length : index + 1} of ${shown.length}`;
 }
 
 // ---------------------------------------------------------------------------
