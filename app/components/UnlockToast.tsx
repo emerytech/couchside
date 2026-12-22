@@ -1,5 +1,6 @@
+import { ToastSurface } from '@/components/ControlMotion';
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { subscribeUnlocked } from '@/lib/EntitlementContext';
@@ -43,10 +44,10 @@ export function UnlockToast() {
   if (!shown) return null;
 
   return (
-    <View style={[styles.toast, { top: insets.top + 12 }]} pointerEvents="none">
+    <ToastSurface fromTop style={[styles.toast, { top: insets.top + 12 }]} pointerEvents="none">
       <Text style={styles.toastText}>Unlocked — thanks</Text>
       {early && <Text style={styles.earlyText}>★ Early Adopter unlocked</Text>}
-    </View>
+    </ToastSurface>
   );
 }
 

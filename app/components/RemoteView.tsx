@@ -1,3 +1,4 @@
+import { FeedbackButton } from '@/components/ControlMotion';
 import { useFocusEffect } from 'expo-router';
 import {remoteCircleDiameter,remoteJoystickDirection} from '@/lib/remoteNavigation';
 import { AirMouseControls } from './AirMouseControls';
@@ -433,29 +434,29 @@ export function RemoteView({
             ))}
           </View>
           {hasSourceKey && target === 'tv' && (
-            <Pressable
+            <FeedbackButton radius={999}
               accessibilityRole="button"
               accessibilityLabel="Open TV input menu"
               onPress={() => tvKey('source')}
               style={({ pressed }) => [styles.inputMenuBtn, pressed && styles.pressed]}>
               <Ionicons name="swap-horizontal" size={20} color={t.blue} />
               <Text style={styles.segText}>Inputs</Text>
-            </Pressable>
+            </FeedbackButton>
           )}
           {hasTvText && target === 'tv' && (
-            <Pressable
+            <FeedbackButton radius={999}
               onPress={() => {
                 hapticLight();
                 openTextManual();
               }}
               style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}>
               <Ionicons name="keypad" size={20} color={t.blue} />
-            </Pressable>
+            </FeedbackButton>
           )}
           {canBlank && (
-            <Pressable onPress={blank} style={({ pressed }) => [styles.pwr, pressed && styles.pressed]}>
+            <FeedbackButton radius={999} onPress={blank} style={({ pressed }) => [styles.pwr, pressed && styles.pressed]}>
               <Ionicons name="power" size={20} color={t.red} />
-            </Pressable>
+            </FeedbackButton>
           )}
         </View>
       )}
@@ -682,10 +683,10 @@ export function CornerBtn({
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={({ pressed }) => [styles.corner, compact && styles.cornerCompact, pressed && styles.pressed]}>
+    <FeedbackButton accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={({ pressed }) => [styles.corner, compact && styles.cornerCompact, pressed && styles.pressed]}>
       <Ionicons name={icon} size={17} color={t.text} />
       <Text numberOfLines={1} style={[styles.cornerText,compact&&{fontSize:8}]}>{label}</Text>
-    </Pressable>
+    </FeedbackButton>
   );
 }
 
@@ -919,10 +920,10 @@ function DeskBtn({
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.desk, pressed && styles.pressed]}>
+    <FeedbackButton onPress={onPress} style={({ pressed }) => [styles.desk, pressed && styles.pressed]}>
       <Ionicons name={icon} size={17} color={t.text} />
       <Text style={styles.deskText}>{label}</Text>
-    </Pressable>
+    </FeedbackButton>
   );
 }
 
@@ -939,13 +940,13 @@ export function Rocker({
   const styles = useThemedStyles(makeStyles);
   return (
     <View style={styles.rocker}>
-      <Pressable onPress={onPlus} style={({ pressed }) => [styles.rockerBtn, pressed && styles.pressed]}>
+      <FeedbackButton radius={999} onPress={onPlus} style={({ pressed }) => [styles.rockerBtn, pressed && styles.pressed]}>
         <Ionicons name="add" size={26} color={t.text} />
-      </Pressable>
+      </FeedbackButton>
       <Text style={styles.rockerLabel}>{label}</Text>
-      <Pressable onPress={onMinus} style={({ pressed }) => [styles.rockerBtn, pressed && styles.pressed]}>
+      <FeedbackButton radius={999} onPress={onMinus} style={({ pressed }) => [styles.rockerBtn, pressed && styles.pressed]}>
         <Ionicons name="remove" size={26} color={t.text} />
-      </Pressable>
+      </FeedbackButton>
     </View>
   );
 }
@@ -963,10 +964,10 @@ export function MidBtn({
 }) {
   const styles = useThemedStyles(makeStyles);
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.mid, pressed && styles.pressed]}>
+    <FeedbackButton onPress={onPress} style={({ pressed }) => [styles.mid, pressed && styles.pressed]}>
       <Ionicons name={icon} size={18} color={color} />
       <Text style={[styles.midText, { color }]}>{label}</Text>
-    </Pressable>
+    </FeedbackButton>
   );
 }
 

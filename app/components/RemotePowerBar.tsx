@@ -1,3 +1,4 @@
+import { FeedbackButton } from '@/components/ControlMotion';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import React from 'react';
 import { ActivityIndicator, Alert, Modal, Platform, PanResponder, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
@@ -832,7 +833,7 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
       {/* Couch Mode: fling this desktop box to the TV in Game Mode (or come
           back). Fills the header's empty middle; only shows on capable boxes. */}
       {hasCouch && (
-        <Pressable
+        <FeedbackButton radius={999}
           onPress={() => {
             hapticLight();
             setCouchOpen(true);
@@ -864,10 +865,10 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
               {inGameMode ? 'Game Mode' : 'Desktop Mode'}
             </Text>
           )}
-        </Pressable>
+        </FeedbackButton>
       )}
 
-      <Pressable
+      <FeedbackButton radius={999}
         onPress={() => {
           hapticLight();
           setOpen(true);
@@ -879,7 +880,7 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
         style={({ pressed }) => [styles.trigger, pressed && styles.pressed]}>
         {waking ? <ActivityIndicator size="small" color={t.green} /> : <Ionicons name={triggerIcon} size={20} color={t.text} />}
         <Ionicons name="chevron-down" size={14} color={t.textDim} />
-      </Pressable>
+      </FeedbackButton>
 
       <Modal
         visible={open}

@@ -11,6 +11,14 @@
 import { Platform } from 'react-native';
 
 if (process.env.EXPO_PUBLIC_DEMO === '1' && Platform.OS === 'web' && typeof window !== 'undefined') {
+  if (new URLSearchParams(window.location.search).has('polish')) {
+    const { showToast } = require('./toast') as typeof import('./toast');
+    window.addEventListener('message', (event) => {
+      if (event.source === window.parent && event.origin === 'http://localhost:8099' && event.data === 'demo-toast') {
+        showToast('Demo game finished downloading');
+      }
+    });
+  }
   const ls = (() => {
     try {
       return window.localStorage;
