@@ -22,7 +22,7 @@ import { TabScreen } from '@/components/TabScreen';
 import { useLockOrientation } from '@/hooks/useLockOrientation';
 import { usePoll } from '@/hooks/usePoll';
 import { useStreak } from '@/hooks/useStreak';
-import { api, hostKey, humanizeUptime, Unit } from '@/lib/api';
+import { api, humanizeUptime, Unit } from '@/lib/api';
 import { connectionDisplay } from '@/lib/consoleStatus';
 import { fmtLastSeen, noteBoxSeen } from '@/lib/lastSeen';
 import { fmtRate } from '@/lib/netRate';
@@ -82,7 +82,7 @@ function ConsoleScreen() {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { Screen, Card, Bar, Dot, Spark, BigMetric, text: tk } = useSkinKit();
-  const { settings, ready, update } = useSettings();
+  const { settings, boxKey, ready, update } = useSettings();
   const { width, fontScale } = useWindowDimensions();
   const compactHeader = width / Math.max(1, fontScale) < 370;
 
@@ -90,7 +90,6 @@ function ConsoleScreen() {
   // instead of the unreachable banner.
   const configured = settings.host.trim().length > 0;
 
-  const boxKey = hostKey(settings); // resetKey: clear stale data on box switch
   const { status, connection } = useBoxConnection();
   const units = usePoll<{ units: Unit[] }>(
     () => api.units(settings), 10000, ready && configured, boxKey);
@@ -123,10 +122,10 @@ function ConsoleScreen() {
   // on every box switch. Throttled in noteBoxSeen; keyed by boxKey so switching
   // boxes records the newly-active one promptly.
   useEffect(() => {
-    if (status.lastSuccess != null) {
-      noteBoxSeen(boxKey, status.lastSuccess, (ts) => void update({ lastSeen: ts }));
+    if (status.dataKey === boxKey && status.lastSuccess != null) {
+      noteBoxSeen(boxKey, status.lastSuccess, (ts) => void update({ lastSeen: ts }, boxKey));
     }
-  }, [status.lastSuccess, boxKey, update]);
+  }, [status.dataKey, status.lastSuccess, boxKey, update]);
 
   // How hard the box is working, 0..1. Skins use this to set the RATE of their
   // idle motion -- a busy box breathes faster. Never a colour input.

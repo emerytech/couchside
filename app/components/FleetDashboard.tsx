@@ -9,7 +9,7 @@ import { api, Status } from '@/lib/api';
 import { useBoxConnection } from '@/components/BoxConnectionContext';
 import { readAgentStatus, type BoxConnection } from '@/lib/consoleStatus';
 import { fleetHealth } from '@/lib/fleetHealth';
-import { connFromBox } from '@/lib/boxConn';
+import { connFromBox, pairingKey } from '@/lib/boxConn';
 import { effectiveOrder, moveSection } from '@/lib/cardLayout';
 import { useFleetLayout, setFleetLayout } from '@/lib/fleetLayout';
 import { hapticSelection } from '@/lib/haptics';
@@ -32,7 +32,6 @@ type FleetEntry = {
 };
 
 type FleetMap = Record<string, FleetEntry>;
-const fleetTarget = ({ id, host, port }: Box) => JSON.stringify([id, host, port]);
 
 /**
  * Poll /api/status for the other boxes while this dashboard is focused. The
@@ -58,10 +57,10 @@ function useFleetStatus(boxes: Box[], intervalMs: number, enabled: boolean) {
   const mounted = React.useRef(true);
 
   // Prune entries for boxes that no longer exist.
-  const idsKey = boxes.map(fleetTarget).join(',');
+  const idsKey = boxes.map(pairingKey).join(',');
   React.useEffect(() => {
     setMap((prev) => {
-      const ids = new Set(boxesRef.current.map(fleetTarget));
+      const ids = new Set(boxesRef.current.map(pairingKey));
       let changed = false;
       const next: FleetMap = {};
       for (const [id, v] of Object.entries(prev)) {
@@ -91,13 +90,12 @@ function useFleetStatus(boxes: Box[], intervalMs: number, enabled: boolean) {
         if (!appActive) return;
         for (const box of boxesRef.current) {
           if (onlyId && box.id !== onlyId) continue;
-          const target = fleetTarget(box);
+          const target = pairingKey(box);
           if (inFlight.current.has(target)) continue;
           inFlight.current.add(target);
           const requestGeneration = generation;
           const stillCurrent = () => current && appActive && mounted.current && generation === requestGeneration &&
-            boxesRef.current.some((b) => b.id === box.id && b.host === box.host && b.port === box.port &&
-              b.token === box.token && b.secure === box.secure && b.pinModulus === box.pinModulus && b.tlsPort === box.tlsPort);
+            boxesRef.current.some((b) => pairingKey(b) === target);
           const conn = connFromBox(box); // carries secure/tlsPort/pinModulus (KI-096)
           void api
             .status(conn)
@@ -106,7 +104,7 @@ function useFleetStatus(boxes: Box[], intervalMs: number, enabled: boolean) {
               const reading = readAgentStatus(s);
               if (!reading) throw new Error('Incomplete status response');
               const now = Date.now();
-              noteBoxSeen(box.id, now, (ts) => void updateBoxRef.current(box.id, { lastSeen: ts }));
+              noteBoxSeen(target, now, (ts) => void updateBoxRef.current(box.id, { lastSeen: ts }, target));
               setMap((prev) => ({
                 ...prev,
                 [target]: { status: reading.vitals, error: null, failures: 0, lastSuccess: now },
@@ -275,7 +273,8 @@ function Tile({ box, entry, active, connection, index, onPress, management, onRe
 export function FleetDashboard({ renderManagement, onEditConnection }: { renderManagement?: (box: Box) => React.ReactNode; onEditConnection?: (box: Box) => void }) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const { boxes, activeBoxId, switchBox, updateBox } = useBoxes();
+  const { boxes, activeBox, activeBoxId, switchBox, updateBox } = useBoxes();
+  const activeKey = activeBox && pairingKey(activeBox);
   const statusInterval = usePref('statusIntervalMs');
   const [editing, setEditing] = useState(false);
   const { status, connection } = useBoxConnection();
@@ -286,10 +285,10 @@ export function FleetDashboard({ renderManagement, onEditConnection }: { renderM
     failures: status.error ? 1 : 0, lastSuccess: status.lastSuccess,
   };
   React.useEffect(() => {
-    if (activeBoxId && status.lastSuccess != null) {
-      noteBoxSeen(activeBoxId, status.lastSuccess, (ts) => void updateBox(activeBoxId, { lastSeen: ts }));
+    if (activeBoxId && activeKey && status.dataKey === activeKey && status.lastSuccess != null) {
+      noteBoxSeen(activeKey, status.lastSuccess, (ts) => void updateBox(activeBoxId, { lastSeen: ts }, activeKey));
     }
-  }, [activeBoxId, status.lastSuccess, updateBox]);
+  }, [activeBoxId, activeKey, status.dataKey, status.lastSuccess, updateBox]);
 
   const layout = useFleetLayout();
   const canonical = boxes.map((b) => b.id);
@@ -346,7 +345,7 @@ export function FleetDashboard({ renderManagement, onEditConnection }: { renderM
               management={renderManagement?.(box)}
               onRetry={id === activeBoxId ? status.refresh : () => retry(box.id)}
               onEditConnection={onEditConnection ? () => onEditConnection(box) : undefined}
-              entry={id === activeBoxId ? activeEntry : fleet[fleetTarget(box)]}
+              entry={id === activeBoxId ? activeEntry : fleet[pairingKey(box)]}
               connection={id === activeBoxId ? connection : undefined}
               active={box.id === activeBoxId}
               index={i}

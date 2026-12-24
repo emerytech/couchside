@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { connFromBox, connIsPinned } from '../boxConn.ts';
+import { connFromBox, connIsPinned, pairingKey, patchBox } from '../boxConn.ts';
 
 const secureBox = {
   host: 'steam-machine.local',
@@ -53,4 +53,31 @@ test('no secure field is ever silently dropped (the KI-096 regression)', () => {
   const c = connFromBox(secureBox);
   const missingAny = c.secure === undefined || c.tlsPort === undefined || c.pinModulus === undefined;
   assert.equal(missingAny, false, 'a secure box never yields a conn missing a pin field');
+});
+
+const paired = { ...secureBox, id: 'one', name: 'PC', padMode: 'gamepad' as const };
+
+test('metadata learning preserves the poll and never persists a pairing key', () => {
+  const key = pairingKey(paired);
+  assert.ok(!key.includes(paired.token) && !key.includes(paired.pinModulus));
+  const metadata = { lastSeen: 101, lastIp: '10.1.1.12', version: '3', name: 'Renamed' };
+  const next = patchBox(paired, metadata, key)!;
+  assert.equal(pairingKey(next), key);
+  assert.deepEqual(next, { ...paired, ...metadata });
+  assert.notEqual(pairingKey({ ...paired }), key);
+});
+
+test('a re-pair or edited endpoint rejects late metadata and last-seen writes', () => {
+  const oldKey = pairingKey(paired);
+  for (const patch of [
+    { token: 'replacement' }, { pinModulus: 'b'.repeat(64) }, { fp: 'new' },
+    { secure: false }, { tlsPort: 8800 }, { host: 'other.local' }, { port: 1234 },
+  ]) {
+    const next = patchBox(paired, patch)!;
+    const key = pairingKey(next);
+    assert.notEqual(key, oldKey);
+    assert.equal(patchBox(next, { lastSeen: 200 }, oldKey), null);
+    assert.equal(patchBox(next, { lastIp: '10.1.1.12' }, oldKey), null);
+    assert.equal(patchBox(next, { lastSeen: 300 }, key)?.lastSeen, 300);
+  }
 });

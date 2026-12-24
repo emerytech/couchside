@@ -144,7 +144,7 @@ export function PadKey({
           },
         ]}>
         <Text
-          numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}
+          numberOfLines={label.includes('\n') ? 2 : 1} adjustsFontSizeToFit minimumFontScale={0.5}
           style={{
             maxWidth: node.rect.w - 4,
             color: color ?? t.text,

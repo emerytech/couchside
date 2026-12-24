@@ -12,6 +12,7 @@ import { AppState, AppStateStatus } from 'react-native';
 import { useEntitlement } from './EntitlementContext';
 import { usableBoxes, checkPairingLimit } from './basicRemote';
 import { pingMatchesBox } from './api';
+import { pairingKey, patchBox } from './boxConn';
 import { readTlsAdvert } from './boxDiscovery';
 import { resolveTlsPin } from './boxTlsPair';
 import { getPref } from './prefs';
@@ -73,7 +74,7 @@ type BoxesContextValue = {
    * Makes the resulting box active. Returns the resulting box.
    */
   addBox: (input: AddBoxInput) => Promise<Box>;
-  updateBox: (id: string, patch: Partial<Omit<Box, 'id'>>) => Promise<void>;
+  updateBox: (id: string, patch: Partial<Omit<Box, 'id'>>, expectedKey?: string) => Promise<void>;
   removeBox: (id: string) => Promise<void>;
   renameBox: (id: string, name: string) => Promise<void>;
 };
@@ -202,7 +203,8 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       // A concurrent pairing or entitlement change can finish during TLS verification.
       const { cur, existing } = checkTarget();
       if (existing) {
-        // Update the match's token/name in place; make it active. No duplicate.
+        // Keep the saved ID, but a fresh pairing starts a new poll even if
+        // the agent supplied the same token again.
         const updated: Box = {
           ...existing,
           token: token || existing.token,
@@ -240,7 +242,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateBox = useCallback(
-    async (id: string, patch: Partial<Omit<Box, 'id'>>): Promise<void> => {
+    async (id: string, patch: Partial<Omit<Box, 'id'>>, expectedKey?: string): Promise<void> => {
       const cur = current.current;
       if (!access.current.ready || (access.current.basic && cur.activeBoxId !== id)) return;
       const box = cur.boxes.find(b => b.id === id);
@@ -248,7 +250,10 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       if ((patch.host !== undefined || patch.port !== undefined) && cur.boxes.some(
         b => b.id !== id && sameTarget(b, patch.host ?? box.host, patch.port ?? box.port),
       )) throw new Error('Another saved box already uses this address and port.');
-      const boxes = cur.boxes.map((b) => (b.id === id ? { ...b, ...patch } : b));
+      // A response may finish between a re-pair and the next React commit.
+      const updated = patchBox(box, patch, expectedKey);
+      if (!updated) return;
+      const boxes = cur.boxes.map((b) => (b.id === id ? updated : b));
       await commit({ ...cur, boxes });
     },
     [commit],
@@ -313,9 +318,10 @@ export function useBoxes(): BoxesContextValue {
 type SettingsContextValue = {
   /** The active box projected as flat Settings, or a safe empty shape. */
   settings: Settings;
+  boxKey: string;
   ready: boolean;
   /** Apply a patch (e.g. padMode) to the active box. No-op if none active. */
-  update: (patch: Partial<Settings>) => Promise<void>;
+  update: (patch: Partial<Settings>, expectedKey?: string) => Promise<void>;
 };
 
 /**
@@ -353,14 +359,14 @@ export function useSettings(): SettingsContextValue {
 
   const activeId = activeBox?.id ?? null;
   const update = useCallback(
-    async (patch: Partial<Settings>): Promise<void> => {
+    async (patch: Partial<Settings>, expectedKey?: string): Promise<void> => {
       if (!activeId) return;
-      await updateBox(activeId, patch);
+      await updateBox(activeId, patch, expectedKey);
     },
     [activeId, updateBox],
   );
 
-  return { settings, ready, update };
+  return { settings, ready, update, boxKey: activeBox ? pairingKey(activeBox) : '' };
 }
 
 // ---------- Per-box online status (ping) ----------
@@ -368,10 +374,6 @@ export function useSettings(): SettingsContextValue {
 export type BoxReachability = 'reachable' | 'offline' | 'unknown';
 
 type OnlineStatusMap = Record<string, BoxReachability>;
-
-// A box keeps its id when its address is edited. Neither the old result nor an
-// in-flight request to the old endpoint should mask a probe of the new one.
-const pingTarget = ({ id, host, port }: Box) => JSON.stringify([id, host, port]);
 
 type PingProbe = {
   ok: boolean;
@@ -485,10 +487,10 @@ export function useBoxOnlineStatus(
 
   // Re-probe immediately on a switch or address edit. Metadata writes (e.g.
   // lastSeen) leave targetsKey unchanged and cannot restart the interval.
-  const targetsKey = boxes.map(pingTarget).join(',');
+  const targetsKey = boxes.map(pairingKey).join(',');
   useEffect(() => {
     setByTarget((prev) => {
-      const ids = new Set(boxesRef.current.map(pingTarget));
+      const ids = new Set(boxesRef.current.map(pairingKey));
       let changed = false;
       const next: OnlineStatusMap = {};
       for (const [id, v] of Object.entries(prev)) {
@@ -515,12 +517,12 @@ export function useBoxOnlineStatus(
     const tick = () => {
       if (!appActive) return;
       for (const box of boxesRef.current) {
-        const target = pingTarget(box);
+        const target = pairingKey(box);
         if (inFlight.current.has(target)) continue;
         inFlight.current.add(target);
         void pingBox(box, timeoutMs)
           .then((probe) => {
-            if (!mounted.current || !boxesRef.current.some((b) => pingTarget(b) === target)) return;
+            if (!mounted.current || !boxesRef.current.some((b) => pairingKey(b) === target)) return;
             setByTarget((prev) => {
               const nextVal: BoxReachability = probe.ok ? 'reachable' : 'offline';
               if (prev[target] === nextVal) return prev;
@@ -537,11 +539,10 @@ export function useBoxOnlineStatus(
               const cur = boxesRef.current.find((b) => b.id === box.id);
               if (
                 cur &&
-                cur.host === box.host &&
-                cur.port === box.port &&
+                pairingKey(cur) === target &&
                 cur.lastIp !== probe.ip
               ) {
-                void updateBox(box.id, { lastIp: probe.ip });
+                void updateBox(box.id, { lastIp: probe.ip }, target);
               }
             }
             // TLS AUTO-UPGRADE (turnkey): a KNOWN plaintext box that starts
@@ -562,13 +563,13 @@ export function useBoxOnlineStatus(
                     const cur = boxesRef.current.find((b) => b.id === box.id);
                     // Re-read: don't pin onto a box the user re-targeted mid-flight,
                     // and don't clobber a pin that landed by another path.
-                    if (cur && !cur.secure && cur.host === box.host && cur.port === box.port) {
+                    if (cur && !cur.secure && pairingKey(cur) === target) {
                       void updateBox(box.id, {
                         secure: true,
                         tlsPort: pin.tlsPort,
                         fp: pin.fp,
                         pinModulus: pin.pinModulus,
-                      });
+                      }, target);
                     }
                   })
                   .catch(() => {});
@@ -610,5 +611,5 @@ export function useBoxOnlineStatus(
     };
   }, [active, intervalMs, timeoutMs, updateBox, targetsKey]);
 
-  return Object.fromEntries(boxes.map((box) => [box.id, byTarget[pingTarget(box)] ?? 'unknown']));
+  return Object.fromEntries(boxes.map((box) => [box.id, byTarget[pairingKey(box)] ?? 'unknown']));
 }

@@ -3,27 +3,41 @@ import type { PollState } from '../hooks/usePoll.ts';
 
 const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
 
+function hasLoadAndDisks(raw: Status): boolean {
+  return Array.isArray(raw.load) && finite(raw.load[0]) && Array.isArray(raw.disks) &&
+    raw.disks.every(d => d && typeof d.mount === 'string' && finite(d.used_gb) &&
+      finite(d.total_gb) && finite(d.pct));
+}
+
+function hasAgentIdentity(raw: Status): boolean {
+  return typeof raw.hostname === 'string' && raw.hostname.trim().length > 0 &&
+    typeof raw.agent_version === 'string' && raw.agent_version.trim().length > 0 &&
+    finite(raw.time) && finite(raw.uptime_s);
+}
+
 /** Validate the core values Console dereferences. CPU/OS metadata is optional
  * in the protocol (including on Windows and older Linux agents). */
 export function usableConsoleStatus(raw: Status | null | undefined): Status | null {
   if (!raw || typeof raw !== 'object' || 'error' in raw ||
-      !raw.mem || !Array.isArray(raw.load) || !finite(raw.load[0]) ||
+      !raw.mem || !hasLoadAndDisks(raw) ||
       !finite(raw.mem.total_mb) || raw.mem.total_mb <= 0 || !finite(raw.mem.used_mb) ||
-      raw.mem.used_mb < 0 || !Array.isArray(raw.disks) ||
-      !raw.disks.every(d => d && typeof d.mount === 'string' && finite(d.used_gb) &&
-        finite(d.total_gb) && finite(d.pct))) return null;
+      raw.mem.used_mb < 0) return null;
   return raw;
 }
 
-/** The Mac agent omits disks, and its load/memory probes can independently
- * fail (vm_stat can also leave only total_mb). An authenticated response can
- * prove reachability without providing enough values to draw a chart. */
+/** An authenticated response can prove reachability without providing
+ * enough values to draw a chart. Only accept known probe fallbacks. */
 export function readAgentStatus(raw: Status | null | undefined): { vitals: Status | null } | null {
   if (!raw || typeof raw !== 'object' || 'error' in raw) return null;
+  // Linux read_mem() returns three zeros if /proc/meminfo cannot be read.
+  // Require the rest of the agent response, and never divide by that total.
+  if (raw.mem?.total_mb === 0 && raw.mem.used_mb === 0 && raw.mem.available_mb === 0) {
+    return hasAgentIdentity(raw) && hasLoadAndDisks(raw) ? { vitals: null } : null;
+  }
+  // The Mac agent omits disks, and its load/memory probes can independently
+  // fail (vm_stat can also leave only total_mb).
   if (raw.os?.name === 'macOS' && raw.disks === undefined) {
-    if (typeof raw.hostname !== 'string' || !raw.hostname.trim() ||
-        typeof raw.agent_version !== 'string' || !raw.agent_version.trim() ||
-        !finite(raw.time) || !finite(raw.uptime_s) ||
+    if (!hasAgentIdentity(raw) ||
         (raw.load !== undefined && (!Array.isArray(raw.load) || !finite(raw.load[0]))) ||
         (raw.mem !== undefined && (!raw.mem || !finite(raw.mem.total_mb) || raw.mem.total_mb <= 0 ||
           (raw.mem.used_mb !== undefined && (!finite(raw.mem.used_mb) || raw.mem.used_mb < 0))))) return null;

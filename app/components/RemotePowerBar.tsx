@@ -11,7 +11,7 @@ import { ScreensaverSheet } from '@/components/ScreensaverSheet';
 import { SleepTimerSheet } from '@/components/SleepTimerSheet';
 import { useBoxConnection } from '@/components/BoxConnectionContext';
 import { usePoll } from '@/hooks/usePoll';
-import { api, Displays, hostKey, PowerSchedule, Screensaver, Tv, TvOp, UsbWakeState, VolumeTarget } from '@/lib/api';
+import { api, Displays, PowerSchedule, Screensaver, Tv, TvOp, UsbWakeState, VolumeTarget } from '@/lib/api';
 import { hapticError, hapticLight, hapticSuccess } from '@/lib/haptics';
 import { getPref, usePref } from '@/lib/prefs';
 import { connFromBox } from '@/lib/boxConn';
@@ -179,7 +179,7 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
   const { height } = useWindowDimensions();
   const reducedMotion = useReducedMotion();
   const confirm = useConfirm();
-  const { settings, ready, update } = useSettings();
+  const { settings, boxKey, ready, update } = useSettings();
   // Other boxes in the fleet are potential Wake-on-LAN relays: iOS blocks UDP
   // for apps, so an awake box must broadcast the magic packet for a sleeping one.
   const { boxes, activeBoxId } = useBoxes();
@@ -191,9 +191,8 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
     if (!open) setSliderOpen(false);
   }, [open]);
 
-  const boxKey = hostKey(settings);
   const { status, connection } = useBoxConnection();
-  // A Mac can answer authenticated requests without reporting system vitals.
+  // An agent can answer authenticated requests even when a vitals probe fails.
   const reachable = connection === 'online';
   const s = reachable ? status.data : null;
 
@@ -308,7 +307,7 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
   const [bpOpened, setBpOpened] = React.useState(false);
   // Live box identity for the in-flight guards below. A ref, NOT the closure's
   // `settings`: the handler closes over the box it was rendered for, so
-  // comparing `sentTo === hostKey(settings)` inside the closure compares box A
+  // comparing `sentTo === boxKey` inside the closure compares box A
   // with box A and always passes — a guard that guards nothing. (Caught in
   // self-review minutes after writing exactly that.) The ref is reassigned
   // every render, so at resolution time it holds whichever box is active NOW.

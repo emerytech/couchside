@@ -55,8 +55,7 @@ export function usePoll<T>(
   const fnRef = useRef(fn);
   fnRef.current = fn;
 
-  // Poll-target generation: bumped on resetKey change; in-flight ticks carry
-  // the generation they started under and drop their result if it moved.
+  // Invalidate older requests on a target change or a new tick.
   const genRef = useRef(0);
   const keyRef = useRef(resetKey);
   if (keyRef.current !== resetKey) {
@@ -98,10 +97,10 @@ export function usePoll<T>(
   }, [intervalMs, clearTimer]);
 
   const tick = useCallback(async () => {
-    // Snapshot the generation this fetch is FOR; a resetKey change mid-flight
-    // moves it, and the late result must be dropped, not shown as the new
-    // target's data.
-    const gen = genRef.current;
+    // Refocus, re-enable and foreground refresh can start another fetch for
+    // the same key while an older one is still pending. Only the newest tick
+    // may update state or schedule the next poll, even when both are alive.
+    const gen = ++genRef.current;
     const keyAtStart = keyRef.current;
     try {
       const result = await fnRef.current();
@@ -116,8 +115,6 @@ export function usePoll<T>(
       failingRef.current = true;
       setError(e instanceof Error ? e : new Error(String(e)));
     } finally {
-      // A stale-generation tick schedules nothing: the key-change effect has
-      // already fired a fresh tick for the new target.
       if (aliveRef.current && gen === genRef.current) {
         setLoading(false);
         scheduleNext();

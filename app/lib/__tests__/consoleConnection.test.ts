@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { pairingKey, patchBox } from '../boxConn.ts';
 import type { Status } from '../api.ts';
 import type { PollState } from '../../hooks/usePoll.ts';
-import { activeConnection, consoleConnection, connectionDisplay, readAgentStatus } from '../consoleStatus.ts';
+import { activeConnection, consoleConnection, connectionDisplay, readAgentStatus, usableConsoleStatus } from '../consoleStatus.ts';
 
 const initial = {
   configured: true, ping: undefined, hasReading: false, lastSuccess: null, intervalMs: 5000, error: null,
@@ -62,6 +63,45 @@ const checking: PollState<Status> = {
   data: null, dataKey: undefined, error: null, lastSuccess: null, loading: true, refresh: () => {},
 };
 const tab = { configured: true, ping: 'offline' as const, boxKey, intervalMs: 5000, power: checking, caps };
+
+// agent/couchsided.py read_mem() returns this exact fallback if /proc/meminfo
+// cannot be read. real_status() may also omit os on older Linux builds.
+const linux: Status = {
+  hostname: 'living-room', agent_version: '2.9.140', time: 1730000000, uptime_s: 300,
+  load: [0.2, 0.4, 0.5], disks: [], cpu_temp_c: null,
+  mem: { total_mb: 0, used_mb: 0, available_mb: 0 },
+};
+
+test('a fresh Linux reply with an unavailable memory probe can confirm wake without drawing vitals', () => {
+  const snapshot = { ...caps, data: linux };
+  assert.equal(usableConsoleStatus(linux), null);
+  assert.deepEqual(readAgentStatus(linux), { vitals: null });
+  for (const power of [null, checking, snapshot]) {
+    const result = activeConnection({ ...tab, caps: snapshot, power }, 1500);
+    assert.equal(result.connection, 'online');
+    assert.equal(result.status?.dataKey, boxKey);
+    assert.equal(result.status?.lastSuccess, snapshot.lastSuccess);
+    assert.equal(result.status?.data, null);
+  }
+  assert.equal(activeConnection({ ...tab, power: { ...snapshot, error: timeout } }, 1500).connection, 'offline');
+  assert.equal(activeConnection({ ...tab, power: snapshot }, 60000).connection, 'reconnecting');
+  assert.equal(activeConnection({ ...tab, power: snapshot, boxKey: 'other:8787' }, 1500).connection, 'checking');
+});
+
+test('zero memory cannot mask bad identity, malformed probes or agent errors', () => {
+  for (const bad of [
+    { hostname: '' }, { agent_version: 123 }, { time: null }, { uptime_s: 'bad' },
+    { error: 'unauthorized' }, { load: [] }, { disks: [{}] }, { disks: undefined },
+    { mem: { total_mb: 0, used_mb: 0 } }, { mem: { ...linux.mem, used_mb: 2 } },
+    { mem: { ...linux.mem, available_mb: 1 } },
+  ]) {
+    const power = { ...caps, data: { ...linux, ...bad } as unknown as Status };
+    assert.equal(readAgentStatus(power.data), null);
+    const result = activeConnection({ ...tab, power }, 1500);
+    assert.equal(result.connection, 'reconnecting');
+    assert.equal(result.status?.lastSuccess, null);
+  }
+});
 
 // agent/mac/couchsided-mac.py real_status() omits disks, even when both
 // system probes succeed, and may report total memory without used memory.
@@ -140,5 +180,17 @@ test('fresh power or Basic failures take precedence over old good readings', () 
     assert.equal(activeConnection({ ...tab, power: null, caps: failure }, 3000).connection, state);
     assert.equal(activeConnection({ ...tab, power: { ...checking, loading: false, error } }, 3000).connection, state);
     assert.equal(activeConnection({ ...tab, power: caps, caps: failure }, 3000).connection, 'online');
+  }
+});
+
+test('a late response cannot light up a new pairing on the same host or advance Last Seen', () => {
+  const old = { id: 'pc', name: 'PC', host: 'pc.local', port: 8787, token: 'old', padMode: 'gamepad' as const };
+  const replaced = patchBox(old, { token: 'new' })!;
+  const snapshot = { ...caps, dataKey: pairingKey(old) };
+  for (const power of [null, checking, snapshot]) {
+    const result = activeConnection({ ...tab, boxKey: pairingKey(replaced), power, caps: snapshot }, 1500);
+    assert.equal(result.connection, 'checking');
+    assert.equal(result.status?.lastSuccess, null);
+    assert.equal(result.status?.data, null);
   }
 });

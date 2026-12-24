@@ -2,7 +2,7 @@ import React, { createContext, useContext } from 'react';
 import { useIsFocused } from 'expo-router';
 
 import { usePoll, type PollState } from '@/hooks/usePoll';
-import { api, hostKey, type Status } from '@/lib/api';
+import { api, type Status } from '@/lib/api';
 import { activeConnection, type BoxConnection } from '@/lib/consoleStatus';
 import { useEntitlement } from '@/lib/EntitlementContext';
 import { usePref } from '@/lib/prefs';
@@ -22,13 +22,12 @@ export function useBoxConnection(): ActiveStatus {
 
 export function BoxConnectionProvider({ children, immersive }: React.PropsWithChildren<{ immersive: boolean }>) {
   const caps = useContext(CapsPollContext);
-  const { settings, ready } = useSettings();
+  const { settings, boxKey, ready } = useSettings();
   const { activeBox } = useBoxes();
   const { entitlement } = useEntitlement();
   const focused = useIsFocused();
   const intervalMs = usePref('statusIntervalMs');
   const configured = ready && settings.host.trim().length > 0;
-  const boxKey = hostKey(settings);
   const powerEnabled = entitlement.state !== 'expired' && !immersive;
   // This is the existing RemotePowerBar poll, now shared with the picker,
   // Console and active Fleet tile. Keep it disabled wherever that bar is hidden.
