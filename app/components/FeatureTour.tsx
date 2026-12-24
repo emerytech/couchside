@@ -130,7 +130,8 @@ export function FeatureTour({
   const t = useTheme();
   const reducedMotion = useReducedMotion();
   const styles = useThemedStyles(makeStyles);
-  const { width, height } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
+  const compactActions = width / fontScale < 300;
   const insets = useSafeAreaInsets();
 
   const step = currentStep(state);
@@ -362,7 +363,7 @@ export function FeatureTour({
               accessibilityRole="button"
               accessibilityLabel="Skip the tour"
               style={({ pressed }) => [styles.skipBtn, pressed && styles.pressed]}>
-              <Text style={styles.skipText}>Skip tour</Text>
+              <Text style={styles.skipText}>{compactActions ? 'Skip' : 'Skip tour'}</Text>
             </Pressable>
             <Pressable
               onPress={() => {
@@ -372,7 +373,7 @@ export function FeatureTour({
               accessibilityRole="button"
               style={({ pressed }) => [styles.next, pressed && styles.pressed]}>
               <Text style={styles.nextText}>{isLast(state) ? 'Done' : 'Next'}</Text>
-              {isLast(state) ? null : <Ionicons name="arrow-forward" size={14} color={t.onAccent} />}
+              {isLast(state) || compactActions ? null : <Ionicons name="arrow-forward" size={14} color={t.onAccent} />}
             </Pressable>
           </View>
         </View>
@@ -390,7 +391,7 @@ export function FeatureTour({
             second tap of a double-tap on "Skip tour", ending the tour for good. */}
         <View style={styles.actions}>
           <Pressable onPress={onSkip} accessibilityRole="button" accessibilityLabel="Skip the tour" style={styles.skipBtn}>
-            <Text style={styles.skipText}>Skip tour</Text>
+            <Text style={styles.skipText}>{compactActions ? 'Skip' : 'Skip tour'}</Text>
           </Pressable>
           <View style={{ flex: 1 }} pointerEvents="none" />
         </View>
@@ -439,8 +440,8 @@ export function FeatureTour({
           <Text style={styles.count}>{count}</Text>
         </View>
         <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 8 }}>
-        <Text style={styles.title}>{step.title}</Text>
-        <Text style={styles.body}>{step.body}</Text>
+          <Text style={styles.title}>{step.title}</Text>
+          <Text style={styles.body}>{step.body}</Text>
         </ScrollView>
         {/* Skip sits BESIDE Next, not as small print in a corner: a tour with a
             dozen steps needs an obvious way out, or it is a hostage situation. */}
@@ -465,7 +466,7 @@ export function FeatureTour({
             accessibilityRole="button"
             accessibilityLabel="Skip the tour"
             style={({ pressed }) => [styles.skipBtn, pressed && styles.pressed]}>
-            <Text style={styles.skipText}>Skip tour</Text>
+            <Text style={styles.skipText}>{compactActions ? 'Skip' : 'Skip tour'}</Text>
           </Pressable>
           <Pressable
             onPress={() => {
@@ -478,7 +479,7 @@ export function FeatureTour({
             accessibilityRole="button"
             style={({ pressed }) => [styles.next, pressed && styles.pressed]}>
             <Text style={styles.nextText}>{isLast(state) ? 'Done' : 'Next'}</Text>
-            {isLast(state) ? null : <Ionicons name="arrow-forward" size={14} color={t.onAccent} />}
+            {isLast(state) || compactActions ? null : <Ionicons name="arrow-forward" size={14} color={t.onAccent} />}
           </Pressable>
         </View>
       </Animated.View>
@@ -541,7 +542,7 @@ const makeStyles = (t: Palette) =>
       borderWidth: 1,
       borderColor: t.cardBorder,
     },
-    skipText: { color: t.textDim, fontSize: 13, fontWeight: '600' },
+    skipText: { textAlign: 'center', color: t.textDim, fontSize: 13, fontWeight: '600' },
     title: { color: t.text, fontSize: 17, fontWeight: '800' },
     body: { color: t.textDim, fontSize: 13, lineHeight: 19 },
     next: {
@@ -554,6 +555,6 @@ const makeStyles = (t: Palette) =>
       borderRadius: 11,
       paddingVertical: 12,
     },
-    nextText: { color: t.onAccent, fontSize: 15, fontWeight: '600' },
+    nextText: { flexShrink: 1, textAlign: 'center', color: t.onAccent, fontSize: 15, fontWeight: '600' },
     pressed: { opacity: 0.7 },
   });

@@ -9,8 +9,9 @@ import { CouchModeSheet } from '@/components/CouchModeSheet';
 import { ControllerWakeSheet } from '@/components/ControllerWakeSheet';
 import { ScreensaverSheet } from '@/components/ScreensaverSheet';
 import { SleepTimerSheet } from '@/components/SleepTimerSheet';
+import { useBoxConnection } from '@/components/BoxConnectionContext';
 import { usePoll } from '@/hooks/usePoll';
-import { api, Displays, hostKey, PowerSchedule, Screensaver, Status, Tv, TvOp, UsbWakeState, VolumeTarget } from '@/lib/api';
+import { api, Displays, hostKey, PowerSchedule, Screensaver, Tv, TvOp, UsbWakeState, VolumeTarget } from '@/lib/api';
 import { hapticError, hapticLight, hapticSuccess } from '@/lib/haptics';
 import { getPref, usePref } from '@/lib/prefs';
 import { connFromBox } from '@/lib/boxConn';
@@ -163,8 +164,7 @@ function VolumeSlider({
  * compact trigger opens a dropdown (like the box switcher) with big buttons:
  * box power that adapts to reachability (suspend while up, Wake-on-LAN once
  * offline, blocked on WiFi), and volume/mute when the agent reports a backend.
- * Self-contained (own status poll + probes); renders nothing when there is
- * nothing to control.
+ * Shares the header status poll and renders nothing when there is nothing to control.
  */
 /**
  * `compact` is set by BoxSwitcher when the measured header row is too narrow to
@@ -191,18 +191,10 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
     if (!open) setSliderOpen(false);
   }, [open]);
 
-  const statusInterval = usePref('statusIntervalMs');
-  // hostKey as resetKey: usePoll guarantees `status.data` always belongs to
-  // the CURRENT box (cleared on switch, in-flight results for the old box
-  // discarded). The learners below persist onto the active box, and this bar
-  // is mounted once per tab screen — without that guarantee a stale instance
-  // once mis-attributed one box's data to another and the competing writes
-  // ping-ponged forever ("Maximum update depth exceeded").
   const boxKey = hostKey(settings);
-  const status = usePoll<Status>(
-    () => api.status(settings), statusInterval, ready && configured, boxKey);
+  const { status, connection } = useBoxConnection();
   const s = status.data;
-  const reachable = configured && status.error == null && s != null;
+  const reachable = connection === 'online' && s != null;
 
   // Address/MAC learning belongs to the single tab-layout useCapsSync poll.
   // Per-tab snapshots can disagree on a dual-interface box and must not

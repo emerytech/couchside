@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
@@ -90,4 +93,79 @@ test('day eight keeps the store and Direct policies, even with a conflicting per
     assert.equal((await entitlement.revalidateWithStore(local)).state, 'expired');
     assert.equal(restores(), flags.EXPO_PUBLIC_DIRECT ? 0 : 1);
   }
+});
+
+test('standalone Android personal build isolates app data, links and release bundling', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'couchside-personal-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const app = join(root, 'source');
+  const out = join(root, 'out');
+  mkdirSync(app);
+  const source = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8'));
+  source.expo.android.scheme = 'couchside';
+  source.expo.android.intentFilters = [{ action: 'VIEW', data: [{ scheme: 'couchside' }] }];
+  const sourceConfig = JSON.stringify(source);
+  writeFileSync(join(app, 'app.json'), sourceConfig);
+  for (const dir of ['app', 'assets', 'components', 'hooks', 'lib', 'modules', 'plugins', 'scripts']) {
+    mkdirSync(join(app, dir));
+  }
+  for (const file of ['index.android.js', 'index.js', 'package-lock.json', 'package.json', 'tsconfig.json']) {
+    writeFileSync(join(app, file), '{}');
+  }
+  writeFileSync(join(app, '.env'), 'EXPO_PUBLIC_STORE_EDITION=1');
+
+  // Run the real recipe with local stand-ins for the SDK and network tools.
+  function stub(name: string, script: string) {
+    writeFileSync(join(root, name), '#!/bin/sh\nset -eu\n' + script, { mode: 0o700 });
+  }
+  stub('npm', 'test "$1" = ci');
+  stub('npx', `
+    test "$1" = expo && test "$2" = prebuild
+    test ! -e .env
+    test "$EXPO_PUBLIC_PERSONAL_BUILD" = 1
+    cp app.json "$TMPDIR/prebuild.json"
+    mkdir android
+    cp "$TMPDIR/gradlew" android/gradlew
+  `);
+  stub('gradlew', `
+    test "$1" = :app:assembleRelease
+    echo "$EXPO_PUBLIC_PERSONAL_BUILD" > "$TMPDIR/marker"
+    mkdir -p app/build/outputs/apk/release app/build/generated/sourcemaps/react/release app/build/generated/assets/react/release
+    echo apk > app/build/outputs/apk/release/app-release.apk
+    echo map > app/build/generated/sourcemaps/react/release/index.android.bundle.map
+    echo bundle > app/build/generated/assets/react/release/index.android.bundle
+  `);
+  stub('unzip', 'echo bundle');
+  mkdirSync(join(root, 'build-tools', 'test'), { recursive: true });
+  stub('build-tools/test/aapt2', `echo "package: name='$TEST_PACKAGE' versionCode='7' versionName='1.0'"`);
+  const script = join(import.meta.dirname, '../../scripts/android-local-build.sh');
+  const personal = 'com.ets3d.rescueremote.personal';
+  const run = (extra = {}, ...args: string[]) => spawnSync('bash', [
+    script, '--app-dir', app, '--out', out, '--personal', ...args,
+  ], { encoding: 'utf8', env: { NODE_ENV: 'test', PATH: root + ':' + process.env.PATH, JAVA_HOME: root, ANDROID_HOME: root,
+    TMPDIR: root, TEST_PACKAGE: personal, ...extra } });
+  for (const flag of ['EXPO_PUBLIC_STORE_EDITION', 'EXPO_PUBLIC_DIRECT', 'EXPO_PUBLIC_BETA_UNLOCK']) {
+    assert.match(run({ [flag]: '1' }).stderr, /Cannot mix/);
+  }
+  assert.match(run({}, '--direct').stderr, /mutually exclusive/);
+  assert.match(run({}, '--archive-only').stderr, /fresh build/);
+  assert.match(run({ TEST_PACKAGE: 'com.ets3d.rescueremote' }).stderr, /wrong package/);
+  const result = run();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const config = JSON.parse(readFileSync(join(root, 'prebuild.json'), 'utf8')).expo;
+  assert.equal(config.name, 'Couchside Personal');
+  assert.equal(config.android.package, personal);
+  assert.equal(config.scheme, 'couchside-personal');
+  assert.equal(config.android.scheme, undefined);
+  assert.equal(config.android.intentFilters, undefined);
+  assert.notEqual(config.slug, source.expo.slug);
+  assert.equal(readFileSync(join(app, 'app.json'), 'utf8'), sourceConfig);
+  assert.equal(existsSync(join(app, 'android')), false);
+  assert.ok(existsSync(join(out, 'couchside-personal-1.0-vc7.apk')));
+  const marker = readFileSync(join(root, 'marker'), 'utf8').trim();
+  const { entitlement, restores } = expiredInstall({ EXPO_PUBLIC_PERSONAL_BUILD: marker });
+  const local = await entitlement.getEntitlement();
+  assert.equal(local.state, 'purchased');
+  assert.equal((await entitlement.revalidateWithStore(local)).state, 'purchased');
+  assert.equal(restores(), 0);
 });

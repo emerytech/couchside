@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 
 import {
   apiErrorHint, canRunLoaderOp, compareSemver, DECKY_INSTALL_ALERT, DECKY_ROOT_FROM_HOME,
-  deckyHint, describeLoaderState, installConfirmCopy, installLabel, installNamesBothVersions,
+  deckyHint, describeLoaderState, loaderCardDetail, installConfirmCopy, installLabel, installNamesBothVersions,
   installType, isJobActive, jobCopy, loaderOpCopy, pluginUpdate, runResultCopy, searchStore,
   semverTuple, sortStore, updateSet, storeLoadMessage, visibleJobNote,
 } from '../deckyPlugins.ts';
@@ -302,4 +302,16 @@ test('only a newer successful running probe clears a stopped operation notice', 
   assert.equal(visibleJobNote(note, 'running', false, 101), null);
   const failure = { msg: 'Could not install', at: 100 };
   assert.equal(visibleJobNote(failure, 'running', false, 101), failure);
+});
+
+test('Actions shows a single status and keeps the full Decky recovery instructions', () => {
+  for (const state of ['running', 'not_installed', 'future_state']) {
+    assert.equal(loaderCardDetail(describeLoaderState({ state })), '');
+  }
+  assert.equal(loaderCardDetail(describeLoaderState({ state: 'running_no_steam' })), "Steam isn't open.");
+  for (const state of ['installed_stopped', 'running_untrusted', 'running_unreachable',
+    'installed_cef_flag_missing', 'installed_steam_needs_restart', 'installing', 'uninstalling']) {
+    const status = describeLoaderState({ state, stopped_reason: 'self_stop_recent' });
+    assert.equal(loaderCardDetail(status), status.line, state);
+  }
 });

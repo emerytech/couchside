@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
 
 import { EditableSection } from '@/components/EditableSection';
 import { Gated } from '@/components/Gated';
+import { useBoxConnection } from '@/components/BoxConnectionContext';
 import { TourAnchor } from '@/components/TourAnchor';
 import { registerScroller } from '@/hooks/useTourAnchor';
 import { DisplayAudioCard } from '@/components/DisplayAudioCard';
@@ -21,8 +22,8 @@ import { TabScreen } from '@/components/TabScreen';
 import { useLockOrientation } from '@/hooks/useLockOrientation';
 import { usePoll } from '@/hooks/usePoll';
 import { useStreak } from '@/hooks/useStreak';
-import { api, ApiError, hostKey, humanizeUptime, Status, Unit } from '@/lib/api';
-import { usableConsoleStatus } from '@/lib/consoleStatus';
+import { api, hostKey, humanizeUptime, Unit } from '@/lib/api';
+import { connectionDisplay } from '@/lib/consoleStatus';
 import { fmtLastSeen, noteBoxSeen } from '@/lib/lastSeen';
 import { fmtRate } from '@/lib/netRate';
 import { useConsoleLayout, effectiveOrder, moveSection, setConsoleLayout } from '@/lib/consoleLayout';
@@ -31,7 +32,7 @@ import { setPref, usePref } from '@/lib/prefs';
 import { useSkinKit, VitalsContext, vitality } from '@/lib/skin';
 import { EffectsOverlays } from '@/lib/effects';
 import { noteBoxReachable } from '@/lib/review';
-import { useBoxes, useBoxOnlineStatus, useSettings } from '@/lib/SettingsContext';
+import { useSettings } from '@/lib/SettingsContext';
 import { batteryColor, mono, numeric, pctColor, tempColor, useTheme, useThemedStyles } from '@/lib/theme';
 import type { Palette } from '@/lib/theme';
 
@@ -82,40 +83,23 @@ function ConsoleScreen() {
   const styles = useThemedStyles(makeStyles);
   const { Screen, Card, Bar, Dot, Spark, BigMetric, text: tk } = useSkinKit();
   const { settings, ready, update } = useSettings();
+  const { width, fontScale } = useWindowDimensions();
+  const compactHeader = width / Math.max(1, fontScale) < 370;
 
   // No host yet (fresh install): don't poll, and show the pairing hint
   // instead of the unreachable banner.
   const configured = settings.host.trim().length > 0;
 
-  const statusInterval = usePref('statusIntervalMs');
   const boxKey = hostKey(settings); // resetKey: clear stale data on box switch
-  const status = usePoll<Status>(
-    () => api.status(settings), statusInterval, ready && configured, boxKey);
+  const { status, connection } = useBoxConnection();
   const units = usePoll<{ units: Unit[] }>(
     () => api.units(settings), 10000, ready && configured, boxKey);
 
-  // Reject incomplete core stats, while retaining optional CPU/OS metadata.
-  // Windows and older Linux agents legitimately omit those optional fields.
-  const s = usableConsoleStatus(status.data);
-  // `reachable` = we have COMPLETE, current status data. It gates the box's LIVE
-  // DATA (vitals, version, streak) and stays strict on purpose.
-  const reachable = configured && status.error == null && s != null;
-  // `boxOnline` = the box answers the lightweight /api/ping — the SAME signal the
-  // top-bar BoxSwitcher chip shows. The header dot/label and the unreachable banner
-  // use THIS so they never disagree with the chip: on a marginal link the heavy
-  // /api/status can time out (no data yet) while /api/ping still succeeds, and that
-  // is "reachable, dashboard loading", not "offline". A box that is truly down fails
-  // the ping too, so the "works when the TV is black" unreachable banner still fires.
-  const { activeBox } = useBoxes();
-  const onlineMap = useBoxOnlineStatus(activeBox ? [activeBox] : [], { intervalMs: 8000 });
-  const boxOnline = configured && !!activeBox && onlineMap[activeBox.id] === 'reachable';
-  // A box that PINGS but whose /api/status keeps failing with an actionable reason
-  // (key changed, or TLS off) still needs the banner + re-pair — pingable is not
-  // usable there. Everything else that pings is just "loading", no scary banner.
-  const authIssue =
-    boxOnline &&
-    status.error instanceof ApiError &&
-    (status.error.hint === 'repair' || status.error.hint === 'secure_down');
+  const display = connectionDisplay[connection];
+  const reachable = connection === 'online';
+  // usePoll retains its last reading on a failed request. Don't show a stale
+  // version, vitals or alarms while waiting for a current response.
+  const s = reachable ? status.data : null;
   // Counted only once the box has actually ANSWERED — an app opened to find the
   // box dead must not be congratulated for it.
   const streakEnabled = usePref('streakCelebrations');
@@ -465,32 +449,24 @@ function ConsoleScreen() {
         <Screen>
         {/* Status header */}
         <View style={styles.header}>
-          <Dot color={boxOnline ? t.green : t.red} size={14} live={boxOnline} />
-          <Text style={[styles.hostname, tk?.heading]}>
-            {s?.hostname ?? (configured ? settings.host : 'Couchside')}
-          </Text>
-          <View style={styles.headerRight}>
-            <Text style={styles.headerSub}>
-              {s
-                ? `service v${s.agent_version}`
-                : boxOnline
-                  ? 'connecting…'
-                  : configured
-                    ? 'offline'
-                    : 'not set up'}
+          <Dot color={t[display.color]} size={14} live={reachable} />
+          <View style={[styles.headerBody, compactHeader && styles.headerStack]}>
+            <Text style={[styles.hostname, tk?.heading]} numberOfLines={1} ellipsizeMode="middle">
+              {s?.hostname ?? (configured ? settings.host : 'Couchside')}
             </Text>
-            {/* Which OS the box runs (agent >= 2.9.34). Absent on older agents
-                and on any box that could not read /etc/os-release, so it is
-                rendered only when the box actually said — never a placeholder.
-                `version` already falls back to BUILD_ID agent-side, so a
-                rolling distro reads "CachyOS rolling" and a point release
-                "Bazzite 43". numberOfLines guards a long PRETTY_NAME (Fedora
-                ships "Fedora Linux 43 (KDE Plasma)") from shoving the row. */}
-            {reachable && !!s?.os?.name && (
-              <Text style={styles.headerOs} numberOfLines={1}>
-                {[s.os.name, s.os.version].filter(Boolean).join(' ')}
+            <View style={[styles.headerRight, compactHeader && styles.headerDetail]}>
+              <Text
+                accessibilityLiveRegion="polite"
+                style={[styles.headerSub, !reachable && configured && { color: t[display.color] }]}
+                numberOfLines={1}>
+                {s?.agent_version ? `service v${s.agent_version}` : display.label}
               </Text>
-            )}
+              {!!s?.os?.name && (
+                <Text style={styles.headerOs} numberOfLines={1}>
+                  {[s.os.name, s.os.version].filter(Boolean).join(' ')}
+                </Text>
+              )}
+            </View>
           </View>
           {/* CUSTOMIZE: a visible way into the layout editor. Hold-to-edit
               shipped long ago but is an invisible gesture nobody found (the
@@ -534,15 +510,10 @@ function ConsoleScreen() {
           />
         )}
 
-        {/* Unreachable banner: the whole point of this app. Wake lives in the
-            top bar (RemotePowerBar), so this keeps just the retry. Gated on the
-            PING (boxOnline), not on a /api/status timeout — so a reachable box with
-            a slow dashboard shows "connecting…", not a false "unreachable" that
-            disagrees with the green chip. A box that pings but can't be used (auth/
-            TLS issue) still gets the banner via authIssue. */}
-        {configured && (!boxOnline || authIssue) && (
+        {/* Only show a failure once both probes fail or Setup needs attention. */}
+        {(connection === 'offline' || connection === 'auth') && (
           <View style={styles.banner}>
-            <Text style={styles.bannerTitle}>{boxOnline ? "CAN'T CONNECT" : 'BOX UNREACHABLE'}</Text>
+            <Text style={styles.bannerTitle}>{connection === 'auth' ? "CAN'T CONNECT" : 'BOX UNREACHABLE'}</Text>
             <Text style={styles.bannerDetail}>
               {status.error?.message ?? 'The box is not answering pings.'}
             </Text>
@@ -550,6 +521,7 @@ function ConsoleScreen() {
               last seen: {fmtLastSeen(status.lastSuccess ?? settings.lastSeen ?? null)}
             </Text>
             <Pressable
+              accessibilityRole="button"
               style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
               onPress={() => {
                 status.refresh();
@@ -557,20 +529,16 @@ function ConsoleScreen() {
               }}>
               <Text style={styles.retryText}>RETRY</Text>
             </Pressable>
-            {/* When the failure has a known remedy — the box's key changed, or
-                it is up with encryption off — RETRY can never succeed; offer the
-                fix. Matches on ApiError.hint, never on the message text. A user
-                spent weeks "generating a new token" without being told where. */}
-            {status.error instanceof ApiError &&
-              (status.error.hint === 'repair' || status.error.hint === 'secure_down') && (
-                <Pressable
-                  style={({ pressed }) => [styles.retryBtn, { marginTop: 8 }, pressed && styles.pressed]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Open Setup to re-pair this box"
-                  onPress={() => router.navigate('/(tabs)/setup')}>
-                  <Text style={styles.retryText}>OPEN SETUP TO RE-PAIR</Text>
-                </Pressable>
-              )}
+            {/* Bad token, a changed key or disabled TLS needs Setup. */}
+            {connection === 'auth' && (
+              <Pressable
+                style={({ pressed }) => [styles.retryBtn, { marginTop: 8 }, pressed && styles.pressed]}
+                accessibilityRole="button"
+                accessibilityLabel="Open Setup to re-pair this box"
+                onPress={() => router.navigate('/(tabs)/setup')}>
+                <Text style={styles.retryText}>OPEN SETUP TO RE-PAIR</Text>
+              </Pressable>
+            )}
           </View>
         )}
 
@@ -647,10 +615,10 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     paddingHorizontal: 16, paddingTop: 12, paddingBottom: 28,
     backgroundColor: t.card, borderTopColor: t.cardBorder, borderTopWidth: 1,
   },
-  editHint: { color: t.textDim, fontSize: 13 },
+  editHint: { flexShrink: 1, color: t.textDim, fontSize: 13 },
   // Header "customize" affordance: quiet on purpose — the point of this pass is
   // LESS chrome, so it is an icon at the header's edge, not a labelled button.
-  customizeBtn: { marginLeft: 10, padding: 6, borderRadius: 8 },
+  customizeBtn: { padding: 6, borderRadius: 8 },
   // The "More" fold row: reads as a section label, not a card, so it doesn't
   // add to the very stack it is there to shorten.
   foldRow: {
@@ -662,11 +630,10 @@ const makeStyles = (t: Palette) => StyleSheet.create({
   foldSub: { color: t.textFaint, fontSize: 12, flex: 1 },
   // Vitals glance strip (pass #4): one row of the four scanned numbers, then a
   // quiet uptime/ip line. Detail cards (memory/disks/battery) render below.
-  // Five cells (TEMP/LOAD/MEM/CLOCK/BATT) share the row on a handheld; the gap
-  // and value size are tuned so a 4-char value ("0.59", "2.7G") does not wrap on
-  // a 360-375pt phone. BATT is omitted on a desktop, leaving four roomier cells.
-  vstrip: { flexDirection: 'row', gap: 10 },
-  vcell: { flex: 1 },
+  // Keep a value and label together. At larger text sizes move whole cells
+  // to the next line instead of splitting a value across lines.
+  vstrip: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  vcell: { flexGrow: 1 },
   vlabel: { color: t.textFaint, fontFamily: mono, fontSize: 10, letterSpacing: 0.5 },
   vval: { ...numeric, fontSize: 18, fontWeight: '700', marginTop: 2 },
   vsub: { color: t.textFaint, fontFamily: mono, fontSize: 11, marginTop: 8 },
@@ -685,9 +652,11 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     marginBottom: 12,
     gap: 10,
   },
-  dot: { width: 14, height: 14, borderRadius: 7 },
-  hostname: { color: t.text, fontSize: 26, fontWeight: '700', fontFamily: mono },
-  headerRight: { marginLeft: 'auto', alignItems: 'flex-end', flexShrink: 1 },
+  headerBody: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  headerStack: { flexDirection: 'column', alignItems: 'stretch', gap: 2 },
+  hostname: { flexShrink: 1, minWidth: 0, color: t.text, fontSize: 26, fontWeight: '700', fontFamily: mono },
+  headerRight: { marginLeft: 'auto', alignItems: 'flex-end', maxWidth: '49%' },
+  headerDetail: { marginLeft: 0, maxWidth: '100%', alignItems: 'flex-start' },
   headerSub: { color: t.textDim, fontSize: 13 },
   // Dimmer and smaller than the service line: useful when you need it, quiet
   // when you do not.
@@ -712,6 +681,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     alignItems: 'center',
   },
   bannerTitle: {
+    textAlign: 'center',
     // Was '#fff', which is 1.45:1 on light's redDeep — the OFFLINE headline was
     // very nearly invisible in light mode.
     color: t.onRedDeep,
@@ -725,10 +695,10 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     marginTop: 12,
     backgroundColor: t.red,
     paddingVertical: 12,
-    paddingHorizontal: 36,
+    paddingHorizontal: 20,
     borderRadius: 8,
   },
-  retryText: { color: t.onRed, fontWeight: '800', fontSize: 15, letterSpacing: 1 },
+  retryText: { textAlign: 'center', color: t.onRed, fontWeight: '800', fontSize: 15, letterSpacing: 1 },
   pressed: { opacity: 0.7 },
   row: { flexDirection: 'row', gap: 10 },
   half: { flex: 1 },

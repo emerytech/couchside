@@ -1,0 +1,98 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Status } from '../api.ts';
+import type { PollState } from '../../hooks/usePoll.ts';
+import { activeConnection, consoleConnection, connectionDisplay } from '../consoleStatus.ts';
+
+const initial = {
+  configured: true, ping: undefined, hasReading: false, lastSuccess: null, intervalMs: 5000, error: null,
+};
+const live = { ...initial, hasReading: true, lastSuccess: 1000 };
+const timeout = new Error('Timed out');
+
+test('new target stays neutral until both failures are confirmed', () => {
+  assert.equal(consoleConnection({ ...initial, configured: false }, 1000), 'unconfigured');
+  for (const ping of [undefined, 'unknown', 'reachable', 'offline'] as const) {
+    assert.equal(consoleConnection({ ...initial, ping }, 1000), 'checking');
+  }
+  assert.equal(consoleConnection({ ...initial, error: timeout }, 1100), 'reconnecting');
+  assert.equal(consoleConnection({ ...initial, error: timeout, ping: 'offline' }, 1200), 'offline');
+});
+
+test('a current dashboard reply wins over delayed or failed pings, even after a switch', () => {
+  for (const ping of [undefined, 'unknown', 'reachable', 'offline'] as const) {
+    assert.equal(consoleConnection({ ...live, ping }, 1200), 'online');
+  }
+  assert.equal(consoleConnection({ ...live, hasReading: false, ping: 'reachable' }, 1200), 'reconnecting');
+});
+
+test('cached vitals do not imply a live connection during an outage or after sleep', () => {
+  assert.equal(consoleConnection({ ...live, error: timeout, ping: 'reachable' }, 6000), 'reconnecting');
+  assert.equal(consoleConnection({ ...live, error: timeout, ping: 'offline' }, 6000), 'offline');
+  assert.equal(consoleConnection(live, 60000), 'reconnecting');
+  assert.equal(consoleConnection({ ...live, intervalMs: 30000 }, 31000), 'online');
+  assert.equal(consoleConnection({ ...live, lastSuccess: 60000 }, 60000), 'online');
+});
+
+test('token and TLS failures always offer repair regardless of ping state or cached data', () => {
+  for (const ping of [undefined, 'reachable', 'offline'] as const) {
+    for (const reason of [{ kind: 'unauthorized' }, { hint: 'repair' }, { hint: 'secure_down' }] as const) {
+      const error = Object.assign(new Error('Connection failed'), reason);
+      assert.equal(consoleConnection({ ...live, ping, error }, 1200), 'auth');
+    }
+  }
+});
+
+test('pending, active and confirmed failure use distinct colors and accessible labels', () => {
+  assert.equal(connectionDisplay.checking.color, 'amber');
+  assert.equal(connectionDisplay.reconnecting.color, 'amber');
+  assert.equal(connectionDisplay.online.color, 'green');
+  assert.equal(connectionDisplay.offline.color, 'red');
+  assert.equal(connectionDisplay.auth.color, 'red');
+  const labels = Object.values(connectionDisplay).map(entry => entry.label);
+  assert.equal(new Set(labels).size, labels.length);
+});
+
+const boxKey = '127.0.0.1:39997';
+const data = { load: [0.42], disks: [], mem: { used_mb: 34, total_mb: 100 } } as unknown as Status;
+const caps: PollState<Status> = {
+  data, dataKey: boxKey, error: null, lastSuccess: 1000, loading: false, refresh: () => {},
+};
+const checking: PollState<Status> = {
+  data: null, dataKey: undefined, error: null, lastSuccess: null, loading: true, refresh: () => {},
+};
+const tab = { configured: true, ping: 'offline' as const, boxKey, intervalMs: 5000, power: checking, caps };
+
+test('failed ping and live authenticated readings stay online on all tabs and Basic', () => {
+  for (const power of [checking, caps, null]) {
+    const result = activeConnection({ ...tab, power }, 1500);
+    assert.equal(result.connection, 'online');
+    assert.equal(result.status?.data, data);
+    assert.equal(result.status?.refresh, power?.refresh ?? caps.refresh);
+  }
+});
+
+test('a fresh tab never borrows another address or reports stale data as live', () => {
+  const switched = activeConnection({ ...tab, boxKey: '127.0.0.2:39997' }, 2000);
+  assert.equal(switched.connection, 'checking');
+  assert.equal(switched.status?.data, null);
+  assert.equal(switched.status?.lastSuccess, null);
+  assert.equal(activeConnection(tab, 60000).connection, 'reconnecting');
+  assert.equal(activeConnection(tab, 200).connection, 'reconnecting');
+  assert.equal(activeConnection({ ...tab, power: null, caps: checking }, 2000).connection, 'checking');
+  assert.equal(activeConnection({ ...tab, power: null, caps: { ...caps, data: {} as Status } }, 2000).connection, 'reconnecting');
+});
+
+test('fresh power or Basic failures take precedence over old good readings', () => {
+  for (const [error, state] of [
+    [timeout, 'offline'],
+    [Object.assign(new Error('Invalid'), { kind: 'unauthorized' }), 'auth'],
+    [Object.assign(new Error('TLS'), { hint: 'secure_down' }), 'auth'],
+  ] as const) {
+    const failure = { ...caps, error };
+    assert.equal(activeConnection({ ...tab, power: failure }, 3000).connection, state);
+    assert.equal(activeConnection({ ...tab, power: null, caps: failure }, 3000).connection, state);
+    assert.equal(activeConnection({ ...tab, power: { ...checking, loading: false, error } }, 3000).connection, state);
+    assert.equal(activeConnection({ ...tab, power: caps, caps: failure }, 3000).connection, 'online');
+  }
+});

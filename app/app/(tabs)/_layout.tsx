@@ -8,6 +8,7 @@ import { router, Tabs, useSegments, useRootNavigationState } from 'expo-router';
 import { currentStep, isFinalStep, tourLink } from '@/lib/tour';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { CapsPollContext } from '@/components/BoxConnectionContext';
 import { useCapsSync } from '@/hooks/useCapsSync';
 import { hapticSelection } from '@/lib/haptics';
 import { useEntitlement } from '@/lib/EntitlementContext';
@@ -26,7 +27,7 @@ import { shouldOfferWhatsNew, shouldShowOnboarding } from '@/lib/onboarding';
 import { takePairDestination, usePairRequest } from '@/lib/postPair';
 import { useBoxes, useSettings } from '@/lib/SettingsContext';
 import { useTvs } from '@/lib/tvdirect/store';
-import { useTheme } from '@/lib/theme';
+import { readableTint, useTheme } from '@/lib/theme';
 
 // NOT the landing screen. This governs back-behaviour within the tab group; on a
 // cold start the index route (Console) is what renders. The comment that used to
@@ -286,6 +287,7 @@ export default function TabLayout() {
     <>
     <PadGuidanceContext.Provider value={{ busy: tour.visible || thanksVisible || offerVisible || !!activation, onRotationTipVisibility: setPadTipVisible }}>
     <TabSwipeContext.Provider value={{ order: tabOrder, enabled: !tour.visible && !thanksVisible && !offerVisible && !activation }}>
+    <CapsPollContext.Provider value={boxPoll}>
     <Tabs
       screenListeners={{ tabPress: () => hapticSelection() }}
       screenOptions={{
@@ -294,8 +296,8 @@ export default function TabLayout() {
         // it and remounts tab state; animated detachment can also leave a scene
         // blank after tour navigation. TabScreen owns the optional content fade.
         animation: 'none',
-        tabBarActiveTintColor: t.blue,
-        tabBarInactiveTintColor: t.textFaint,
+        tabBarActiveTintColor: readableTint(t.blue, t.tabBar),
+        tabBarInactiveTintColor: readableTint(t.textFaint, t.tabBar),
         tabBarStyle: immersive
           ? { display: 'none' }
           : {
@@ -381,6 +383,7 @@ export default function TabLayout() {
         }}
       />
     </Tabs>
+    </CapsPollContext.Provider>
     </TabSwipeContext.Provider>
     </PadGuidanceContext.Provider>
     {tour.visible ? (

@@ -62,8 +62,8 @@ export const TOUR_STEPS: TourStep[] = [
     tab: 'index',
     anchor: 'console.cpu',
     needsBox: true,
-    title: 'Is the box even awake?',
-    body: 'Temperature, load, memory and disks, live. The first thing to check when the TV is black and the controller does nothing.',
+    title: 'Is your PC awake?',
+    body: 'Check live temperatures, memory and disk space here, even when the TV is dark.',
   },
 
   // LAUNCH — the thing people open it for daily.
@@ -71,8 +71,8 @@ export const TOUR_STEPS: TourStep[] = [
     tab: 'launch',
     anchor: 'launch.grid',
     needsBox: true,
-    title: 'Tap asks before it launches',
-    body: 'Your library with cover art — no Big Picture, no D-pad hunting. A tap opens the game rather than starting it, with playtime and when you last opened it; launching takes over the TV, so it is never one stray tap.',
+    title: 'Launch a game',
+    body: 'Tap a cover to see details. Tap Play to start the game on your TV.',
   },
 
   // PAD — the hardware replacement.
@@ -82,8 +82,8 @@ export const TOUR_STEPS: TourStep[] = [
   {
     tab: 'pad',
     anchor: 'pad.modes',
-    title: 'The phone is a controller',
-    body: 'Switch to PAD for a real gamepad the box cannot tell from plastic: sticks, D-pad, triggers, haptics. While using PAD, turn your phone sideways to expand the gamepad. SWIPE works like an Apple TV remote and MOUSE is a trackpad you can type through — for the login boxes a controller cannot handle.',
+    title: 'Use your phone as a controller',
+    body: 'Choose PAD for a gamepad and turn your phone sideways for more room. Try SWIPE for remote controls or MOUSE for a trackpad.',
   },
   // The shortcut for the mode switch above. Worth its own step because the
   // selector sits at the very top of the screen and this does the same job
@@ -91,8 +91,8 @@ export const TOUR_STEPS: TourStep[] = [
   {
     tab: 'pad',
     anchor: 'pad.keybar',
-    title: 'Switch modes without reaching',
-    body: 'Swipe left or right across this bar to change mode — same as the buttons at the top, but where your thumb already is. Tap it to type on the box instead.',
+    title: 'Switch modes or type',
+    body: 'Swipe left or right on this bar to change modes. Tap it to type on your PC.',
   },
 
   // ACTIONS — the rescue.
@@ -104,15 +104,15 @@ export const TOUR_STEPS: TourStep[] = [
     // NAME THE CONTROL AS IT IS LABELLED. Saying "restart the display" sent users
     // hunting for a button that does not exist; and the action is tagged red and
     // "ends session", so the tour must not undersell its cost.
-    body: 'Restart Session rebuilds the desktop when the TV is black but the machine is plainly still running. It closes what is open, which is why it sits under "Ends your session".',
+    body: 'Restart Session closes all open apps. You can lose unsaved work. Find it under “Ends your session”.',
   },
 
   // SETUP — where the rest lives.
   {
     tab: 'setup',
     anchor: 'setup.tabs',
-    title: 'Everything else lives here',
-    body: 'Add more boxes, switch between them, and turn things on or off — including this tour, if you ever want to watch it again.',
+    title: 'Manage your PCs',
+    body: 'Add or switch PCs in Boxes. To see this again, go to Prefs and tap Replay the feature tour.',
   },
 ];
 

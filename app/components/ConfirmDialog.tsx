@@ -118,8 +118,8 @@ const makeStyles = (t: Palette) =>
     cancel: { backgroundColor: t.inset },
     cancelText: { color: t.textDim, fontSize: 15, fontWeight: '700' },
     confirm: { backgroundColor: t.green },
-    confirmText: { color: t.onAccent, fontSize: 15, fontWeight: '800' },
+    confirmText: { color: t.onGreen, fontSize: 15, fontWeight: '800' },
     destructive: { backgroundColor: t.red },
-    destructiveText: { color: t.onAccent, fontSize: 15, fontWeight: '800' },
+    destructiveText: { color: t.onRed, fontSize: 15, fontWeight: '800' },
     pressed: { opacity: 0.6 },
   });

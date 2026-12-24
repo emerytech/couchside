@@ -405,14 +405,26 @@ export function RemoteView({
     </View>
   ) : null;
 
+  const sourceTools = tv?.sources_backend === 'cec' ? (
+    <View style={styles.sourceTools}>
+      <Pressable style={styles.sourceTool} accessibilityRole="button" accessibilityLabel="About TV inputs"
+        onPress={() => Alert.alert('TV inputs', 'Selecting a CEC device may wake it. Some TV inputs may not appear.')}>
+        <Ionicons name="information-circle-outline" size={20} color={t.textDim} />
+      </Pressable>
+      <Pressable style={styles.sourceTool} disabled={sourceBusy || tv.sources_loading}
+        accessibilityRole="button" accessibilityLabel="Refresh TV inputs"
+        onPress={() => {
+          setSourceFeedback('');
+          void api.tvRefreshSources(settings).then(tvPoll.refresh).catch(() => setSourceFeedback('Could not refresh inputs.'));
+        }}>
+        <Ionicons name="refresh-outline" size={20} color={t.textDim} />
+      </Pressable>
+    </View>
+  ) : null;
+
   return (
     <View style={{ flex: 1 }} onLayout={({ nativeEvent: { layout } }) =>
       setWide(layout.width >= 760 && layout.width > layout.height)}>
-      {target==='tv' && remoteBackend==='webos' && tv?.pointer_backends?.includes('webos') && <AirMouseControls quickClick onActiveChange={onAirMouseActive} floating key={hostKey(settings)+':lg'} targetKey={hostKey(settings)+':lg'} available={!tvPoll.error && (!tv?.pointer_stream || client.getStatus()==='connected')} touchpadActive={joyActive}
-        onMove={(dx,dy,current)=>{if(current()){if(tv?.pointer_stream)client.sendTvPointer('move',dx,dy);else return api.tvPointer(settings,'move',dx,dy);}}}
-        onClick={current=>{if(current()){if(tv?.pointer_stream)client.sendTvPointer('click');else return api.tvPointer(settings,'click');}}}
-        onStop={()=>{if(tv?.pointer_stream)client.sendTvPointer('stop');else void api.tvPointer(settings,'stop').catch(()=>{});}} />}
-
       <ScrollView contentContainerStyle={styles.root} alwaysBounceVertical={false}
         scrollEnabled={!trackpadActive && !joyActive} keyboardShouldPersistTaps="handled">
       {/* Nav target toggle — only meaningful with an RS-232 panel */}
@@ -609,14 +621,39 @@ export function RemoteView({
         </View>
       )}
 
-      {tv?.sources_backend === 'cec' && <View style={{flexDirection:'row',alignItems:'center',justifyContent:'center',gap:12,minHeight:28}}>
-        {!!(tv.sources_loading||sourceFeedback||tv.sources_error)&&<Text numberOfLines={1} style={[styles.sourceText,{flexShrink:1}]}>{tv.sources_loading?'Finding inputs…':sourceFeedback||tv.sources_error}</Text>}
-        <Pressable accessibilityRole="button" accessibilityLabel="About TV inputs" onPress={()=>Alert.alert('TV inputs','Selecting a CEC device may wake it. Some TV inputs may not appear.')}><Ionicons name="information-circle-outline" size={20} color={t.textDim}/></Pressable>
-        <Pressable disabled={sourceBusy||tv.sources_loading} accessibilityRole="button" accessibilityLabel="Refresh TV inputs" onPress={()=>{setSourceFeedback('');void api.tvRefreshSources(settings).then(tvPoll.refresh).catch(()=>setSourceFeedback('Could not refresh inputs.'));}}><Ionicons name="refresh-outline" size={20} color={t.textDim}/></Pressable>
-      </View>}
-
-
+      {tv?.sources_backend === 'cec' && !!(tv.sources_loading || sourceFeedback || tv.sources_error) && (
+        <Text accessibilityLiveRegion="polite" style={[styles.sourceText, { textAlign: 'center' }]}>
+          {tv.sources_loading ? 'Finding inputs…' : sourceFeedback || tv.sources_error}
+        </Text>
+      )}
       </ScrollView>
+
+      {/* Keep pointer and input utilities reachable while long source names scroll. */}
+      {target === 'tv' && remoteBackend === 'webos' && tv?.pointer_backends?.includes('webos') ? (
+        <AirMouseControls
+          quickClick
+          leading={sourceTools}
+          onActiveChange={onAirMouseActive}
+          key={hostKey(settings) + ':lg'}
+          targetKey={hostKey(settings) + ':lg'}
+          available={!tvPoll.error && (!tv.pointer_stream || client.getStatus() === 'connected')}
+          touchpadActive={joyActive}
+          onMove={(dx, dy, current) => {
+            if (!current()) return;
+            if (tv.pointer_stream) client.sendTvPointer('move', dx, dy);
+            else return api.tvPointer(settings, 'move', dx, dy);
+          }}
+          onClick={current => {
+            if (!current()) return;
+            if (tv.pointer_stream) client.sendTvPointer('click');
+            else return api.tvPointer(settings, 'click');
+          }}
+          onStop={() => {
+            if (tv.pointer_stream) client.sendTvPointer('stop');
+            else void api.tvPointer(settings, 'stop').catch(() => {});
+          }}
+        />
+      ) : sourceTools}
 
       {/* On-TV text entry (webOS / Samsung / Roku). Gated by tv.text. */}
       <Modal
@@ -685,7 +722,8 @@ export function CornerBtn({
   return (
     <FeedbackButton accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={({ pressed }) => [styles.corner, compact && styles.cornerCompact, pressed && styles.pressed]}>
       <Ionicons name={icon} size={17} color={t.text} />
-      <Text numberOfLines={1} style={[styles.cornerText,compact&&{fontSize:8}]}>{label}</Text>
+      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}
+        style={[styles.cornerText, compact && { fontSize: 8, letterSpacing: 0.5, maxWidth: '100%' }]}>{label}</Text>
     </FeedbackButton>
   );
 }
@@ -1013,7 +1051,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     alignItems: 'center',
   },
   segActive: { backgroundColor: t.card, borderWidth: 1, borderColor: t.blue },
-  segText: { color: t.textDim, fontSize: 12, fontWeight: '700', fontFamily: mono },
+  segText: { textAlign: 'center', flexShrink: 1, color: t.textDim, fontSize: 12, fontWeight: '700', fontFamily: mono },
   segTextActive: { color: t.blue },
   pwr: {
     width: 44,
@@ -1172,7 +1210,11 @@ const makeStyles = (t: Palette) => StyleSheet.create({
   midText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.5, fontFamily: mono },
 
   sourceRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 },
+  sourceTools: { flexDirection: 'row', justifyContent: 'center' },
+  sourceTool: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   sourcePill: {
+    minHeight: 44,
+    justifyContent: 'center',
     maxWidth: '100%',
     paddingVertical: 10,
     paddingHorizontal: 14,

@@ -369,6 +369,10 @@ export type BoxReachability = 'reachable' | 'offline' | 'unknown';
 
 type OnlineStatusMap = Record<string, BoxReachability>;
 
+// A box keeps its id when its address is edited. Neither the old result nor an
+// in-flight request to the old endpoint should mask a probe of the new one.
+const pingTarget = ({ id, host, port }: Box) => JSON.stringify([id, host, port]);
+
 type PingProbe = {
   ok: boolean;
   /** LAN IP reported by the agent (>= 2.3), for the Box.lastIp cache. */
@@ -463,7 +467,7 @@ export function useBoxOnlineStatus(
   opts: { active?: boolean; intervalMs?: number; timeoutMs?: number } = {},
 ): OnlineStatusMap {
   const { active = true, intervalMs = 10_000, timeoutMs = 3000 } = opts;
-  const [status, setStatus] = useState<OnlineStatusMap>({});
+  const [byTarget, setByTarget] = useState<OnlineStatusMap>({});
   // For persisting freshly-learned box IPs (Box.lastIp) from ping responses.
   const { updateBox } = useBoxes();
 
@@ -471,7 +475,7 @@ export function useBoxOnlineStatus(
   const boxesRef = useRef<Box[]>(boxes);
   boxesRef.current = boxes;
 
-  // Per-id in-flight guard so a slow box doesn't stack pings.
+  // Per-target in-flight guard so a slow box doesn't stack pings.
   const inFlight = useRef<Set<string>>(new Set());
   // Last TLS auto-upgrade attempt per box id, so a box that advertises TLS but
   // won't verify isn't re-resolved every tick (a box that verifies flips to
@@ -479,11 +483,12 @@ export function useBoxOnlineStatus(
   const upgradeAt = useRef<Map<string, number>>(new Map());
   const mounted = useRef(true);
 
-  // Prune status entries for boxes that no longer exist.
-  const idsKey = boxes.map((b) => b.id).join(',');
+  // Re-probe immediately on a switch or address edit. Metadata writes (e.g.
+  // lastSeen) leave targetsKey unchanged and cannot restart the interval.
+  const targetsKey = boxes.map(pingTarget).join(',');
   useEffect(() => {
-    setStatus((prev) => {
-      const ids = new Set(boxesRef.current.map((b) => b.id));
+    setByTarget((prev) => {
+      const ids = new Set(boxesRef.current.map(pingTarget));
       let changed = false;
       const next: OnlineStatusMap = {};
       for (const [id, v] of Object.entries(prev)) {
@@ -492,7 +497,7 @@ export function useBoxOnlineStatus(
       }
       return changed ? next : prev;
     });
-  }, [idsKey]);
+  }, [targetsKey]);
 
   useEffect(() => {
     mounted.current = true;
@@ -510,15 +515,16 @@ export function useBoxOnlineStatus(
     const tick = () => {
       if (!appActive) return;
       for (const box of boxesRef.current) {
-        if (inFlight.current.has(box.id)) continue;
-        inFlight.current.add(box.id);
+        const target = pingTarget(box);
+        if (inFlight.current.has(target)) continue;
+        inFlight.current.add(target);
         void pingBox(box, timeoutMs)
           .then((probe) => {
-            if (!mounted.current) return;
-            setStatus((prev) => {
+            if (!mounted.current || !boxesRef.current.some((b) => pingTarget(b) === target)) return;
+            setByTarget((prev) => {
               const nextVal: BoxReachability = probe.ok ? 'reachable' : 'offline';
-              if (prev[box.id] === nextVal) return prev;
-              return { ...prev, [box.id]: nextVal };
+              if (prev[target] === nextVal) return prev;
+              return { ...prev, [target]: nextVal };
             });
             // Cache the IP the box was actually reached on so the app can
             // fall back to it when the hostname stops resolving.
@@ -570,7 +576,7 @@ export function useBoxOnlineStatus(
             }
           })
           .finally(() => {
-            inFlight.current.delete(box.id);
+            inFlight.current.delete(target);
           });
       }
     };
@@ -602,7 +608,7 @@ export function useBoxOnlineStatus(
       stop();
       sub.remove();
     };
-  }, [active, intervalMs, timeoutMs, updateBox]);
+  }, [active, intervalMs, timeoutMs, updateBox, targetsKey]);
 
-  return status;
+  return Object.fromEntries(boxes.map((box) => [box.id, byTarget[pingTarget(box)] ?? 'unknown']));
 }

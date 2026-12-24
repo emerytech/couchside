@@ -144,7 +144,9 @@ export function PadKey({
           },
         ]}>
         <Text
+          numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}
           style={{
+            maxWidth: node.rect.w - 4,
             color: color ?? t.text,
             fontFamily: mono,
             fontWeight: '700',
@@ -644,6 +646,7 @@ export function ChromeButton({
   onPress: () => void; accessibilityLabel: string; checked?: boolean;
 }) {
   const t = useControllerTheme();
+  const [symbol, label] = text.includes(' ') ? text.split(/ (.*)/, 2) : ['', text];
   return (
     <Pressable
       style={abs(node.hit)}
@@ -664,8 +667,16 @@ export function ChromeButton({
             alignItems: 'center', justifyContent: 'center',
           },
         ]}>
-        <Text style={{ color: color ?? t.textFaint, fontFamily: mono, fontSize: 2.6 * u }}>
-          {text}
+        {/* A separate symbol line keeps a short label like LOCKED intact
+            at accessibility sizes without changing the button's hit area. */}
+        {!!symbol && (
+          <Text style={{ color: color ?? t.textFaint, fontSize: 3 * u }} maxFontSizeMultiplier={1.5}>
+            {symbol}
+          </Text>
+        )}
+        <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}
+          style={{ maxWidth: node.rect.w - 4, textAlign: 'center', color: color ?? t.textFaint, fontFamily: mono, fontSize: 2.6 * u }}>
+          {label}
         </Text>
       </View>
     </Pressable>

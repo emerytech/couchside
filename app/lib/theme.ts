@@ -555,20 +555,55 @@ export function relLum(hex: string): number {
   return 0.2126 * ch(m[1]) + 0.7152 * ch(m[2]) + 0.0722 * ch(m[3]);
 }
 
-/**
- * The text colour to paint ON a filled surface of colour `surface`, chosen for
- * contrast: dark text on light-ish fills, light text on dark fills. Black and
- * white reach equal contrast at luminance ≈ 0.18, so that is the split.
- *
- * `t.onAccent` / `t.onGreen` / `t.onRed` are already resolved this way by
- * useTheme(); reach for textOn() directly when the surface is chosen at render
- * time (a per-danger badge, a service brand colour, a user-picked swatch).
- */
+function clearsAA(color: string, surfaceLum: number): boolean {
+  const lum = relLum(color);
+  return (Math.max(lum, surfaceLum) + 0.05) / (Math.min(lum, surfaceLum) + 0.05) >= 4.5;
+}
+
+/** Preserve a pack's original lettering whenever it clears AA. Both of its
+ *  candidates can be light (Solarized dark), or too close to a mid-tone fill. */
 export function textOn(surface: string, t: Palette): string {
-  const dark = relLum(t.bg) < 0.5;           // is this a dark palette?
-  const darkText = dark ? t.onAccent : t.text; // the palette's dark candidate
-  const lightText = dark ? t.text : t.onAccent; // ...and its light candidate
-  return relLum(surface) >= 0.18 ? darkText : lightText;
+  const lum = relLum(surface);
+  const preferAccent = (lum >= 0.18) === (relLum(t.bg) < 0.5);
+  const preferred = preferAccent ? t.onAccent : t.text;
+  if (clearsAA(preferred, lum)) return preferred;
+  if (clearsAA(t.bg, lum)) return t.bg;
+  // Black and white cross at ~0.179. One always clears 4.5:1.
+  return lum >= 0.18 ? '#000000' : '#ffffff';
+}
+
+/** Small labels need a readable tint independently of the button fill.
+ *  Keep the original hue and move toward white or black only as far as needed. */
+export function readableTint(color: string, surface: string): string {
+  const lum = relLum(surface);
+  if (clearsAA(color, lum)) return color;
+  const target = lum >= 0.18 ? 0 : 255;
+  const channels = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16));
+  for (let step = 1; step < 20; step++) {
+    const tint = '#' + channels.map(c =>
+      Math.round(c + (target - c) * step / 20).toString(16).padStart(2, '0')
+    ).join('');
+    if (clearsAA(tint, lum)) return tint;
+  }
+  return target === 0 ? '#000000' : '#ffffff';
+}
+
+/** The persisted "blue" slot is the selected pack's Default swatch. */
+export function accentColor(pack: ThemePackKey, scheme: 'light' | 'dark', accent: AccentKey): string {
+  return accent === 'blue' ? packPalette(pack, scheme).accent : ACCENTS[accent][scheme];
+}
+
+export function resolvedPalette(pack: ThemePackKey, scheme: 'light' | 'dark', accent: AccentKey): Palette {
+  const base = packPalette(pack, scheme);
+  const color = accentColor(pack, scheme, accent);
+  return {
+    ...base,
+    accent: color,
+    blue: color,
+    onAccent: textOn(color, base),
+    onGreen: textOn(base.green, base),
+    onRed: textOn(base.red, base),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -588,24 +623,7 @@ export function useTheme(): Palette {
   const scheme = useResolvedScheme();
   const accent = useAccent();
   const pack = useThemePack();
-  return useMemo(() => {
-    const base = packPalette(pack, scheme);
-    // 'blue' is the "Default" slot = the pack's own accent; any other key
-    // overrides it. The accent drives the primary active/link color (`blue`).
-    const acc = accent === 'blue' ? base.accent : ACCENTS[accent][scheme];
-    const resolved: Palette = { ...base, accent: acc, blue: acc };
-    // On-surface text is DERIVED from the surface it sits on, not fixed per
-    // palette: a light accent (amber, Steam's sky blue) wants dark text, a deep
-    // one (Solarized blue) wants light — and the accent picker can swap the
-    // surface under the text at runtime. The static tokens above are the two
-    // candidates textOn() chooses between.
-    return {
-      ...resolved,
-      onAccent: textOn(acc, resolved),
-      onGreen: textOn(resolved.green, resolved),
-      onRed: textOn(resolved.red, resolved),
-    };
-  }, [scheme, accent, pack]);
+  return useMemo(() => resolvedPalette(pack, scheme, accent), [scheme, accent, pack]);
 }
 
 /**

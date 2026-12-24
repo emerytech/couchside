@@ -10,8 +10,8 @@ import { blockTabSwipe } from '@/lib/tabSwipe';
  * Same access level as every other tab (wrapped in <Gated>): the recommender is
  * not a separate paywall, just part of the app.
  */
-import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Platform, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import { ActivityIndicator, Platform, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { router } from 'expo-router';
 
 import { NowPlayingCard } from '@/components/GamingCard';
@@ -25,13 +25,14 @@ import { SteamDealsRow } from '@/components/SteamDealsRow';
 import { SteamWishlistRow } from '@/components/SteamWishlistRow';
 import { useLockOrientation } from '@/hooks/useLockOrientation';
 import { PlayDataProvider, usePlayPoll, usePlaySession } from '@/hooks/usePlayPoll';
+import { knownTitles, resolvePick, subscribeToTitles } from '@/lib/playTitles';
 import { PlayArtwork } from '@/components/PlayArtwork';
 import { api, hostKey, type Recommendation, type RecoPick, type SteamWishlistAlerts } from '@/lib/api';
 import { buildWidgetPayload } from '@/lib/widget/widgetPayload';
 import { updateCouchsideWidget } from '@/lib/widget/update';
 import { hapticLight, hapticMedium } from '@/lib/haptics';
 import { useBoxes, useSettings } from '@/lib/SettingsContext';
-import { mono, useTheme, useThemedStyles, type Palette } from '@/lib/theme';
+import { mono, readableTint, useTheme, useThemedStyles, type Palette } from '@/lib/theme';
 
 const num = (s: string) => { const n = parseInt(s, 10); return Number.isFinite(n) ? n : 0; };
 
@@ -60,6 +61,9 @@ export default function PlayTab() {
 }
 
 function PlayScreen() {
+  const { fontScale } = useWindowDimensions();
+  const largeType = fontScale > 1;
+  const railWidth = Math.round(128 * Math.min(1.5, Math.max(1, fontScale)));
   const { demo, setDemo, refreshAll } = usePlaySession();
   const [extras, setExtras] = useState(false);
   const [extrasY, setExtrasY] = useState<number | null>(null);
@@ -74,7 +78,10 @@ function PlayScreen() {
     () => api.recommend(settings), 60000, ready && configured, hostKey(settings));
 
   const d = poll.data;
-  const picks: RecoPick[] = d && d.available && d.primary ? [d.primary, ...(d.alternates ?? [])] : [];
+  const titles = useSyncExternalStore(subscribeToTitles,
+    () => knownTitles(demo ? null : activeBox?.id ?? null), () => undefined);
+  const picks = d?.available && d.primary
+    ? [d.primary, ...(d.alternates ?? [])].map(pick => resolvePick(pick, titles)) : [];
   const [sel, setSel] = useState(0);
   const hero = picks[sel] ?? picks[0];
   const [launching, setLaunching] = useState<string | null>(null);
@@ -115,7 +122,7 @@ function PlayScreen() {
     void api.launch(settings, `steam:${p.appid}`).finally(() => setLaunching(null));
   };
 
-  const cover = (p: RecoPick) => api.steamCoverSource(settings, num(p.appid));
+  const cover = (p: RecoPick) => demo ? undefined : api.steamCoverSource(settings, num(p.appid));
 
   return (
     <ScrollView showsVerticalScrollIndicator={false}
@@ -125,7 +132,7 @@ function PlayScreen() {
         <RefreshControl refreshing={refreshing} onRefresh={onRefresh}
           tintColor={t.green} colors={[t.green]} />
       }>
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12 }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginBottom: 12 }}>
         <Pressable accessibilityRole="button" onPress={() => setDemo(!demo)} style={{ paddingVertical: 8 }}><Text style={{ color: t.green }}>{demo ? 'Exit demo · use my box' : 'Try Play demo'}</Text></Pressable>
         <Pressable accessibilityRole="button" disabled={refreshing} onPress={onRefresh} style={{ paddingVertical: 8 }}><Text style={{ color: t.textDim }}>{refreshing ? 'Refreshing…' : 'Refresh'}</Text></Pressable>
       </View>
@@ -143,19 +150,18 @@ function PlayScreen() {
       {/* HERO */}
       <Pressable disabled={demo || !!launching} onPress={() => launch(hero)} style={({ pressed }) => [styles.hero, pressed && styles.heroPress]}
         accessibilityRole="button" accessibilityLabel={`Play ${hero.name} on the box`}>
-        <PlayArtwork source={cover(hero)} title={hero.name} style={styles.heroCover} />
-        <View style={styles.heroVeil} />
+        <PlayArtwork key={hero.appid} source={cover(hero)} backdrop style={styles.heroCover} />
         <View style={styles.heroTop}>
           <View style={styles.badge}><Text style={styles.badgeTxt}>{hero.tag}</Text></View>
           <View style={styles.match}><Text style={styles.matchTxt}>{Math.round(hero.score)}</Text></View>
         </View>
         <View style={styles.heroTxt}>
-          <Text style={styles.heroName} numberOfLines={2}>{hero.name}</Text>
-          <Text style={styles.heroReason} numberOfLines={3}>{hero.reason}</Text>
+          <Text style={styles.heroName} numberOfLines={largeType ? undefined : 2}>{hero.name}</Text>
+          <Text style={styles.heroReason} numberOfLines={largeType ? undefined : 3}>{hero.reason}</Text>
           <View style={styles.playRow}>
             <View style={styles.playBtn}>
               {launching === hero.appid
-                ? <ActivityIndicator size="small" color={t.onAccent} />
+                ? <ActivityIndicator size="small" color={t.onGreen} />
                 : <Text style={styles.playTxt}>{demo ? 'Demo preview' : '▶  Play on the box'}</Text>}
             </View>
           </View>
@@ -174,13 +180,13 @@ function PlayScreen() {
               return (
                 <Pressable key={p.appid + i} onPress={() => { hapticLight(); setSel(i); }}
                   accessibilityRole="button" accessibilityLabel={`Show ${p.name}`}
-                  style={({ pressed }) => [styles.alt, pressed && styles.pressed]}>
+                  style={({ pressed }) => [{ width: railWidth }, pressed && styles.pressed]}>
                   <View style={[styles.altArtWrap, on && { borderColor: t.green }]}>
-                    <PlayArtwork source={cover(p)} title={p.name} style={styles.altArt} />
+                    <PlayArtwork source={cover(p)} style={styles.altArt} />
                     {on && <View style={styles.altOn}><Text style={styles.altOnTxt}>NOW SHOWING</Text></View>}
                   </View>
-                  <Text style={styles.altName} numberOfLines={1}>{p.name}</Text>
-                  <Text style={styles.altWhy} numberOfLines={2}>
+                  <Text style={styles.altName} numberOfLines={largeType ? undefined : 2}>{p.name}</Text>
+                  <Text style={styles.altWhy} numberOfLines={largeType ? undefined : 2}>
                     <Text style={{ color: t.green }}>{p.tag}</Text>
                     {p.hours > 0 ? ` · ${p.hours}h` : ' · new'}
                   </Text>
@@ -222,6 +228,8 @@ function PlayScreen() {
   );
 }
 
+// These small captions sit on artwork, even when the app theme is light.
+const captionSurface = '#101b2d';
 const makeStyles = (t: Palette) =>
   StyleSheet.create({
     scroll: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 32 },
@@ -234,39 +242,41 @@ const makeStyles = (t: Palette) =>
 
     hero: {
       borderRadius: 18, overflow: 'hidden', backgroundColor: t.card,
-      borderWidth: 1, borderColor: t.cardBorder, minHeight: 240, justifyContent: 'flex-end',
+      borderWidth: 1, borderColor: t.cardBorder, minHeight: 240, justifyContent: 'space-between',
     },
     heroPress: { opacity: 0.9 },
-    heroCover: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
-    heroVeil: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.45)' },
+    heroCover: {
+      ...StyleSheet.absoluteFill,
+      backgroundColor: '#162238',
+      experimental_backgroundImage: Platform.OS === 'web' ? undefined : 'linear-gradient(210deg, #163b3e, #162238 38%, #0d1625)',
+    },
     heroTop: {
-      position: 'absolute', top: 12, left: 12, right: 12,
+      marginTop: 12, marginHorizontal: 12, gap: 8,
       flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     },
-    badge: { backgroundColor: 'rgba(0,0,0,0.55)', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4 },
-    badgeTxt: { color: t.green, fontFamily: mono, fontSize: 11, letterSpacing: 1 },
+    badge: { flexShrink: 1, backgroundColor: captionSurface, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4 },
+    badgeTxt: { color: readableTint(t.green, captionSurface), fontFamily: mono, fontSize: 11, letterSpacing: 1 },
     match: {
-      backgroundColor: t.green, borderRadius: 999, minWidth: 34, height: 34,
+      backgroundColor: t.green, borderRadius: 999, minWidth: 34, minHeight: 34,
       alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6,
     },
-    matchTxt: { color: t.onAccent, fontWeight: '800', fontSize: 13 },
+    matchTxt: { color: t.onGreen, fontWeight: '800', fontSize: 13 },
     heroTxt: { padding: 16, gap: 8 },
     heroName: { color: '#fff', fontSize: 24, fontWeight: '800' },
     heroReason: { color: 'rgba(255,255,255,0.85)', fontSize: 14, lineHeight: 20 },
     playRow: { flexDirection: 'row', marginTop: 6 },
     playBtn: {
-      backgroundColor: t.green, borderRadius: 999,
+      backgroundColor: t.green, borderRadius: 999, flexShrink: 1,
       paddingVertical: 12, paddingHorizontal: 22, minWidth: 170, alignItems: 'center',
     },
-    playTxt: { color: t.onAccent, fontWeight: '800', fontSize: 15 },
+    playTxt: { textAlign: 'center', color: t.onGreen, fontWeight: '800', fontSize: 15 },
 
     sectionK: { color: t.textFaint, fontFamily: mono, fontSize: 11, letterSpacing: 1.5, marginTop: 22, marginBottom: 12 },
     rail: { gap: 12, paddingRight: 8 },
-    alt: { width: 128 },
     altArtWrap: { borderRadius: 12, overflow: 'hidden', borderWidth: 2, borderColor: t.cardBorder, aspectRatio: 0.75 },
     altArt: { width: '100%', height: '100%' },
-    altOn: { position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: 'rgba(0,0,0,0.6)', paddingVertical: 3 },
-    altOnTxt: { color: t.green, fontFamily: mono, fontSize: 9, letterSpacing: 1, textAlign: 'center' },
+    altOn: { position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: captionSurface, paddingVertical: 3 },
+    altOnTxt: { color: readableTint(t.green, captionSurface), fontFamily: mono, fontSize: 9, letterSpacing: 1, textAlign: 'center' },
     altName: { color: t.text, fontSize: 13, fontWeight: '700', marginTop: 6 },
     altWhy: { color: t.textDim, fontSize: 11, marginTop: 2 },
     pressed: { opacity: 0.6 },
@@ -283,6 +293,6 @@ const makeStyles = (t: Palette) =>
       backgroundColor: t.card, borderColor: t.cardBorder, borderWidth: 1, borderRadius: 12,
       paddingVertical: 12, paddingHorizontal: 14, marginTop: 8, marginBottom: 8,
     },
-    discoverTxt: { color: t.text, fontSize: 14, fontWeight: '600' },
+    discoverTxt: { flexShrink: 1, color: t.text, fontSize: 14, fontWeight: '600' },
     discoverArrow: { color: t.textDim, fontSize: 18, fontWeight: '700' },
   });

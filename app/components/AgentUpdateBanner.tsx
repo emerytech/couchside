@@ -10,7 +10,7 @@
  */
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useCallback, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { usePoll } from '@/hooks/usePoll';
 import { api, hostKey, UpdateCheck } from '@/lib/api';
@@ -45,6 +45,8 @@ function lastMeaningful(lines: string[]): string | null {
 export function AgentUpdateBanner() {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const { width, fontScale } = useWindowDimensions();
+  const stacked = width / fontScale < 350;
   const { settings } = useSettings();
   const configured = settings.host.trim().length > 0;
   const poll = usePoll<UpdateCheck | null>(
@@ -141,8 +143,8 @@ export function AgentUpdateBanner() {
   if (!check?.available || (dismissed && dismissed === check.latest)) {
     if (!configured) return null;
     return (
-      <View style={styles.checkRow}>
-        <Text style={styles.checkStatus} numberOfLines={1}>
+      <View style={[styles.checkRow, stacked && { flexDirection: 'column', alignItems: 'flex-start' }]}>
+        <Text style={[styles.checkStatus, !stacked && { flex: 1 }]}>
           {checking
             ? 'Checking…'
             : status == null
@@ -260,7 +262,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     borderColor: t.cardBorder,
     borderWidth: 1,
   },
-  checkStatus: { color: t.textDim, fontSize: 13, flex: 1 },
+  checkStatus: { color: t.textDim, fontSize: 13 },
   checkBtn: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   checkBtnText: { color: t.blue, fontSize: 13, fontWeight: '700' },
   header: { flexDirection: 'row', alignItems: 'center', gap: 8 },

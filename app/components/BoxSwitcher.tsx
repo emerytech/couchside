@@ -7,12 +7,13 @@
 import { FeedbackButton, ReducedControlMotion } from '@/components/ControlMotion';
 import { useEntitlement } from '@/lib/EntitlementContext';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { router } from 'expo-router';
+import { router, useIsFocused } from 'expo-router';
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -22,6 +23,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { LockBadge } from '@/components/EncryptionBadge';
 import { RemotePowerBar } from '@/components/RemotePowerBar';
+import { useBoxConnection } from '@/components/BoxConnectionContext';
+import { connectionDisplay, type BoxConnection } from '@/lib/consoleStatus';
 import { hapticSelection } from '@/lib/haptics';
 import { useFleetLayout } from '@/lib/fleetLayout';
 import {
@@ -32,21 +35,18 @@ import {
 import { mono, useTheme, useThemedStyles } from '@/lib/theme';
 import type { Palette } from '@/lib/theme';
 
-/** Reachability -> dot color. Unknown (not yet probed) is amber. */
-function dotColor(status: BoxReachability | undefined, t: Palette): string {
-  if (status === 'reachable') return t.green;
-  if (status === 'offline') return t.slate;
-  return t.amber; // 'unknown' / not yet probed
+function pingConnection(status: BoxReachability | undefined): BoxConnection {
+  return status === 'reachable' ? 'online' : status === 'offline' ? 'offline' : 'checking';
 }
 
-function Dot({ status }: { status: BoxReachability | undefined }) {
+function Dot({ status }: { status: BoxConnection }) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const reduced = useContext(ReducedControlMotion);
   const previous = useRef(status);
   const pulse = useRef(new Animated.Value(1)).current;
   useEffect(() => {
-    const connected = status === 'reachable' && previous.current !== status;
+    const connected = status === 'online' && previous.current !== status;
     previous.current = status;
     if (!connected || reduced) {
       pulse.setValue(1);
@@ -61,8 +61,8 @@ function Dot({ status }: { status: BoxReachability | undefined }) {
   }, [pulse, reduced, status]);
 
   return (
-    <View style={[styles.dot, { backgroundColor: dotColor(status, t) }]}>
-      {!reduced && status === 'reachable' && (
+    <View style={[styles.dot, { backgroundColor: t[connectionDisplay[status].color] }]}>
+      {!reduced && status === 'online' && (
         <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
           backgroundColor: t.green, borderRadius: 5,
           opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.32, 0] }),
@@ -81,14 +81,15 @@ export function BoxSwitcher() {
   const { boxes, activeBox, activeBoxId, switchBox, lockedBoxCount, boxLimitReached } = useBoxes();
   const [open, setOpen] = useState(false);
 
-  // Poll each box while the sheet is open (fast feedback), plus a shared slow
-  // baseline poll so the header dot is warm the moment you open the sheet.
-  const status = useBoxOnlineStatus(boxes, {
-    active: true,
+  // All visible headers, the active list row and the active Fleet tile share
+  // the same authenticated reading. Only the other rows need separate pings.
+  const { connection: activeStatus } = useBoxConnection();
+  const focused = useIsFocused();
+  const targets = boxes.filter((b) => b.id !== activeBoxId);
+  const status = useBoxOnlineStatus(targets, {
+    active: focused && targets.length > 0,
     intervalMs: open ? 5000 : 10000,
   });
-
-  const activeStatus = activeBoxId ? status[activeBoxId] : undefined;
 
   const pillLabel = activeBox?.name ?? 'No box, tap to add';
 
@@ -134,13 +135,19 @@ export function BoxSwitcher() {
    * and also tracks iPad split-view resizes, which a one-shot layout pass would
    * miss.
    */
-  const { width: windowW } = useWindowDimensions();
-  const compactPowerBar = windowW < 390;
+  const { width: windowW, fontScale } = useWindowDimensions();
+  const compactPowerBar = (windowW - insets.left - insets.right) / Math.max(1, fontScale) < 390;
 
   return (
-    <View style={[styles.headerWrap, { paddingTop: insets.top + 8 }]}>
+    <View style={[styles.headerWrap, {
+      paddingTop: insets.top + 8, paddingLeft: insets.left + 14, paddingRight: insets.right + 14,
+    }]}>
       <View style={styles.headerRow}>
         <FeedbackButton radius={999}
+          accessibilityRole="button"
+          accessibilityLabel={activeBox ? `${pillLabel}, ${connectionDisplay[activeStatus].label}, ${activeBox.secure ? 'encrypted' : 'unencrypted'}` : pillLabel}
+          accessibilityHint={activeBox ? 'Choose a box or open settings' : undefined}
+          accessibilityState={{ expanded: open }}
           onPress={() =>
             boxes.length === 0 ? goToSetup() : (hapticSelection(), setOpen(true))
           }
@@ -171,22 +178,34 @@ export function BoxSwitcher() {
         transparent
         animationType="fade"
         onRequestClose={() => setOpen(false)}>
-        <Pressable style={styles.backdrop} onPress={() => setOpen(false)}>
+        <View style={styles.backdrop}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            accessibilityRole="button"
+            accessibilityLabel="Close box picker"
+            onPress={() => setOpen(false)}
+          />
           {/* Drop the card just under where the pill sits. */}
-          <View style={[styles.dropWrap, { paddingTop: insets.top + 8 }]}>
-            {/* Stop propagation: taps inside the card shouldn't dismiss it. */}
-            <Pressable style={styles.card} onPress={() => {}}>
+          <View pointerEvents="box-none" style={[styles.dropWrap, {
+            paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8,
+            paddingLeft: insets.left + 14, paddingRight: insets.right + 14,
+          }]}>
+            <ScrollView style={styles.card} contentContainerStyle={styles.cardBody}>
               {visibleBoxes.map((box) => {
                 const isActive = box.id === activeBoxId;
+                const rowStatus = isActive ? activeStatus : pingConnection(status[box.id]);
                 return (
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isActive }}
+                    accessibilityLabel={`${box.name}, ${connectionDisplay[rowStatus].label}, ${box.secure ? 'encrypted' : 'unencrypted'}, ${box.host} port ${box.port}`}
                     key={box.id}
                     onPress={() => onPickBox(box.id)}
                     style={({ pressed }) => [
                       styles.row,
                       pressed && styles.rowPressed,
                     ]}>
-                    <Dot status={status[box.id]} />
+                    <Dot status={rowStatus} />
                     <View style={styles.rowBody}>
                       <Text style={styles.rowName} numberOfLines={1}>
                         {box.name}
@@ -235,9 +254,9 @@ export function BoxSwitcher() {
                   Settings
                 </Text>
               </Pressable>
-            </Pressable>
+            </ScrollView>
           </View>
-        </Pressable>
+        </View>
       </Modal>
     </View>
   );
@@ -245,7 +264,6 @@ export function BoxSwitcher() {
 
 const makeStyles = (t: Palette) => StyleSheet.create({
   headerWrap: {
-    paddingHorizontal: 14,
     paddingBottom: 8,
     backgroundColor: t.bg,
     borderBottomWidth: 1,
@@ -283,15 +301,14 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.35)',
   },
-  dropWrap: {
-    paddingHorizontal: 14,
-  },
+  dropWrap: { flexShrink: 1 },
+  cardBody: { paddingVertical: 6 },
   card: {
     backgroundColor: t.card,
     borderColor: t.cardBorder,
     borderWidth: 1,
     borderRadius: 14,
-    paddingVertical: 6,
+    flexGrow: 0,
     // Subtle lift so it reads as a floating dropdown.
     shadowColor: '#000',
     shadowOpacity: 0.4,
@@ -320,5 +337,5 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     borderTopColor: t.cardBorder,
     marginTop: 4,
   },
-  addText: { color: t.blue, fontSize: 14, fontWeight: '700', fontFamily: mono },
+  addText: { flexShrink: 1, color: t.blue, fontSize: 14, fontWeight: '700', fontFamily: mono },
 });
