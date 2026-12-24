@@ -25,7 +25,7 @@ import { SteamDealsRow } from '@/components/SteamDealsRow';
 import { SteamWishlistRow } from '@/components/SteamWishlistRow';
 import { useLockOrientation } from '@/hooks/useLockOrientation';
 import { PlayDataProvider, usePlayPoll, usePlaySession } from '@/hooks/usePlayPoll';
-import { knownTitles, resolvePick, subscribeToTitles } from '@/lib/playTitles';
+import { knownTitles, resolvePick, subscribeToTitles, titleScope } from '@/lib/playTitles';
 import { PlayArtwork } from '@/components/PlayArtwork';
 import { api, hostKey, type Recommendation, type RecoPick, type SteamWishlistAlerts } from '@/lib/api';
 import { buildWidgetPayload } from '@/lib/widget/widgetPayload';
@@ -74,12 +74,13 @@ function PlayScreen() {
   const confirm = useConfirm();
   const configured = !!settings.host && !!settings.token;
 
+  const boxKey = titleScope(activeBox?.id, hostKey(settings));
   const poll = usePlayPoll<Recommendation | null>('recommend',
-    () => api.recommend(settings), 60000, ready && configured, hostKey(settings));
+    () => api.recommend(settings), 60000, ready && configured, boxKey);
 
   const d = poll.data;
   const titles = useSyncExternalStore(subscribeToTitles,
-    () => knownTitles(demo ? null : activeBox?.id ?? null), () => undefined);
+    () => knownTitles(demo || !activeBox ? null : boxKey), () => undefined);
   const picks = d?.available && d.primary
     ? [d.primary, ...(d.alternates ?? [])].map(pick => resolvePick(pick, titles)) : [];
   const [sel, setSel] = useState(0);

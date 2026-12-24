@@ -53,7 +53,7 @@ import { TourAnchor } from '@/components/TourAnchor';
 import { registerScroller } from '@/hooks/useTourAnchor';
 import { useLockOrientation } from '@/hooks/useLockOrientation';
 import { api, ApiError } from '@/lib/api';
-import { APP_BUILD, APP_VERSION } from '@/lib/appVersion';
+import { APP_BUILD, APP_VERSION, IS_PERSONAL_APK } from '@/lib/appVersion';
 import { CrashLogCard } from '@/components/CrashLogCard';
 import { isGenuinelyPurchased, recordPurchaseDate, IS_PERSONAL_BUILD, IS_DIRECT_BUILD } from '@/lib/entitlement';
 import { useEntitlement } from '@/lib/EntitlementContext';
@@ -1729,15 +1729,17 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                   hapticSelection();
                 }}
               />
-              <TogglePref
-                label="App update reminders"
-                sub="Occasionally remind me to check for a new app version. The check itself is always manual — this only controls the reminder."
-                value={appUpdateReminder}
-                onValueChange={(v) => {
-                  void setPref('appUpdateReminder', v);
-                  hapticSelection();
-                }}
-              />
+              {!IS_PERSONAL_APK && (
+                <TogglePref
+                  label="App update reminders"
+                  sub="Occasionally remind me to check for a new app version. The check itself is always manual — this only controls the reminder."
+                  value={appUpdateReminder}
+                  onValueChange={(v) => {
+                    void setPref('appUpdateReminder', v);
+                    hapticSelection();
+                  }}
+                />
+              )}
               <TogglePref
                 label="Confirm before suspend"
                 sub="Ask before putting the box to sleep."
@@ -2576,9 +2578,9 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
             )}
             {replaceBoxButton}
             <AgentUpdateBanner />
-            {/* Phone-app update check (direct, anonymous) sits with the
-                agent check; then the box-software card. */}
-            <AppUpdateRow />
+            {IS_PERSONAL_APK ? (
+              <Text style={styles.fieldLabel}>To update Couchside Personal, rebuild from source with --personal.</Text>
+            ) : <AppUpdateRow />}
             <NewsletterCard permanent />
             {!basic && <SystemUpdatesCard />}
             {/* Decky Loader: install / manage from the phone. Probe-and-appear on
@@ -2636,25 +2638,27 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
               </View>
             )}
 
-            {/* User-initiated, always available. This LINKS OUT to the store's
+            {/* User-initiated. This LINKS OUT to the store's
                 write-review page — it must never call requestReview(): Apple
                 does not allow the native sheet to be summoned by a tap. The
                 app-triggered sheet lives in components/ReviewPrompt.tsx. */}
-            <Pressable
-              onPress={() => {
-                hapticLight();
-                void openWriteReview();
-              }}
-              style={({ pressed }) => [styles.rateRow, pressed && styles.pressed]}>
-              <Ionicons name="star-outline" size={18} color={t.amber} />
-              <View style={styles.rateBody}>
-                <Text style={styles.rateTitle}>Rate Couchside</Text>
-                <Text style={styles.rateSub}>
-                  A quick review helps other people find it.
-                </Text>
-              </View>
-              <Ionicons name="open-outline" size={16} color={t.textDim} />
-            </Pressable>
+            {!IS_PERSONAL_APK && (
+              <Pressable
+                onPress={() => {
+                  hapticLight();
+                  void openWriteReview();
+                }}
+                style={({ pressed }) => [styles.rateRow, pressed && styles.pressed]}>
+                <Ionicons name="star-outline" size={18} color={t.amber} />
+                <View style={styles.rateBody}>
+                  <Text style={styles.rateTitle}>Rate Couchside</Text>
+                  <Text style={styles.rateSub}>
+                    A quick review helps other people find it.
+                  </Text>
+                </View>
+                <Ionicons name="open-outline" size={16} color={t.textDim} />
+              </Pressable>
+            )}
 
             {/* First-run lifeline: the app is useless without the box-side agent,
                 and a store download gives no hint one exists. Links to the

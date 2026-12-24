@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Launcher, RecoPick } from '../api';
-import { knownTitles, rememberTitles, resolvePick, subscribeToTitles } from '../playTitles.ts';
+import { knownTitles, rememberTitles, resolvePick, subscribeToTitles, titleScope, validLaunchers } from '../playTitles.ts';
 
 const game: Launcher = { kind: 'steam', id: 'steam:620', appid: 620, label: 'Portal 2' };
 const pick: RecoPick = {
@@ -32,4 +32,25 @@ test('Play never borrows a title from another PC or in demo, and refresh replace
   rememberTitles('other', [game]);
   assert.equal(knownTitles('pc'), undefined);
   assert.equal(calls, 2);
+});
+
+test('editing the host or port and reusing an address all isolate cached titles', () => {
+  const original = titleScope('pc', 'living-room:8787');
+  rememberTitles(original, [game]);
+  assert.equal(resolvePick(pick, knownTitles(titleScope('pc', 'living-room:8787'))).name, game.label);
+  assert.equal(knownTitles(titleScope('pc', 'office:8787')), undefined);
+  assert.equal(knownTitles(titleScope('pc', 'living-room:8790')), undefined);
+  assert.equal(knownTitles(titleScope('second-pc', 'living-room:8787')), undefined);
+});
+
+test('missing launcher lists clear names and malformed labels cannot break Launch or Play', () => {
+  for (const raw of [null, undefined, {}]) {
+    rememberTitles('pc', [game]);
+    rememberTitles('pc', validLaunchers(raw));
+    assert.equal(resolvePick(pick, knownTitles('pc')).name, pick.name);
+  }
+  const games = validLaunchers([null, { ...game, label: 42 }, { ...game, label: null }, game]);
+  assert.deepEqual(games, [game]);
+  rememberTitles('pc', games);
+  assert.equal(resolvePick({ ...pick, name: 42 } as unknown as RecoPick, knownTitles('pc')).name, game.label);
 });

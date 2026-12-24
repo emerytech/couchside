@@ -95,6 +95,27 @@ test('day eight keeps the store and Direct policies, even with a conflicting per
   }
 });
 
+function widgetForPackage(applicationId: string) {
+  const appVersion = loadModule('../lib/appVersion.ts', {
+    'expo-application': { applicationId },
+    'expo-constants': {},
+    'react-native': { Platform: { OS: 'android' } },
+    './resolveAppVersion': { resolveAppVersion: () => ({}) },
+  });
+  const widget = loadModule('../lib/widget/render.tsx', {
+    react: React,
+    'react-native-android-widget': { FlexWidget: 'view', TextWidget: 'text' },
+    '../appVersion': appVersion,
+  });
+  return { personal: appVersion.IS_PERSONAL_APK, uri: widget.renderWidgetFromPayload({}).props.clickActionData.uri };
+}
+
+test('Play and Direct keep their existing widget link and update channels', () => {
+  for (const appId of ['com.ets3d.rescueremote', 'com.ets3d.rescueremote.direct']) {
+    assert.deepEqual(widgetForPackage(appId), { personal: false, uri: 'couchside://play' });
+  }
+});
+
 test('standalone Android personal build isolates app data, links and release bundling', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'couchside-personal-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -156,6 +177,7 @@ test('standalone Android personal build isolates app data, links and release bun
   assert.equal(config.name, 'Couchside Personal');
   assert.equal(config.android.package, personal);
   assert.equal(config.scheme, 'couchside-personal');
+  assert.deepEqual(widgetForPackage(config.android.package), { personal: true, uri: config.scheme + '://play' });
   assert.equal(config.android.scheme, undefined);
   assert.equal(config.android.intentFilters, undefined);
   assert.notEqual(config.slug, source.expo.slug);

@@ -30,7 +30,7 @@ import { PlaylogCard } from '@/components/PlaylogCard';
 import { EditableSection } from '@/components/EditableSection';
 import { effectiveOrder, moveSection } from '@/lib/cardLayout';
 import { useLaunchLayout, setLaunchLayout } from '@/lib/launchLayout';
-import { rememberTitles } from '@/lib/playTitles';
+import { rememberTitles, titleScope, validLaunchers } from '@/lib/playTitles';
 import { buildLauncherArgv } from '@/lib/launcherArgv';
 import { isWindowsAgent } from '@/lib/setupPhase';
 import { useCompat } from '@/hooks/useCompat';
@@ -693,7 +693,7 @@ function LaunchScreen() {
   // of a red "Box unreachable" banner retrying every 2s against http://:8787.
   const configured = settings.host.trim().length > 0;
 
-  const boxKey = hostKey(settings); // resetKey: clear stale data on box switch
+  const boxKey = titleScope(activeBox?.id, hostKey(settings));
   const list = usePoll<{ launchers: Launcher[]; create_enabled?: boolean }>(
     () => api.launchers(settings),
     30000,
@@ -701,11 +701,12 @@ function LaunchScreen() {
     boxKey,
   );
 
+  const allLaunchers = useMemo(() => validLaunchers(list.data?.launchers), [list.data?.launchers]);
   useEffect(() => {
-    if (activeBox && list.data && list.dataKey === boxKey) {
-      rememberTitles(activeBox.id, list.data.launchers);
+    if (activeBox?.id && list.dataKey === boxKey) {
+      rememberTitles(boxKey, allLaunchers);
     }
-  }, [activeBox?.id, list.data, list.dataKey, boxKey]);
+  }, [activeBox?.id, allLaunchers, list.dataKey, boxKey]);
 
   // Does the box let the phone CREATE launchers? Only an explicit false hides
   // the Add affordance: an older agent omits create_enabled (undefined), and
@@ -867,7 +868,6 @@ function LaunchScreen() {
     setTimeout(() => setRefreshing(false), 600);
   }, [list]);
 
-  const allLaunchers = list.data?.launchers ?? [];
   // Filter by name. With 70+ games the grid is a long scroll and finding one by
   // eye is the slowest thing on this screen. Case- and space-insensitive so
   // "deadcells" finds "Dead Cells", which is how people actually type on a

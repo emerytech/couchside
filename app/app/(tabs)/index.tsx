@@ -292,7 +292,7 @@ function ConsoleScreen() {
           )}
         </Card>
 
-        <Card title="DISKS" index={2}>
+        {s.disks.length > 0 && <Card title="DISKS" index={2}>
           {s.disks.map((d) => (
             <View key={d.mount} style={styles.diskRow}>
               <View style={styles.barLabelRow}>
@@ -306,7 +306,7 @@ function ConsoleScreen() {
               <Bar pct={d.pct} color={pctColor(d.pct, t)} />
             </View>
           ))}
-        </Card>
+        </Card>}
 
         {/* Probe-and-appear: the agent OMITS `battery` on a mains desktop
             and on agents older than 2.9.40, so presence of the key is the

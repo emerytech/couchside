@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Status } from '../api.ts';
 import type { PollState } from '../../hooks/usePoll.ts';
-import { activeConnection, consoleConnection, connectionDisplay } from '../consoleStatus.ts';
+import { activeConnection, consoleConnection, connectionDisplay, readAgentStatus } from '../consoleStatus.ts';
 
 const initial = {
   configured: true, ping: undefined, hasReading: false, lastSuccess: null, intervalMs: 5000, error: null,
@@ -62,6 +62,52 @@ const checking: PollState<Status> = {
   data: null, dataKey: undefined, error: null, lastSuccess: null, loading: true, refresh: () => {},
 };
 const tab = { configured: true, ping: 'offline' as const, boxKey, intervalMs: 5000, power: checking, caps };
+
+// agent/mac/couchsided-mac.py real_status() omits disks, even when both
+// system probes succeed, and may report total memory without used memory.
+const mac = {
+  hostname: 'office', agent_version: '0.1.0-mac', os: { name: 'macOS' },
+  time: 1730000000, uptime_s: 300, caps: { steam: true, gamepad: false },
+};
+
+test('Mac agent without a disk probe can still display its real load and memory', () => {
+  const reply = { ...mac, load: [0.1, 0.2, 0.3], mem: data.mem } as unknown as Status;
+  const result = activeConnection({ ...tab, power: { ...caps, data: reply } }, 1500);
+  assert.equal(result.connection, 'online');
+  assert.deepEqual(result.status?.data, { ...reply, disks: [] });
+  assert.equal('disks' in reply, false);
+});
+
+test('a live Mac with incomplete probes stays online across Basic, paid and Fleet without invented vitals', () => {
+  for (const extra of [{}, { mem: data.mem }, { load: [0.5, 0.2, 0.1], mem: { total_mb: 256 } }]) {
+    const snapshot = { ...caps, data: { ...mac, ...extra } as unknown as Status };
+    assert.deepEqual(readAgentStatus(snapshot.data), { vitals: null });
+    for (const power of [null, checking, snapshot]) {
+      const result = activeConnection({ ...tab, caps: snapshot, power }, 1500);
+      assert.equal(result.connection, 'online');
+      assert.equal(result.status?.data, null);
+      assert.equal(result.status?.lastSuccess, 1000);
+    }
+    assert.equal(activeConnection({ ...tab, power: { ...snapshot, error: timeout } }, 1500).connection, 'offline');
+    assert.equal(activeConnection({ ...tab, power: snapshot }, 60000).connection, 'reconnecting');
+    assert.equal(activeConnection({ ...tab, power: snapshot, boxKey: 'other:8787' }, 1500).connection, 'checking');
+  }
+});
+
+test('bad payloads cannot enable power, advance last seen or masquerade as a partial Mac', () => {
+  for (const reply of [
+    {}, { os: mac.os }, { ...mac, hostname: '' }, { ...mac, error: 'busy' },
+    { ...mac, disks: [{}] }, { ...mac, load: ['bad'] }, { ...mac, mem: null },
+    { ...mac, mem: { total_mb: 64, used_mb: -1 } }, { ...data, error: 'busy' },
+  ]) {
+    const power = { ...caps, data: reply as unknown as Status };
+    assert.equal(readAgentStatus(power.data), null);
+    const result = activeConnection({ ...tab, power }, 1500);
+    assert.equal(result.connection, 'reconnecting');
+    assert.equal(result.status?.data, null);
+    assert.equal(result.status?.lastSuccess, null);
+  }
+});
 
 test('failed ping and live authenticated readings stay online on all tabs and Basic', () => {
   for (const power of [checking, caps, null]) {

@@ -1,16 +1,36 @@
 import type { ApiError, Status } from './api.ts';
 import type { PollState } from '../hooks/usePoll.ts';
 
+const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
+
 /** Validate the core values Console dereferences. CPU/OS metadata is optional
  * in the protocol (including on Windows and older Linux agents). */
 export function usableConsoleStatus(raw: Status | null | undefined): Status | null {
-  const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
-  if (!raw || !raw.mem || !Array.isArray(raw.load) || !finite(raw.load[0]) ||
+  if (!raw || typeof raw !== 'object' || 'error' in raw ||
+      !raw.mem || !Array.isArray(raw.load) || !finite(raw.load[0]) ||
       !finite(raw.mem.total_mb) || raw.mem.total_mb <= 0 || !finite(raw.mem.used_mb) ||
       raw.mem.used_mb < 0 || !Array.isArray(raw.disks) ||
       !raw.disks.every(d => d && typeof d.mount === 'string' && finite(d.used_gb) &&
         finite(d.total_gb) && finite(d.pct))) return null;
   return raw;
+}
+
+/** The Mac agent omits disks, and its load/memory probes can independently
+ * fail (vm_stat can also leave only total_mb). An authenticated response can
+ * prove reachability without providing enough values to draw a chart. */
+export function readAgentStatus(raw: Status | null | undefined): { vitals: Status | null } | null {
+  if (!raw || typeof raw !== 'object' || 'error' in raw) return null;
+  if (raw.os?.name === 'macOS' && raw.disks === undefined) {
+    if (typeof raw.hostname !== 'string' || !raw.hostname.trim() ||
+        typeof raw.agent_version !== 'string' || !raw.agent_version.trim() ||
+        !finite(raw.time) || !finite(raw.uptime_s) ||
+        (raw.load !== undefined && (!Array.isArray(raw.load) || !finite(raw.load[0]))) ||
+        (raw.mem !== undefined && (!raw.mem || !finite(raw.mem.total_mb) || raw.mem.total_mb <= 0 ||
+          (raw.mem.used_mb !== undefined && (!finite(raw.mem.used_mb) || raw.mem.used_mb < 0))))) return null;
+    return { vitals: usableConsoleStatus({ ...raw, disks: [] }) };
+  }
+  const vitals = usableConsoleStatus(raw);
+  return vitals ? { vitals } : null;
 }
 
 export type BoxConnection = 'unconfigured' | 'checking' | 'online' | 'reconnecting' | 'offline' | 'auth';
@@ -64,16 +84,20 @@ export function activeConnection(input: {
   const useCaps = !power || (power.loading && !power.error && !caps?.error && caps?.dataKey === boxKey);
   const poll = useCaps ? caps : power;
   const current = poll?.dataKey === boxKey;
-  const data = current ? usableConsoleStatus(poll.data) : null;
+  const reading = current ? readAgentStatus(poll.data) : null;
   // A failed first request has no dataKey. A retained reading with a key
   // from a previous address cannot describe this box, including its error.
   const error = !poll?.dataKey || current ? poll?.error ?? null : null;
+  // A malformed HTTP success ends "checking" but must never advance last-seen.
   const lastSuccess = current ? poll.lastSuccess : null;
   const connection = consoleConnection({
-    configured, ping, hasReading: data != null, lastSuccess,
+    configured, ping, hasReading: reading != null, lastSuccess,
     intervalMs: useCaps ? 30000 : intervalMs, error,
   }, now);
   // A retry or wake must always refresh the live screen's poll.
-  const status = poll && { ...poll, data, error, lastSuccess, refresh: power?.refresh ?? poll.refresh };
+  const status = poll && {
+    ...poll, data: reading?.vitals ?? null, error, lastSuccess: reading ? lastSuccess : null,
+    refresh: power?.refresh ?? poll.refresh,
+  };
   return { connection, status };
 }

@@ -52,6 +52,10 @@ export const APP_LABEL: string = _version.label;
  */
 export const APP_ID: string = Application.applicationId ?? '';
 
+// Only this separately installed Android package owns the Personal URI scheme.
+// Development builds can have personal access under the regular package ID.
+export const IS_PERSONAL_APK = APP_ID === 'com.ets3d.rescueremote.personal';
+
 /** The Android package ids this app ships under, for help text when the
  *  runtime value is unavailable (web). Store first. */
 export const ANDROID_PACKAGES = ['com.ets3d.rescueremote', 'com.ets3d.rescueremote.direct'] as const;

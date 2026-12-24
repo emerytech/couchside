@@ -193,8 +193,9 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
 
   const boxKey = hostKey(settings);
   const { status, connection } = useBoxConnection();
-  const s = status.data;
-  const reachable = connection === 'online' && s != null;
+  // A Mac can answer authenticated requests without reporting system vitals.
+  const reachable = connection === 'online';
+  const s = reachable ? status.data : null;
 
   // Address/MAC learning belongs to the single tab-layout useCapsSync poll.
   // Per-tab snapshots can disagree on a dual-interface box and must not

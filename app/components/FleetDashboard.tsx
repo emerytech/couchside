@@ -7,7 +7,7 @@ import { EditableSection } from '@/components/EditableSection';
 import { useFocusEffect } from 'expo-router';
 import { api, Status } from '@/lib/api';
 import { useBoxConnection } from '@/components/BoxConnectionContext';
-import { usableConsoleStatus, type BoxConnection } from '@/lib/consoleStatus';
+import { readAgentStatus, type BoxConnection } from '@/lib/consoleStatus';
 import { fleetHealth } from '@/lib/fleetHealth';
 import { connFromBox } from '@/lib/boxConn';
 import { effectiveOrder, moveSection } from '@/lib/cardLayout';
@@ -103,12 +103,13 @@ function useFleetStatus(boxes: Box[], intervalMs: number, enabled: boolean) {
             .status(conn)
             .then((s) => {
               if (!stillCurrent()) return;
-              if (!usableConsoleStatus(s)) throw new Error('Incomplete status response');
+              const reading = readAgentStatus(s);
+              if (!reading) throw new Error('Incomplete status response');
               const now = Date.now();
               noteBoxSeen(box.id, now, (ts) => void updateBoxRef.current(box.id, { lastSeen: ts }));
               setMap((prev) => ({
                 ...prev,
-                [target]: { status: s, error: null, failures: 0, lastSuccess: now },
+                [target]: { status: reading.vitals, error: null, failures: 0, lastSuccess: now },
               }));
             })
             .catch((e: unknown) => {
@@ -181,7 +182,7 @@ function Tile({ box, entry, active, connection, index, onPress, management, onRe
   const { Card, Dot, Spark } = useSkinKit();
   const s = entry?.status ?? null;
   const health = connection ?? fleetHealth(entry, Date.now());
-  const up = health === 'online' && s != null;
+  const up = health === 'online';
   const pending = health === 'checking' || health === 'reconnecting';
   const memPct = s ? Math.round((s.mem.used_mb / s.mem.total_mb) * 100) : 0;
 
@@ -235,6 +236,8 @@ function Tile({ box, entry, active, connection, index, onPress, management, onRe
               <Spark values={s.history?.load} color={t.blue} height={16} />
             </View>
           </>
+        ) : up ? (
+          <Text style={[styles.downText, { color: t.textDim }]}>Online · vitals unavailable</Text>
         ) : (
           <View>
           <Text style={[styles.downText, pending && { color: t.amber }]}>
