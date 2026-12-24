@@ -264,6 +264,31 @@ function hostShapeOk(host: string): boolean {
   return HOST_SUFFIXES.some((s) => lower.endsWith(s));
 }
 
+function pairParams(text: string, forms: readonly PairLinkForm[]) {
+  for (const form of forms) {
+    const sep = FORM_SEP[form];
+    const bases = FORM_BASES[form];
+    if (!sep || !bases) continue; // not a known form name — ignored, never trusted
+    const at = text.indexOf(sep);
+    const base = (at < 0 ? text : text.slice(0, at)).toLowerCase();
+    // Scheme and host are case-insensitive by RFC, and Android hands the
+    // scheme back lowercased while iOS does not. Folding the base cannot
+    // invent a new origin; it only removes a platform-dependent mismatch.
+    if (!bases.includes(base)) continue;
+    if (text.length > MAX_RAW_LEN) return null;
+    return parseParams(at < 0 ? '' : text.slice(at + 1));
+  }
+}
+
+/** Routing only. Even a rejected scan should never put a token in route history.
+ * DeepLinkHandler independently validates the full link before changing a box. */
+export function isPairIntent(path: string): boolean {
+  const text = path.trim();
+  const params = pairParams(text, DEEPLINK_FORMS);
+  if (params === undefined) return false;
+  return params === null || 'host' in params || 'token' in params;
+}
+
 /**
  * Parse and validate. Returns the link, or the reason it was refused.
  *
@@ -282,20 +307,7 @@ export function parsePairLink(
   if (text.length > MAX_RAW_LEN) return rej('too-long');
   if (STORE_CODES.includes(text)) return rej('store-code');
 
-  let params: Record<string, string> | null | undefined;
-  for (const form of opts.forms) {
-    const sep = FORM_SEP[form];
-    const bases = FORM_BASES[form];
-    if (!sep || !bases) continue; // not a known form name — ignored, never trusted
-    const at = text.indexOf(sep);
-    const base = (at < 0 ? text : text.slice(0, at)).toLowerCase();
-    // Scheme and host are case-insensitive by RFC, and Android hands the
-    // scheme back lowercased while iOS does not. Folding the base cannot
-    // invent a new origin; it only removes a platform-dependent mismatch.
-    if (!bases.includes(base)) continue;
-    params = parseParams(at < 0 ? '' : text.slice(at + 1));
-    break;
-  }
+  const params = pairParams(text, opts.forms);
   if (params === undefined) return rej('not-pair-link');
   if (params === null) return rej('duplicate-param');
 
