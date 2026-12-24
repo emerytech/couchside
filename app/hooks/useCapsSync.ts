@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 
 import { usePoll, type PollState } from '@/hooks/usePoll';
-import { api, capsEqual, hostKey, Status } from '@/lib/api';
+import { api, capsEqual, Status } from '@/lib/api';
 import { useSettings } from '@/lib/SettingsContext';
 import { isValidLanIp, normalizeMac } from '@/lib/settings';
 import type { Settings } from '@/lib/settings';
@@ -20,7 +20,7 @@ import type { Settings } from '@/lib/settings';
  *
  * Slow cadence on purpose — this is a safety net, not the primary status poll.
  * Same guards as the RemotePowerBar learner: value-equality (caps is a fresh
- * object every poll) so storage is written once per real change, and hostKey
+ * object every poll) so storage is written once per real change, and the pairing key
  * as resetKey so a stale instance can never attribute one box's caps to
  * another (that exact mis-attribution once ping-ponged writes forever).
  *
@@ -31,17 +31,17 @@ import type { Settings } from '@/lib/settings';
 const CAPS_SYNC_MS = 30_000;
 
 export function useCapsSync(): PollState<Status> {
-  const { settings, ready, update } = useSettings();
+  const { settings, boxKey, ready, update } = useSettings();
   const configured = settings.host.trim().length > 0;
   const poll = useCallback(() => api.status(settings), [settings]);
   const status = usePoll<Status>(
-    poll, CAPS_SYNC_MS, ready && configured, hostKey(settings));
+    poll, CAPS_SYNC_MS, ready && configured, boxKey);
   // Consume each response once. Settings updates (including the switcher's
   // ping-based IP learner) must never reapply this poll's older snapshot.
   const consumed = useRef<Status | null>(null);
   useEffect(() => {
     const data = status.data;
-    if (!data || status.dataKey !== hostKey(settings) || consumed.current === data) return;
+    if (!data || status.dataKey !== boxKey || consumed.current === data) return;
     consumed.current = data;
     const patch: Partial<Settings> = {};
     if (data.caps && !capsEqual(data.caps, settings.caps)) patch.caps = data.caps;
@@ -54,7 +54,7 @@ export function useCapsSync(): PollState<Status> {
     const mac = normalizeMac(data.net?.mac);
     if (mac && mac !== settings.mac) patch.mac = mac;
     if (data.ip && isValidLanIp(data.ip) && data.ip !== settings.lastIp) patch.lastIp = data.ip;
-    if (Object.keys(patch).length) void update(patch);
-  }, [status.data, status.dataKey, settings, update]);
+    if (Object.keys(patch).length) void update(patch, boxKey);
+  }, [status.data, status.dataKey, settings, boxKey, update]);
   return status;
 }

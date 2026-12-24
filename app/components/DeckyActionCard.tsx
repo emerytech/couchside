@@ -23,7 +23,7 @@ import { usePoll } from '@/hooks/usePoll';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { api, hostKey, type DeckyLoader, type DeckyPluginsList } from '@/lib/api';
-import { describeLoaderState, isLoaderOpActive } from '@/lib/deckyPlugins';
+import { describeLoaderState, isLoaderOpActive, loaderCardDetail } from '@/lib/deckyPlugins';
 import { hapticLight } from '@/lib/haptics';
 import { useSettings } from '@/lib/SettingsContext';
 import { useTheme, useThemedStyles, type Palette } from '@/lib/theme';
@@ -59,6 +59,7 @@ export function DeckyActionCard() {
   if (!live.installed && !live.allowed && !live.installer_ready) return null;
 
   const d = describeLoaderState(live);
+  const detail = loaderCardDetail(d);
   const toneColor = d.tone === 'good' ? t.green : d.tone === 'warn' ? (t.amber ?? t.red)
     : d.tone === 'action' ? t.blue : t.textFaint;
 
@@ -67,25 +68,25 @@ export function DeckyActionCard() {
       onPress={() => { hapticLight(); router.push('/decky'); }}
       testID="decky-action-card"
       accessibilityRole="button"
-      accessibilityLabel={`Manage Decky Loader, ${d.chip}${updates ? `, ${updates} plugin update${updates === 1 ? '' : 's'}` : ''}`}
+      accessibilityLabel={`Manage Decky Loader, ${d.chip}${detail ? `, ${detail}` : ''}${updates ? `, ${updates} plugin update${updates === 1 ? '' : 's'}` : ''}`}
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
       <View style={styles.iconWrap}>
         <Ionicons name="extension-puzzle-outline" size={22} color={t.blue} />
       </View>
       <View style={styles.body}>
         <View style={styles.titleRow}>
-          <Text style={styles.title} numberOfLines={1}>Decky Loader</Text>
+          <Text style={styles.title}>Decky Loader</Text>
           <View style={[styles.chip, { borderColor: toneColor }]}>
-            <Text style={[styles.chipText, { color: toneColor }]} numberOfLines={1}>{d.chip}</Text>
+            <Text style={[styles.chipText, { color: toneColor }]}>{d.chip}</Text>
           </View>
           {updates && updates > 0 ? (
-            <View style={[styles.chip, styles.updChip, { borderColor: t.blue, backgroundColor: t.blue + '22' }]}>
+            <View style={[styles.chip, { borderColor: t.blue, backgroundColor: t.blue + '22' }]}>
               <Text style={[styles.chipText, { color: t.blue }]}>{updates} update{updates === 1 ? '' : 's'}</Text>
             </View>
           ) : null}
         </View>
-        <Text style={styles.sub} numberOfLines={2}>{d.line}</Text>
-        <Text style={styles.manage}>Manage plugins &amp; store &rsaquo;</Text>
+        {detail ? <Text style={styles.sub}>{detail}</Text> : null}
+        <Text style={styles.manage}>Manage plugins &amp; store</Text>
       </View>
       <Ionicons name="chevron-forward" size={18} color={t.textFaint} />
     </Pressable>
@@ -116,15 +117,15 @@ const makeStyles = (t: Palette) =>
       backgroundColor: t.blue + '22',
     },
     body: { flex: 1 },
-    titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    titleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 4 },
     title: { color: t.text, fontWeight: '700', fontSize: 15, flexShrink: 1 },
     chip: {
+      maxWidth: '100%',
       borderWidth: 1,
       borderRadius: 999,
       paddingHorizontal: 8,
       paddingVertical: 1,
     },
-    updChip: {},
     chipText: { fontSize: 11, fontWeight: '700' },
     sub: { color: t.textDim, fontSize: 12, marginTop: 3 },
     manage: { color: t.blue, fontSize: 12, fontWeight: '600', marginTop: 5 },

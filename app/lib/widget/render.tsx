@@ -5,19 +5,21 @@
  * WidgetPayload; all the selection logic is in the RN-free widgetPayload.ts.
  *
  * The widget shows the last snapshot the app wrote — no networking here. Tapping
- * anywhere opens the app on the Play tab via the `couchside://play` deep link.
+ * anywhere opens the Play tab in the edition that owns this widget.
  * Fixed dark palette (the widget can't read the app's live theme); Couchside is
  * dark-first, so one theme is honest rather than a half-working light variant.
  */
 import React from 'react';
 import { FlexWidget, TextWidget } from 'react-native-android-widget';
 
+import { IS_PERSONAL_APK } from '../appVersion';
 import type { WidgetPayload } from './widgetPayload';
 
 export const COUCHSIDE_WIDGET_NAME = 'CouchsideWidget';
-/** Tapping the widget lands on the Play tab (falls back to just opening the app
- *  if the route can't be resolved). */
-const OPEN_PLAY = { clickAction: 'OPEN_URI', clickActionData: { uri: 'couchside://play' } } as const;
+const OPEN_PLAY = {
+  clickAction: 'OPEN_URI',
+  clickActionData: { uri: IS_PERSONAL_APK ? 'couchside-personal://play' : 'couchside://play' },
+} as const;
 
 const C = {
   bg: '#0b1220' as const,

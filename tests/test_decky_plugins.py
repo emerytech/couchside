@@ -773,7 +773,17 @@ def test_install_job_happy_path():
     try:
         with Env() as env:
             fl = FakeLoader(_install_script(env))
-            with Patch(_DECKY_WS_PORT=fl.port,
+            # The worker publishes done in memory before replacing the job
+            # file. Wait for that write before checking the persisted verdict.
+            persisted = threading.Event()
+            write_job = cs._decky_job_write
+
+            def observe_write(snapshot):
+                write_job(snapshot)
+                if snapshot.get("done"):
+                    persisted.set()
+
+            with Patch(_DECKY_WS_PORT=fl.port, _decky_job_write=observe_write,
                        _DECKY_TOKEN_URL="http://127.0.0.1:%d/auth/token" % fl.port):
                 warm_store()
                 code, body = cs.decky_plugin_install({"id": 23})
@@ -806,6 +816,7 @@ def test_install_job_happy_path():
                 pub = cs.decky_jobs_payload()["job"]
                 check("jobs payload shows the finished job", (pub["outcome"], pub["done"]),
                       ("done", True))
+                check("terminal write completed", persisted.wait(timeout=5), True)
                 check("disk record agrees", cs._decky_job_read()["outcome"], "done")
                 # install_type enum from the installed version (strict semver).
                 for installed, want_kind, want_type, label in (

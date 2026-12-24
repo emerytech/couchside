@@ -125,7 +125,19 @@ Running **Bazzite**? The same steps are in the official [Bazzite documentation](
 - **Android → [Google Play](https://play.google.com/store/apps/details?id=com.ets3d.rescueremote)** — available now.
 - **iPhone / iPad → [App Store](https://apps.apple.com/app/id6786884115)** — available now.
 
-Free 7-day trial with every feature unlocked, then a one-time unlock ($4.99 summer launch price). Prefer to build it yourself? The app's full source is right here: clone this repo and run it on your own device for personal use (see [app/LICENSE](app/LICENSE)).
+The official app includes a seven-day full trial, then free Basic controls or a one-time Forever Unlock. Prefer to build it yourself? The app's full source is here for [personal, noncommercial use](app/LICENSE).
+
+### Personal Android build
+
+To keep the full gamepad after seven days, build **Couchside Personal** from the repository root with Node 22, JDK 21 and the Android SDK installed. Set `JAVA_HOME` and `ANDROID_HOME` first.
+
+```sh
+scripts/android-local-build.sh --personal --out "$HOME/couchside-personal-$(date +%Y%m%d-%H%M%S)"
+```
+
+Install the printed `couchside-personal-*.apk` file and open **Couchside Personal**. Check **Setup → Account** for **Unlocked · personal build**. Pair in this copy using **Scan for boxes** or the in-app QR scanner. It has its own storage and leaves the Play and Direct apps, their pairings and their links alone.
+
+An ordinary release build can still show the trial and paywall. Clearing app data can lose pairings and won't change the build type. If you see a trial, check which app you opened and rebuild with `--personal`.
 
 ## Pairing
 

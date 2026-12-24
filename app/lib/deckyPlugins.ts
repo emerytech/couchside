@@ -279,6 +279,13 @@ export function describeLoaderState(
   }
 }
 
+/** The compact Actions card already shows a chip. Drop only that exact
+ *  sentence and keep every additional explanation or recovery instruction. */
+export function loaderCardDetail({ chip, line }: LoaderPresentation): string {
+  if (line === chip || line === `${chip}.`) return '';
+  return line.startsWith(`${chip}. `) ? line.slice(chip.length + 2) : line;
+}
+
 /**
  * The one-line hint under a Decky surface, by precedence: no installer on the
  * box → re-run it; helper too old → name the helper; not opted in → the opt-in

@@ -140,7 +140,7 @@ function PadButton({ label, onDown, onUp, style, color, fontSize }: PadButtonPro
     return <View ref={touch.ref} onLayout={touch.onLayout} collapsable={false}
       style={[styles.btn, style, pressed && styles.btnPressed]} accessible accessibilityRole="button" accessibilityLabel={label}
       onAccessibilityTap={() => { if (action) touch.context?.activate(action); else if (label === '⋯') touch.context?.command(); }}>
-      <Text style={[styles.btnText, color != null && { color }, fontSize != null && { fontSize }]}>{label}</Text>
+      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5} style={[styles.btnText, color != null && { color }, fontSize != null && { fontSize }]}>{label}</Text>
     </View>;
   }
   return (
@@ -151,7 +151,7 @@ function PadButton({ label, onDown, onUp, style, color, fontSize }: PadButtonPro
       }}
       onPressOut={onUp}
       style={({ pressed }) => [styles.btn, style, pressed && styles.btnPressed]}>
-      <Text
+      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}
         style={[
           styles.btnText,
           color != null && { color },
@@ -689,7 +689,8 @@ function KeyboardBar({ autoOpenSignal, onText, onBackspace, onEnter, onSwipeMode
 
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const compactKeyboard = useWindowDimensions().width < 400;
+  const { width: barWidth, fontScale } = useWindowDimensions();
+  const compactKeyboard = barWidth < 400 || barWidth / fontScale < 360;
   const searchSide = usePref('searchButtonSide');
   const searchBtn = (
     <Pressable

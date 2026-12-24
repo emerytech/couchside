@@ -13,7 +13,7 @@
  * so the control never appears on a box that cannot honour it.
  */
 import React, { useCallback } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { usePoll } from '@/hooks/usePoll';
 import { api, hostKey, type SessionDefault, type SessionDefaultMode } from '@/lib/api';
@@ -29,6 +29,9 @@ const OPTIONS: { key: SessionDefaultMode; label: string; sub: string }[] = [
 
 export function BootSessionCard() {
   const styles = useThemedStyles(makeStyles);
+  const { width, fontScale } = useWindowDimensions();
+  // Allow 80 points per label after screen padding, card insets and gaps.
+  const stacked = width - 76 < OPTIONS.length * 80 * fontScale;
   const { settings, ready } = useSettings();
   const configured = !!settings.host && !!settings.token;
 
@@ -55,10 +58,8 @@ export function BootSessionCard() {
   return (
     <View style={styles.card}>
       <Text style={styles.title}>BOOTS INTO</Text>
-      <Text style={styles.sub}>
-        Which mode this box starts in. The switches below only change it right now.
-      </Text>
-      <View style={styles.row}>
+      <Text style={styles.sub}>Choose how this PC starts next time.</Text>
+      <View style={[styles.row, stacked && styles.stacked]}>
         {OPTIONS.map((o) => {
           // "last" is our own mode and the agent reports only the concrete
           // session it resolved to, so it can never read back as selected.
@@ -74,6 +75,7 @@ export function BootSessionCard() {
               accessibilityLabel={`${o.label}. ${o.sub}`}
               style={({ pressed }) => [
                 styles.seg,
+                !stacked && styles.column,
                 on && styles.segOn,
                 pressed && styles.pressed,
               ]}>
@@ -82,11 +84,9 @@ export function BootSessionCard() {
           );
         })}
       </View>
-      <Text style={styles.hint}>
-        {d.mode === 'unknown'
-          ? 'Current setting unknown — pick one to set it.'
-          : OPTIONS.find((o) => o.key === d.mode)?.sub ?? ''}
-      </Text>
+      {d.mode === 'unknown' && (
+        <Text style={styles.hint}>Current setting unknown — pick one to set it.</Text>
+      )}
     </View>
   );
 }
@@ -110,8 +110,11 @@ const makeStyles = (t: Palette) =>
     },
     sub: { color: t.textDim, fontSize: 12, lineHeight: 17, marginTop: 4 },
     row: { flexDirection: 'row', gap: 6, marginTop: 10 },
+    stacked: { flexDirection: 'column' },
+    column: { flex: 1 },
     seg: {
-      flex: 1,
+      minHeight: 44,
+      justifyContent: 'center',
       paddingVertical: 9,
       alignItems: 'center',
       backgroundColor: t.inset,
@@ -121,7 +124,7 @@ const makeStyles = (t: Palette) =>
     },
     segOn: { borderColor: t.blue, backgroundColor: t.inset },
     pressed: { opacity: 0.7 },
-    segText: { color: t.textDim, fontSize: 12, fontWeight: '700' },
+    segText: { textAlign: 'center', color: t.textDim, fontSize: 12, fontWeight: '700' },
     segTextOn: { color: t.blue },
     hint: { color: t.textFaint, fontSize: 11, marginTop: 8 },
   });

@@ -114,7 +114,7 @@ export function SteamProfileCard() {
               <ScrollView onTouchStart={blockTabSwipe} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rail}>
                 {lib.recent.map((g) => (
                   <View key={g.appid} style={styles.recentItem}>
-                    <PlayArtwork source={cover(g.appid)} title={g.name} style={styles.recentArt} />
+                    <PlayArtwork source={cover(g.appid)} style={styles.recentArt} />
                     <Text style={styles.recentName} numberOfLines={1}>{g.name}</Text>
                     <Text style={styles.recentHours}>{fmtHours(g.hours)} · 2 wks</Text>
                   </View>

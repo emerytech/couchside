@@ -21,6 +21,7 @@ import {
   Switch,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 
@@ -52,7 +53,7 @@ import { TourAnchor } from '@/components/TourAnchor';
 import { registerScroller } from '@/hooks/useTourAnchor';
 import { useLockOrientation } from '@/hooks/useLockOrientation';
 import { api, ApiError } from '@/lib/api';
-import { APP_BUILD, APP_VERSION } from '@/lib/appVersion';
+import { APP_BUILD, APP_VERSION, IS_PERSONAL_APK } from '@/lib/appVersion';
 import { CrashLogCard } from '@/components/CrashLogCard';
 import { isGenuinelyPurchased, recordPurchaseDate, IS_PERSONAL_BUILD, IS_DIRECT_BUILD } from '@/lib/entitlement';
 import { useEntitlement } from '@/lib/EntitlementContext';
@@ -111,8 +112,10 @@ import { useBoxes } from '@/lib/SettingsContext';
 import {
   ACCENTS,
   ACCENT_KEYS,
+  accentColor,
   mono,
   packPalette,
+  readableTint,
   setAccent,
   setThemeMode,
   setThemePack,
@@ -765,6 +768,11 @@ const SETUP_TABS: { key: SetupTab; label: string; icon: IoniconName }[] = [
 function CategoryTabs({ tab, onTab, basic }: { basic: boolean; tab: SetupTab; onTab: (t: SetupTab) => void }) {
   const pal = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const { width, fontScale } = useWindowDimensions();
+  // Leave room for the widest label ("Account") plus its icon and gap.
+  // The four-tab row spends 50pt on header insets, borders and spacing.
+  const stacked = !basic && (width - 50) / 4 < 26 + 52 * fontScale;
+  const inactive = readableTint(pal.textFaint, pal.inset);
   return (
     // TourAnchor REPLACES the bar's View and inherits styles.tabBar, so the row
     // is the same box it always was — see components/TourAnchor.tsx.
@@ -778,9 +786,12 @@ function CategoryTabs({ tab, onTab, basic }: { basic: boolean; tab: SetupTab; on
               hapticSelection();
               onTab(t.key);
             }}
-            style={[styles.tabItem, active && styles.tabItemActive]}>
-            <Ionicons name={t.icon} size={15} color={active ? pal.text : pal.textFaint} />
-            <Text style={[styles.tabLabel, active && styles.tabLabelActive]} numberOfLines={1}>
+            accessibilityRole="tab"
+            accessibilityLabel={t.label}
+            accessibilityState={{ selected: active }}
+            style={[styles.tabItem, stacked && styles.tabStacked, active && styles.tabItemActive]}>
+            <Ionicons name={t.icon} size={15} color={active ? pal.text : inactive} />
+            <Text style={[styles.tabLabel, { color: active ? pal.text : inactive }]} numberOfLines={1} adjustsFontSizeToFit>
               {t.label}
             </Text>
           </Pressable>
@@ -1395,7 +1406,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                 <Ionicons name="hardware-chip-outline" size={20} color={t.textDim} />
                 <View style={styles.boxBody}>
                   <Text style={styles.boxName}>Your boxes</Text>
-                  <Text style={styles.boxHost} numberOfLines={1}>
+                  <Text style={styles.boxHost}>
                     {boxes.length === 0 ? 'Connect your first box' : `${boxes.length} ${boxes.length === 1 ? 'box' : 'boxes'} · ${boxes.find((box) => box.id === activeBoxId)?.name ?? 'No active box'}`}
                   </Text>
                 </View>
@@ -1456,10 +1467,9 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                           hapticSelection();
                           switchBox(box.id);
                         }}
-                        hitSlop={8}
                         accessibilityRole="button" accessibilityLabel={`Set ${box.name} active`}
                         style={[styles.iconBtn, styles.activateBtn]}>
-                        <Text style={[styles.iconBtnText, { color: t.blue }]}>SET ACTIVE</Text>
+                        <Text style={[styles.iconBtnText, { color: readableTint(t.blue, t.inset) }]}>SET ACTIVE</Text>
                       </Pressable>
                     )}
                     <Pressable
@@ -1719,15 +1729,17 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                   hapticSelection();
                 }}
               />
-              <TogglePref
-                label="App update reminders"
-                sub="Occasionally remind me to check for a new app version. The check itself is always manual — this only controls the reminder."
-                value={appUpdateReminder}
-                onValueChange={(v) => {
-                  void setPref('appUpdateReminder', v);
-                  hapticSelection();
-                }}
-              />
+              {!IS_PERSONAL_APK && (
+                <TogglePref
+                  label="App update reminders"
+                  sub="Occasionally remind me to check for a new app version. The check itself is always manual — this only controls the reminder."
+                  value={appUpdateReminder}
+                  onValueChange={(v) => {
+                    void setPref('appUpdateReminder', v);
+                    hapticSelection();
+                  }}
+                />
+              )}
               <TogglePref
                 label="Confirm before suspend"
                 sub="Ask before putting the box to sleep."
@@ -1984,8 +1996,8 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                           <View style={[styles.packLine, styles.packLineShort, { backgroundColor: pv.textDim }]} />
                           <View style={[styles.packDot, { backgroundColor: pv.accent }]} />
                         </View>
-                        <Text style={[styles.packName, { color: pv.text }]} numberOfLines={1}>{pk.label}</Text>
-                        <Text style={[styles.packBlurb, { color: pv.textFaint }]} numberOfLines={2}>{pk.blurb}</Text>
+                        <Text style={[styles.packName, { color: pv.text }]}>{pk.label}</Text>
+                        <Text style={[styles.packBlurb, { color: readableTint(pv.textFaint, pv.bg) }]}>{pk.blurb}</Text>
                       </Pressable>
                     );
                   })}
@@ -2036,7 +2048,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                             <kit.Bar pct={62} color={t.green} />
                           </kit.Card>
                         </View>
-                        <Text style={[styles.packName, { color: t.text }]} numberOfLines={1}>
+                        <Text style={[styles.packName, { color: t.text }]}>
                           {kit.label}
                         </Text>
                       </Pressable>
@@ -2063,12 +2075,14 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                       }}
                       accessibilityRole="button"
                       accessibilityLabel={ACCENTS[k].label}
-                      style={[
+                      accessibilityState={{ selected: accent === k }}
+                      style={styles.accentTarget}>
+                      <View style={[
                         styles.accentSwatch,
-                        { backgroundColor: ACCENTS[k][scheme] },
+                        { backgroundColor: accentColor(themePack, scheme, k) },
                         accent === k && styles.accentSwatchActive,
-                      ]}
-                    />
+                      ]} />
+                    </Pressable>
                   ))}
                 </View>
               </View>
@@ -2564,9 +2578,9 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
             )}
             {replaceBoxButton}
             <AgentUpdateBanner />
-            {/* Phone-app update check (direct, anonymous) sits with the
-                agent check; then the box-software card. */}
-            <AppUpdateRow />
+            {IS_PERSONAL_APK ? (
+              <Text style={styles.fieldLabel}>To update Couchside Personal, rebuild from source with --personal.</Text>
+            ) : <AppUpdateRow />}
             <NewsletterCard permanent />
             {!basic && <SystemUpdatesCard />}
             {/* Decky Loader: install / manage from the phone. Probe-and-appear on
@@ -2624,25 +2638,27 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
               </View>
             )}
 
-            {/* User-initiated, always available. This LINKS OUT to the store's
+            {/* User-initiated. This LINKS OUT to the store's
                 write-review page — it must never call requestReview(): Apple
                 does not allow the native sheet to be summoned by a tap. The
                 app-triggered sheet lives in components/ReviewPrompt.tsx. */}
-            <Pressable
-              onPress={() => {
-                hapticLight();
-                void openWriteReview();
-              }}
-              style={({ pressed }) => [styles.rateRow, pressed && styles.pressed]}>
-              <Ionicons name="star-outline" size={18} color={t.amber} />
-              <View style={styles.rateBody}>
-                <Text style={styles.rateTitle}>Rate Couchside</Text>
-                <Text style={styles.rateSub}>
-                  A quick review helps other people find it.
-                </Text>
-              </View>
-              <Ionicons name="open-outline" size={16} color={t.textDim} />
-            </Pressable>
+            {!IS_PERSONAL_APK && (
+              <Pressable
+                onPress={() => {
+                  hapticLight();
+                  void openWriteReview();
+                }}
+                style={({ pressed }) => [styles.rateRow, pressed && styles.pressed]}>
+                <Ionicons name="star-outline" size={18} color={t.amber} />
+                <View style={styles.rateBody}>
+                  <Text style={styles.rateTitle}>Rate Couchside</Text>
+                  <Text style={styles.rateSub}>
+                    A quick review helps other people find it.
+                  </Text>
+                </View>
+                <Ionicons name="open-outline" size={16} color={t.textDim} />
+              </Pressable>
+            )}
 
             {/* First-run lifeline: the app is useless without the box-side agent,
                 and a store download gives no hint one exists. Links to the
@@ -2783,6 +2799,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
   },
   tabItem: {
     flex: 1,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -2790,19 +2807,20 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     paddingVertical: 9,
     borderRadius: 9,
   },
+  tabStacked: { flexDirection: 'column', gap: 3, paddingVertical: 6 },
   tabItemActive: {
     backgroundColor: t.card,
     borderWidth: 1,
     borderColor: t.cardBorder,
   },
   tabLabel: {
-    color: t.textFaint,
+    flexShrink: 1,
+    maxWidth: '100%',
     fontSize: 12,
     fontWeight: '700',
     letterSpacing: 0.3,
     fontFamily: mono,
   },
-  tabLabelActive: { color: t.text },
   cardHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2946,11 +2964,10 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'flex-end',
-    gap: 16,
-    rowGap: 8,
+    gap: 8,
     marginTop: 10,
   },
-  iconBtn: { paddingVertical: 10, minHeight: 44, justifyContent: 'center' },
+  iconBtn: { paddingVertical: 10, minHeight: 44, minWidth: 44, maxWidth: '100%', alignItems: 'center', justifyContent: 'center' },
   iconBtnText: {
     color: t.textDim,
     fontSize: 11,
@@ -2985,7 +3002,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     alignItems: 'center',
   },
   btnTest: { backgroundColor: t.inset, borderColor: t.blue, borderWidth: 1 },
-  btnTestText: { color: t.blue, fontWeight: '800', fontSize: 13, letterSpacing: 1 },
+  btnTestText: { color: readableTint(t.blue, t.inset), fontWeight: '800', fontSize: 13, letterSpacing: 1 },
   btnSave: { backgroundColor: t.blue },
   btnSaveText: { color: t.onAccent, fontWeight: '800', fontSize: 13, letterSpacing: 1 },
   rateRow: {
@@ -3027,8 +3044,8 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     borderWidth: 1,
     borderRadius: 12,
   },
-  unlockCompact: { paddingVertical: 8, borderWidth: 0, backgroundColor: t.inset },
-  boxOverflow: { width: '100%', flexDirection: 'row', justifyContent: 'flex-end', gap: 18, paddingTop: 8 },
+  unlockCompact: { minHeight: 44, paddingVertical: 8, borderWidth: 0, backgroundColor: t.inset },
+  boxOverflow: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 18, paddingTop: 8 },
   activateBtn: { backgroundColor: t.inset, borderRadius: 8, paddingHorizontal: 10 },
   unlockRowBody: { flex: 1 },
   unlockRowTitle: { color: t.text, fontSize: 14, fontWeight: '800' },
@@ -3084,7 +3101,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
   prefLabel: { color: t.text, fontSize: 15, fontWeight: '600', fontFamily: mono },
   prefSub: { color: t.textFaint, fontSize: 12, marginTop: 3 },
   navValue: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '42%' },
-  navValueText: { color: t.textDim, fontSize: 13, fontWeight: '600' },
+  navValueText: { flexShrink: 1, color: t.textDim, fontSize: 13, fontWeight: '600' },
   segRow: {
     flexDirection: 'row',
     gap: 2,
@@ -3092,11 +3109,12 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     borderRadius: 10,
     backgroundColor: t.inset,
   },
-  seg: { flex: 1, paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  seg: { flex: 1, minHeight: 44, justifyContent: 'center', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
   segActive: { backgroundColor: t.card },
-  segText: { color: t.textDim, fontSize: 13, fontWeight: '700', fontFamily: mono },
+  segText: { textAlign: 'center', color: t.textDim, fontSize: 13, fontWeight: '700', fontFamily: mono },
   segTextActive: { color: t.text },
-  accentRow: { flexDirection: 'row', gap: 12, flexWrap: 'wrap' },
+  accentRow: { flexDirection: 'row', flexWrap: 'wrap' },
+  accentTarget: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   // Theme-pack "Look" cards: each is painted in the pack's OWN palette (inline),
   // so these carry only geometry. Border colour is set inline (accent when on).
   packRow: { flexDirection: 'row', gap: 10, paddingVertical: 4, paddingRight: 8 },
@@ -3129,7 +3147,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
   skinPreview: { width: 134, height: 108, overflow: 'hidden', justifyContent: 'center' },
   // Effects toggles: pill chips, accent-filled when on.
   effectWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  effectChip: { borderWidth: 1, borderRadius: 999, paddingVertical: 7, paddingHorizontal: 12 },
+  effectChip: { minHeight: 44, justifyContent: 'center', borderWidth: 1, borderRadius: 999, paddingVertical: 7, paddingHorizontal: 12 },
   effectChipText: { fontSize: 12, fontWeight: '700', fontFamily: mono },
   versionLabel: { color: t.textDim, fontSize: 13 },
   versionValue: { color: t.green, fontSize: 13, fontFamily: mono, fontWeight: '700' },

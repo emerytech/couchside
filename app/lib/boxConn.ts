@@ -1,4 +1,30 @@
 import type { ConnSettings } from './api';
+import type { Box } from './settings';
+
+// A re-pair can replace the credentials in place. Give each pairing a
+// process-local poll key, never including a token or pin in a key or in storage.
+// Metadata-only writes inherit the old key (e.g. learning lastSeen).
+const pairingKeys = new WeakMap<Box, string>();
+let sequence = 0;
+export function pairingKey(box: Box): string {
+  let key = pairingKeys.get(box);
+  if (!key) {
+    key = 'pairing-' + ++sequence;
+    pairingKeys.set(box, key);
+  }
+  return key;
+}
+
+export function patchBox(box: Box, patch: Partial<Omit<Box, 'id'>>, expectedKey?: string): Box | null {
+  if (expectedKey !== undefined && expectedKey !== pairingKey(box)) return null;
+  const next = { ...box, ...patch };
+  if (next.host === box.host && next.port === box.port && next.token === box.token &&
+      next.secure === box.secure && next.tlsPort === box.tlsPort &&
+      next.pinModulus === box.pinModulus && next.fp === box.fp) {
+    pairingKeys.set(next, pairingKey(box));
+  }
+  return next;
+}
 
 /**
  * The fields `connFromBox` reads off a stored box. A structural subset so this

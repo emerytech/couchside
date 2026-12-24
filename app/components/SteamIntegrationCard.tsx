@@ -192,7 +192,7 @@ export function SteamIntegrationCard() {
             accessibilityRole="button"
             accessibilityLabel="Connect Steam"
             style={({ pressed }) => [styles.connectBtn, (pressed || busy) && styles.pressed]}>
-            {busy ? <ActivityIndicator size="small" color={t.onAccent} />
+            {busy ? <ActivityIndicator size="small" color={t.onGreen} />
               : <Text style={styles.connectTxt}>Connect Steam</Text>}
           </Pressable>
         </>
@@ -227,7 +227,7 @@ const makeStyles = (t: Palette) =>
     connectBtn: {
       backgroundColor: t.green, borderRadius: 999, paddingVertical: 12, alignItems: 'center',
     },
-    connectTxt: { color: t.onAccent, fontWeight: '800', fontSize: 15 },
+    connectTxt: { color: t.onGreen, fontWeight: '800', fontSize: 15 },
     pressed: { opacity: 0.6 },
     connectedBox: { gap: 14 },
     connectedRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
