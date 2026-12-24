@@ -12531,9 +12531,12 @@ def _appinfo_names():
         keys = []
         for path in _appinfo_files():
             try:
-                st = os.stat(path, follow_symlinks=False)
+                # Legacy appinfo.vdf may link to another library. Cache the
+                # target identity there, and keep ignoring symlinked shards.
+                legacy = os.path.basename(path) == "appinfo.vdf"
+                st = os.stat(path, follow_symlinks=legacy)
                 if stat.S_ISREG(st.st_mode):
-                    keys.append((path, st.st_ino, st.st_mtime_ns, st.st_size))
+                    keys.append((path, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size))
             except OSError:
                 continue
         key = tuple(keys)

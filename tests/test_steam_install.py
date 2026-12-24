@@ -425,6 +425,25 @@ def test_appinfo_shards():
         r.close()
 
 
+def test_appinfo_legacy_symlink():
+    print("A legacy appinfo symlink follows updates to the target")
+    r = _root_with_appinfo({620: {"name": "Portal 2", "type": "Game"}})
+    try:
+        legacy = Path(r.dir, "appcache", "appinfo.vdf")
+        target = legacy.rename(legacy.with_name("local.vdf"))
+        legacy.symlink_to(target.name)
+        check("symlinked legacy file keeps name and type", cs._appinfo_names(),
+              {620: {"name": "Portal 2", "type": "game"}})
+        shutil.move(_appinfo_file({570: {"name": "Dota 2"}}), target)
+        check("replacement target invalidates names", cs._steam_appinfo_names(), {570: "Dota 2"})
+        target.unlink()
+        check("dangling legacy link evicts titles", cs._steam_appinfo_names(), {})
+        target.mkdir()
+        check("directory target ignored", cs._steam_appinfo_names(), {})
+    finally:
+        r.close()
+
+
 def test_appinfo_partial_migration():
     print("Legacy appinfo and incomplete shards can coexist")
     r = _root_with_appinfo({620: {"name": "Older"}, 570: {"name": "Legacy"}})
@@ -560,6 +579,7 @@ if __name__ == "__main__":
                test_http_endpoints,
                test_appinfo_names_v29_and_v28,
                test_appinfo_shards,
+               test_appinfo_legacy_symlink,
                test_appinfo_partial_migration,
                test_recommend_manifest_fallback,
                test_appinfo_degrades_closed,
