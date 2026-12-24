@@ -44,7 +44,7 @@ export function SteamProfileCard() {
     60000, ready && configured && !!gameid && expanded, `${hostKey(settings)}:ach:${gameid ?? ''}`);
 
   const p = profile.data;
-  const cover = usePlayCover(expanded && !!library.data?.recent?.length);
+  const cover = usePlayCover(expanded && !!library.data?.recent?.length, library.data);
   // Probe-and-appear: only when a key is set AND Steam answered.
   if (!p || !p.configured || !p.connected) return null;
 

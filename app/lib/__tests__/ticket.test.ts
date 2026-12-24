@@ -54,7 +54,7 @@ test('unsecured box does not request a ticket', async () => {
 });
 
 test('Play waits for one cover ticket and isolates the resolved host and pairing', async () => {
-  const host = '10.1.1.89';
+  const host = '192.0.2.89';
   const read = () => getImageTicket(host, conn.port, 'first');
   const seen: (string | null)[] = [];
   const unsubscribe = subscribeImageTickets(() => seen.push(read()));
@@ -84,4 +84,22 @@ test('Play waits for one cover ticket and isolates the resolved host and pairing
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(getImageTicket(host, conn.port, 'replacement'), ticket);
   assert.deepEqual(seen, [ticket]);
+});
+
+test('Play can request artwork again after a failed ticket without switching PCs', async () => {
+  const scope = 'refresh-test';
+  let calls = 0;
+  const refresh = async () => {
+    ensureImageTicket(conn, conn.host, scope, async () => {
+      if (++calls === 1) throw new PinnedSocketClosedError();
+      return reply;
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    return getImageTicket(conn.host, conn.port, scope);
+  };
+  assert.equal(await refresh(), null);
+  assert.equal(calls, 1);
+  assert.equal(await refresh(), ticket);
+  assert.equal(await refresh(), ticket);
+  assert.equal(calls, 2);
 });

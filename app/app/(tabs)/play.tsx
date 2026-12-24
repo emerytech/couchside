@@ -132,7 +132,7 @@ function PlayScreen() {
     void api.launch(settings, `steam:${p.appid}`).finally(() => setLaunching(null));
   };
 
-  const cover = usePlayCover(!!hero);
+  const cover = usePlayCover(!!hero, d);
 
   return (
     <ScrollView showsVerticalScrollIndicator={false}

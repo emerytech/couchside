@@ -9,7 +9,9 @@ import { ensureImageTicket, getImageTicket, subscribeImageTickets } from '@/lib/
 
 // A secure cover must wait for its ticket. A bare URL would 401 and stay
 // hidden until an unrelated render. Never reuse a ticket after re-pairing.
-export function usePlayCover(enabled: boolean) {
+// A new poll result (including pull-to-refresh) retries a failed ticket
+// request without an extra timer or a retry loop on unrelated renders.
+export function usePlayCover(enabled: boolean, snapshot: object | null) {
   const { settings, boxKey, ready } = useSettings();
   const { demo } = usePlaySession();
   const active = enabled && ready && !demo && !!boxKey && !!settings.token;
@@ -18,7 +20,7 @@ export function usePlayCover(enabled: boolean) {
     () => host ? getImageTicket(host, settings.port, boxKey) : null, () => null);
   useEffect(() => {
     if (host && !ticket) ensureImageTicket(settings, host, boxKey);
-  }, [host, settings, boxKey, ticket]);
+  }, [host, settings, boxKey, ticket, snapshot]);
 
   return (appid: number) => {
     if (!active) return undefined;
