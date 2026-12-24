@@ -1,1 +1,3 @@
-Couchside Basic stays free after your 7-day trial. Pair one PC and use your phone as a touchpad and keyboard. On supported Bazzite systems, restart Gamescope or switch between Desktop and Game Mode. Replace your paired PC anytime. Forever Unlock adds unlimited PCs, Air Mouse, gamepad and MOVE controls, the game launcher, and more with one purchase.
+Seeing “App 489830” instead of a game title? Steam changed how it stores game names. Play now looks up missing titles on your PC as soon as you open Play. You can skip the trip to Launch.
+
+For the full fix on Linux, update the Couchside agent on your PC too. You can keep your existing pairing.

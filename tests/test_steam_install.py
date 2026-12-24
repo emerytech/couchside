@@ -26,10 +26,13 @@ import importlib.util
 import json
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import threading
 from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location(
@@ -300,8 +303,6 @@ print("\nappinfo.vdf names — offline name+type for the installable list")
 # SYNTHETIC (the real file is 4.2MB, too big to commit); the parser was also
 # verified against the real bazzite file (1560 apps, controls Portal 2 / Dota 2).
 
-import struct
-
 
 def _bvdf_bytes(d, strtab):
     """Serialize a dict as binary VDF. strtab None -> v27/28 inline-cstring keys;
@@ -365,7 +366,7 @@ def test_appinfo_names_v29_and_v28():
     print("test_appinfo_names_v29_and_v28")
     apps = {620: {"name": "Portal 2", "type": "Game"},
             1234: {"name": "Some DLC", "type": "DLC"}}
-    for ver in (29, 28):
+    for ver in (29, 28, 27):
         r = _root_with_appinfo(apps, version=ver)
         try:
             got = cs._appinfo_names()
@@ -374,6 +375,105 @@ def test_appinfo_names_v29_and_v28():
         finally:
             r.close()
             cs._APPINFO_CACHE.update(key=None, val=None)
+
+
+def _shard(number, apps):
+    """Synthetic Steam 0x2A cache. No real game records or user data."""
+    table = []
+    index = bytearray()
+    data = bytearray()
+    for appid, meta in apps.items():
+        blob = b"p" * 20 + _bvdf_bytes({"appinfo": {"common": meta}}, table) + b"\x08"
+        # The index record can include extra metadata, even within a shard.
+        metadata = b"m" * (66 if not index else 64)
+        index += struct.pack("<4I", appid, len(data), len(blob), len(metadata)) + metadata
+        data += blob
+    strings = b"".join(k.encode() + b"\0" for k in table)
+    return (struct.pack("<9I8x", 0x0756442A, 1, number, 256, len(apps), len(index),
+                        len(table), len(strings), len(data)) + index + strings + data)
+
+
+def test_appinfo_shards():
+    print("Steam 0x2A shards share one incremental cache across Installable, Link and Play")
+    r = Root(installed=["620"], cached=["620", "570", "1234"])
+    try:
+        folder = Path(r.dir, "appcache", "appinfo")
+        folder.mkdir()
+        a = folder / "appinfo_00.vdf"
+        b = folder / "appinfo_ff.vdf"
+        a.write_bytes(_shard(0, {620: {"name": "Portal 2", "type": "Game"},
+                                 570: {"name": "Dota 2", "type": "Game"}}))
+        # Different field order exercises a different string table.
+        b.write_bytes(_shard(255, {1234: {"type": "DLC", "name": "Extra"}}))
+        (folder / "appinfo_01.vdf.tmp").write_bytes(_shard(1, {777: {"name": "Ignore"}}))
+        with patch.object(cs, "_read_appinfo", wraps=cs._read_appinfo) as read:
+            check("variable index + local key tables", cs._installable_games(),
+                  [{"appid": 570, "name": "Dota 2", "type": "game"},
+                   {"appid": 1234, "name": "Extra", "type": "dlc"}])
+            check("Steam Link names", cs._steam_appinfo_names(),
+                  {620: "Portal 2", 570: "Dota 2", 1234: "Extra"})
+            check("Play reads sharded name ahead of manifest", cs._recommend_payload()["primary"]["name"],
+                  "Portal 2")
+            check("no rereads across endpoints", read.call_count, 2)
+            b.write_bytes(_shard(255, {1234: {"name": "Changed"}}))
+            check("new flat name", cs._steam_appinfo_names()[1234], "Changed")
+            check("only changed shard reread", read.call_count, 3)
+            a.unlink()
+            check("removed shard evicted", cs._steam_appinfo_names(), {1234: "Changed"})
+            check("unchanged shard retained", read.call_count, 3)
+    finally:
+        r.close()
+
+
+def test_appinfo_partial_migration():
+    print("Legacy appinfo and incomplete shards can coexist")
+    r = _root_with_appinfo({620: {"name": "Older"}, 570: {"name": "Legacy"}})
+    try:
+        folder = Path(r.dir, "appcache", "appinfo")
+        folder.mkdir()
+        a = folder / "appinfo_00.vdf"
+        a.write_bytes(_shard(0, {620: {"name": "Fresh"}}))
+        b = folder / "appinfo_01.vdf"
+        good = _shard(1, {42: {"name": "One"}, 43: {"name": "Two"}})
+        b.write_bytes(good[:-1])
+        check("truncated file isolated, newer names win", cs._steam_appinfo_names(),
+              {620: "Fresh", 570: "Legacy"})
+        # Corrupt the first payload offset. The second record remains valid.
+        bad = bytearray(good)
+        struct.pack_into("<I", bad, 44 + 4, 0xffffffff)
+        b.write_bytes(bad)
+        check("invalid offset skips one record", cs._steam_appinfo_names(),
+              {620: "Fresh", 570: "Legacy", 43: "Two"})
+        bad = bytearray(good)
+        struct.pack_into("<I", bad, 44 + 8, 21)
+        b.write_bytes(bad)
+        check("VDF cannot read beyond its declared record", cs._steam_appinfo_names(),
+              {620: "Fresh", 570: "Legacy", 43: "Two"})
+        bad = bytearray(good)
+        struct.pack_into("<I", bad, 44 + 12, 0xffffffff)
+        b.write_bytes(bad)
+        check("oversized index metadata stops at the index boundary", cs._steam_appinfo_names(),
+              {620: "Fresh", 570: "Legacy"})
+        b.write_bytes(good)
+        check("repaired shard visible", cs._steam_appinfo_names().get(42), "One")
+    finally:
+        r.close()
+
+
+def test_recommend_manifest_fallback():
+    print("Missing metadata uses matching installed titles before ranking")
+    r = Root(installed=["620", "570", "7654321"])
+    try:
+        base = Path(r.dir, "steamapps")
+        (base / "appmanifest_7654321.acf").write_text('"appid" "7654321"\n"name" "Proton 100"')
+        (base / "appmanifest_570.acf").write_text('"appid" "620"\n"name" "Wrong game"')
+        payload = cs._recommend_payload()
+        games = [payload["primary"]] + payload["alternates"]
+        check("skip tool, reject mismatched manifest, preserve ID fallback",
+              {g["appid"]: g["name"] for g in games}, {"620": "Game 620", "570": "App 570"})
+        check("installed labels do not become Steam Link metadata", cs._steam_appinfo_names(), {})
+    finally:
+        r.close()
 
 
 def test_appinfo_degrades_closed():
@@ -459,6 +559,9 @@ if __name__ == "__main__":
                test_argv_has_no_shell_and_only_a_digit_slot,
                test_http_endpoints,
                test_appinfo_names_v29_and_v28,
+               test_appinfo_shards,
+               test_appinfo_partial_migration,
+               test_recommend_manifest_fallback,
                test_appinfo_degrades_closed,
                test_installable_games_carry_names,
                test_http_installable_carries_names,

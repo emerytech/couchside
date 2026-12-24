@@ -32,32 +32,41 @@ function canPin(c: Conn): c is Conn & { tlsPort: number; pinModulus: string } {
 const imageCache = new Map<string, { ticket: string; exp: number }>();
 const inflight = new Set<string>();
 
-const keyOf = (host: string, port: number): string => `${host}:${port}`;
+const keyOf = (host: string, port: number, pairing = ''): string => `${pairing}|${host}:${port}`;
+const imageListeners = new Set<() => void>();
+
+// Subscribers read only the snapshot for their current pairing and resolved host.
+export function subscribeImageTickets(listener: () => void) {
+  imageListeners.add(listener);
+  return () => { imageListeners.delete(listener); };
+}
 
 /** The current valid multi-use image ticket for this box, or null. Synchronous —
  *  callers read it inline for an <Image> uri and fall back to the text card when
  *  it's null (the first ~second on a fresh secure box, before the mint lands). */
-export function getImageTicket(host: string, port: number): string | null {
-  const e = imageCache.get(keyOf(host, port));
+export function getImageTicket(host: string, port: number, pairing = ''): string | null {
+  const e = imageCache.get(keyOf(host, port, pairing));
   return e && e.exp > Date.now() ? e.ticket : null;
 }
 
 /** Keep a fresh multi-use image ticket warm for a secure box (fire-and-forget).
  *  No-ops when one is still valid (>1min left) or a mint is already in flight. */
-export function ensureImageTicket(c: Conn, host: string): void {
+export function ensureImageTicket(c: Conn, host: string, pairing = '', request = pinnedRequest): void {
   if (!canPin(c)) return;
-  const k = keyOf(host, c.port);
+  const k = keyOf(host, c.port, pairing);
   const e = imageCache.get(k);
   if (e && e.exp > Date.now() + 60_000) return;
   if (inflight.has(k)) return;
   inflight.add(k);
-  pinnedRequest(host, c.tlsPort, c.pinModulus, { method: 'POST', path: '/api/ticket', token: c.token })
+  request(host, c.tlsPort, c.pinModulus, { method: 'POST', path: '/api/ticket', token: c.token })
     .then((r) => {
+      if (r.status !== 200) return;
       const j = JSON.parse(r.body || '{}');
       if (typeof j.ticket === 'string' && j.ticket) {
         const ttl = typeof j.ttl === 'number' ? j.ttl : 300;
         // Expire our copy 30s early so we never present a ticket the box just dropped.
         imageCache.set(k, { ticket: j.ticket, exp: Date.now() + ttl * 1000 - 30_000 });
+        imageListeners.forEach(listener => listener());
       }
     })
     .catch(() => {})

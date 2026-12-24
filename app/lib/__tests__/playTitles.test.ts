@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { Launcher, RecoPick } from '../api';
-import { knownTitles, rememberTitles, resolvePick, subscribeToTitles, titleScope, validLaunchers } from '../playTitles.ts';
+import type { Launcher, Recommendation, RecoPick } from '../api';
+import { pairingKey, patchBox } from '../boxConn.ts';
+import { buildWidgetPayload } from '../widget/widgetPayload.ts';
+import { indexTitles, knownTitles, needsTitles, rememberTitles, resolvePick, subscribeToTitles, validLaunchers } from '../playTitles.ts';
 
 const game: Launcher = { kind: 'steam', id: 'steam:620', appid: 620, label: 'Portal 2' };
 const pick: RecoPick = {
@@ -34,13 +36,15 @@ test('Play never borrows a title from another PC or in demo, and refresh replace
   assert.equal(calls, 2);
 });
 
-test('editing the host or port and reusing an address all isolate cached titles', () => {
-  const original = titleScope('pc', 'living-room:8787');
-  rememberTitles(original, [game]);
-  assert.equal(resolvePick(pick, knownTitles(titleScope('pc', 'living-room:8787'))).name, game.label);
-  assert.equal(knownTitles(titleScope('pc', 'office:8787')), undefined);
-  assert.equal(knownTitles(titleScope('pc', 'living-room:8790')), undefined);
-  assert.equal(knownTitles(titleScope('second-pc', 'living-room:8787')), undefined);
+test('editing a host, re-pairing at the same address or switching PCs isolate cached titles', () => {
+  const pc = { id: 'pc', name: 'PC', host: 'living-room', port: 8787, token: 'old', padMode: 'gamepad' as const };
+  rememberTitles(pairingKey(pc), [game]);
+  const renamed = patchBox(pc, { name: 'Living room' })!;
+  assert.equal(resolvePick(pick, knownTitles(pairingKey(renamed))).name, game.label);
+  for (const change of [{ host: 'office' }, { port: 8790 }, { token: 'new' }]) {
+    assert.equal(knownTitles(pairingKey(patchBox(pc, change)!)), undefined);
+  }
+  assert.equal(knownTitles(pairingKey({ ...pc, id: 'second-pc' })), undefined);
 });
 
 test('missing launcher lists clear names and malformed labels cannot break Launch or Play', () => {
@@ -53,4 +57,52 @@ test('missing launcher lists clear names and malformed labels cannot break Launc
   assert.deepEqual(games, [game]);
   rememberTitles('pc', games);
   assert.equal(resolvePick({ ...pick, name: 42 } as unknown as RecoPick, knownTitles('pc')).name, game.label);
+});
+
+const recommendation: Recommendation = {
+  available: true, generated: 10, primary: pick, alternates: [], counts: {},
+};
+
+test('opening Play before Launch fills the primary, rail and widget from one local list', () => {
+  const primary = { ...pick, appid: '489830', name: 'App 489830' };
+  const alternates = [
+    { ...pick, appid: '1868140', name: '1868140' },
+    { ...pick, appid: '3710390', name: '' },
+    { ...pick, name: 'Personal display name' },
+  ];
+  const data = { ...recommendation, primary, alternates };
+  const fromLaunch = knownTitles('cold-start');
+  assert.equal(needsTitles(data, fromLaunch), true);
+  const names = ['The Elder Scrolls V: Skyrim Special Edition', 'DAVE THE DIVER', 'Prison Escape Simulator: Dig Out Demo'];
+  const games = [489830, 1868140, 3710390].map((appid, i) => ({
+    ...game, id: 'steam:' + appid, appid, label: names[i],
+  }));
+  const index = indexTitles(validLaunchers([game, ...games]));
+  const picks = [primary, ...alternates].map(p => resolvePick(p, fromLaunch, index));
+  assert.deepEqual(picks.map(p => p.name), [...names, alternates[2].name]);
+  assert.deepEqual(picks.map(p => p.appid), ['489830', '1868140', '3710390', '620']);
+  assert.equal(primary.name, 'App 489830');
+  assert.equal(buildWidgetPayload({ ...data, primary: picks[0] }, null, 42).tonight?.title, names[0]);
+  assert.equal(knownTitles('cold-start'), undefined);
+});
+
+test('the launcher lookup runs only for an unresolved pick, including a rail-only miss', () => {
+  const named = { ...pick, name: 'Portal 2' };
+  const ready = { ...recommendation, primary: named, alternates: [named] };
+  assert.equal(needsTitles(null), false);
+  assert.equal(needsTitles({ ...recommendation, available: false }), false);
+  assert.equal(needsTitles({ ...recommendation, primary: null }), false);
+  assert.equal(needsTitles(ready), false);
+  const missing = { ...ready, alternates: [pick] };
+  assert.equal(needsTitles(missing), true);
+  assert.equal(needsTitles(missing, indexTitles([game])), false);
+  assert.equal(needsTitles(missing, indexTitles([{ ...game, kind: 'shortcut' }])), true);
+  assert.equal(resolvePick(named, indexTitles([{ ...game, label: 'Other' }])), named);
+});
+
+test('malformed or placeholder launcher names cannot replace good titles or hide failed lookups', () => {
+  const bad = validLaunchers([{}, null, { ...game, label: 42 }, { ...game, label: '  app 620 ' }, { ...game, label: '620' }]);
+  assert.equal(indexTitles(bad).size, 0);
+  assert.equal(resolvePick(pick, undefined, indexTitles([game, ...bad])).name, game.label);
+  assert.equal(resolvePick({ ...pick, name: ' ' }, undefined, indexTitles(bad)).name, 'App 620');
 });

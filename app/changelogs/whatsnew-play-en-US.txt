@@ -1,3 +1,3 @@
-Couchside opens with a smoother logo animation. Buttons and tabs give subtle visual feedback, and the green status light pulses once when your PC connects. In-app notifications ease into view.
+Seeing “App 489830” instead of a game title? Steam changed how it stores game names. Play now looks up missing titles on your PC as soon as you open Play. You can skip the trip to Launch.
 
-Your controls are right where you left them. You can turn animations off in Preferences.
+For the full fix on Linux, update the Couchside agent on your PC too. You can keep your existing pairing.

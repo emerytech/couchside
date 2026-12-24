@@ -10,7 +10,7 @@ import { blockTabSwipe } from '@/lib/tabSwipe';
  * Same access level as every other tab (wrapped in <Gated>): the recommender is
  * not a separate paywall, just part of the app.
  */
-import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Platform, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { router } from 'expo-router';
 
@@ -25,8 +25,8 @@ import { SteamDealsRow } from '@/components/SteamDealsRow';
 import { SteamWishlistRow } from '@/components/SteamWishlistRow';
 import { useLockOrientation } from '@/hooks/useLockOrientation';
 import { PlayDataProvider, usePlayPoll, usePlaySession } from '@/hooks/usePlayPoll';
-import { knownTitles, resolvePick, subscribeToTitles, titleScope } from '@/lib/playTitles';
-import { PlayArtwork } from '@/components/PlayArtwork';
+import { indexTitles, knownTitles, needsTitles, resolvePick, subscribeToTitles, validLaunchers } from '@/lib/playTitles';
+import { PlayArtwork, usePlayCover } from '@/components/PlayArtwork';
 import { api, hostKey, type Recommendation, type RecoPick, type SteamWishlistAlerts } from '@/lib/api';
 import { buildWidgetPayload } from '@/lib/widget/widgetPayload';
 import { updateCouchsideWidget } from '@/lib/widget/update';
@@ -49,12 +49,11 @@ async function openSteamApp() {
 
 export default function PlayTab() {
   useLockOrientation('portrait');
-  const { settings } = useSettings();
-  const scope = JSON.stringify([settings.host, settings.port, settings.token, settings.secure, settings.pinModulus]);
+  const { boxKey } = useSettings();
   return (
     <TabScreen>
       <Gated>
-        <PlayDataProvider key={scope}><PlayScreen /></PlayDataProvider>
+        <PlayDataProvider key={boxKey}><PlayScreen /></PlayDataProvider>
       </Gated>
     </TabScreen>
   );
@@ -69,20 +68,27 @@ function PlayScreen() {
   const [extrasY, setExtrasY] = useState<number | null>(null);
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const { settings, ready } = useSettings();
+  const { settings, ready, boxKey } = useSettings();
   const { activeBox } = useBoxes();
   const confirm = useConfirm();
   const configured = !!settings.host && !!settings.token;
 
-  const boxKey = titleScope(activeBox?.id, hostKey(settings));
   const poll = usePlayPoll<Recommendation | null>('recommend',
     () => api.recommend(settings), 60000, ready && configured, boxKey);
 
   const d = poll.data;
   const titles = useSyncExternalStore(subscribeToTitles,
     () => knownTitles(demo || !activeBox ? null : boxKey), () => undefined);
-  const picks = d?.available && d.primary
-    ? [d.primary, ...(d.alternates ?? [])].map(pick => resolvePick(pick, titles)) : [];
+  // Fetch a single local index only if the agent and Launch both lack a name.
+  // Keep this separate so a slow library never blocks the picks or their covers.
+  const needLibrary = !demo && ready && configured && !!boxKey && needsTitles(d, titles);
+  const library = usePlayPoll('titles',
+    async () => indexTitles(validLaunchers((await api.launchers(settings))?.launchers)),
+    60000, needLibrary, boxKey);
+  const fallback = needLibrary ? library.data ?? undefined : undefined;
+  const picks = useMemo(() => d?.available && d.primary
+    ? [d.primary, ...(d.alternates ?? [])].map(pick => resolvePick(pick, titles, fallback))
+    : [], [d, titles, fallback]);
   const [sel, setSel] = useState(0);
   const hero = picks[sel] ?? picks[0];
   const [launching, setLaunching] = useState<string | null>(null);
@@ -98,10 +104,13 @@ function PlayScreen() {
   useEffect(() => {
     if (demo || !ready || !configured || !alerts.data) return;
     if (alerts.data.primed === false) void api.steamWishlistAlertsAck(settings).catch(() => {});
-    if (Platform.OS === 'android' && d) {
-      void updateCouchsideWidget(buildWidgetPayload(d, alerts.data, Date.now())).catch(() => {});
-    }
-  }, [demo, ready, configured, d, alerts.data, settings]);
+  }, [demo, ready, configured, alerts.data, settings]);
+  const primary = picks[0] ?? null;
+  const waitingForNames = needLibrary && library.loading;
+  useEffect(() => {
+    if (Platform.OS !== 'android' || demo || !ready || !configured || !alerts.data || !d || waitingForNames) return;
+    void updateCouchsideWidget(buildWidgetPayload({ ...d, primary }, alerts.data, Date.now())).catch(() => {});
+  }, [demo, ready, configured, d, primary, alerts.data, waitingForNames]);
 
   // Greeting: prefer the box's most-recent Steam persona (agent >= 2.9.118), else
   // the box's name. Absent persona just falls back — probe-and-appear.
@@ -123,7 +132,7 @@ function PlayScreen() {
     void api.launch(settings, `steam:${p.appid}`).finally(() => setLaunching(null));
   };
 
-  const cover = (p: RecoPick) => demo ? undefined : api.steamCoverSource(settings, num(p.appid));
+  const cover = usePlayCover(!!hero);
 
   return (
     <ScrollView showsVerticalScrollIndicator={false}
@@ -151,7 +160,7 @@ function PlayScreen() {
       {/* HERO */}
       <Pressable disabled={demo || !!launching} onPress={() => launch(hero)} style={({ pressed }) => [styles.hero, pressed && styles.heroPress]}
         accessibilityRole="button" accessibilityLabel={`Play ${hero.name} on the box`}>
-        <PlayArtwork key={hero.appid} source={cover(hero)} backdrop style={styles.heroCover} />
+        <PlayArtwork key={hero.appid} source={cover(num(hero.appid))} backdrop style={styles.heroCover} />
         <View style={styles.heroTop}>
           <View style={styles.badge}><Text style={styles.badgeTxt}>{hero.tag}</Text></View>
           <View style={styles.match}><Text style={styles.matchTxt}>{Math.round(hero.score)}</Text></View>
@@ -183,7 +192,7 @@ function PlayScreen() {
                   accessibilityRole="button" accessibilityLabel={`Show ${p.name}`}
                   style={({ pressed }) => [{ width: railWidth }, pressed && styles.pressed]}>
                   <View style={[styles.altArtWrap, on && { borderColor: t.green }]}>
-                    <PlayArtwork source={cover(p)} style={styles.altArt} />
+                    <PlayArtwork source={cover(num(p.appid))} style={styles.altArt} />
                     {on && <View style={styles.altOn}><Text style={styles.altOnTxt}>NOW SHOWING</Text></View>}
                   </View>
                   <Text style={styles.altName} numberOfLines={largeType ? undefined : 2}>{p.name}</Text>

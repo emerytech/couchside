@@ -30,7 +30,7 @@ import { PlaylogCard } from '@/components/PlaylogCard';
 import { EditableSection } from '@/components/EditableSection';
 import { effectiveOrder, moveSection } from '@/lib/cardLayout';
 import { useLaunchLayout, setLaunchLayout } from '@/lib/launchLayout';
-import { rememberTitles, titleScope, validLaunchers } from '@/lib/playTitles';
+import { rememberTitles, validLaunchers } from '@/lib/playTitles';
 import { buildLauncherArgv } from '@/lib/launcherArgv';
 import { isWindowsAgent } from '@/lib/setupPhase';
 import { useCompat } from '@/hooks/useCompat';
@@ -44,7 +44,6 @@ import { usePoll } from '@/hooks/usePoll';
 import {
   api,
   Downloads,
-  hostKey,
   ImageSource,
   isActiveDownload,
   Launcher,
@@ -663,7 +662,7 @@ function LaunchScreen() {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const confirm = useConfirm();
-  const { settings, ready } = useSettings();
+  const { settings, ready, boxKey } = useSettings();
   const { activeBox } = useBoxes();
   const { width, fontScale } = useWindowDimensions();
   const [section, setSection] = useState<'games' | 'watch'>('games');
@@ -693,7 +692,6 @@ function LaunchScreen() {
   // of a red "Box unreachable" banner retrying every 2s against http://:8787.
   const configured = settings.host.trim().length > 0;
 
-  const boxKey = titleScope(activeBox?.id, hostKey(settings));
   const list = usePoll<{ launchers: Launcher[]; create_enabled?: boolean }>(
     () => api.launchers(settings),
     30000,
