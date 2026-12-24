@@ -132,6 +132,7 @@ export function useFeatureTour(paired: boolean, enabled: boolean, tabOrder: read
   }, [s, state]);
 
   return {
+    ready: s.ready,
     visible: running && !state.done,
     state,
     next: () => {

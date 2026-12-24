@@ -1,11 +1,11 @@
-import { router } from 'expo-router';
+import { router, useSegments } from 'expo-router';
 import { BoxLimitError } from './basicRemote';
 import * as Linking from 'expo-linking';
 import { useCallback, useEffect, useRef } from 'react';
 
 import { DEEPLINK_FORMS, parsePairLink } from './pairLink';
-import { navigateAfterPair } from './postPair';
 import { DEFAULT_PORT } from './settings';
+import { navigateAfterPair } from './postPair';
 import { useBoxes } from './SettingsContext';
 
 /**
@@ -19,8 +19,8 @@ import { useBoxes } from './SettingsContext';
  * tab is focused never mounts Setup's effect, and `couchside://setup` parses
  * `setup` as the URL host (not a route), so the params don't always reach the
  * screen. Here we read `queryParams` straight off the URL, add/update the box
- * (addBox dedupes by host+port), and jump to the Pad -- the swipe Remote -- so a
- * QR scan lands on the thing the user paired the box to use. See lib/postPair.ts.
+ * (addBox dedupes by host+port), and let the tab layout choose
+ * the destination once it knows whether a tour is in progress. See lib/postPair.ts.
  *
  * (This used to claim it jumped to Setup with `?paired=1` to flash a confirmation
  * banner. Setup has no `paired` param and never did; the comment was drift.)
@@ -33,6 +33,10 @@ import { useBoxes } from './SettingsContext';
 export function DeepLinkHandler() {
   const { addBox, ready } = useBoxes();
 
+  // Read the route at completion without re-subscribing and replaying getInitialURL.
+  const segments = useSegments();
+  const inTabs = useRef(false);
+  inTabs.current = segments[0] === '(tabs)';
   const readyRef = useRef(ready);
   readyRef.current = ready;
   const pendingUrl = useRef<string | null>(null);
@@ -58,9 +62,12 @@ export function DeepLinkHandler() {
 
       const { host, port, token, ip, tlsPort, fp } = parsed.link;
 
-      // Navigate only once the box is actually stored and active, so the Pad
-      // opens against the box that was just paired rather than the previous one.
-      void addBox({ host, port, token, lastIp: ip, tlsPort, fp }).then(navigateAfterPair, (error) => {
+      void addBox({ host, port, token, lastIp: ip, tlsPort, fp }).then((box) => {
+        navigateAfterPair(box);
+        // Onboarding replaces the tabs entirely. Re-enter the layout so it can
+        // resolve the tour step or normal pairing destination against this box.
+        if (!inTabs.current) router.replace('/(tabs)');
+      }, (error) => {
         if (error instanceof BoxLimitError) router.navigate({ pathname: '/(tabs)/setup', params: { tab: 'account' } });
         // addBox failed (storage write) — stay put rather than opening a remote
         // for a box that was never saved.
@@ -70,13 +77,16 @@ export function DeepLinkHandler() {
   );
 
   useEffect(() => {
-    let mounted = true;
+    let acceptInitial = true;
     void Linking.getInitialURL().then((url) => {
-      if (mounted) apply(url);
+      if (acceptInitial) apply(url);
     }).catch(() => {});
-    const sub = Linking.addEventListener('url', (e) => apply(e.url));
+    const sub = Linking.addEventListener('url', (e) => {
+      acceptInitial = false;
+      apply(e.url);
+    });
     return () => {
-      mounted = false;
+      acceptInitial = false;
       sub.remove();
     };
   }, [apply]);

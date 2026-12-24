@@ -23,6 +23,7 @@ import { useFeatureTour } from '@/hooks/useFeatureTour';
 import { useDownloadWatcher } from '@/hooks/useDownloadWatch';
 import { showTourThanks, useTourThanks } from '@/hooks/useTourThanks';
 import { shouldOfferWhatsNew, shouldShowOnboarding } from '@/lib/onboarding';
+import { takePairDestination, usePairRequest } from '@/lib/postPair';
 import { useBoxes, useSettings } from '@/lib/SettingsContext';
 import { useTvs } from '@/lib/tvdirect/store';
 import { useTheme } from '@/lib/theme';
@@ -154,7 +155,7 @@ export default function TabLayout() {
   const tourStep = tour.visible ? currentStep(tour.state) : null;
   const tourTab = tourStep?.tab ?? null;
   useEffect(() => {
-    if (!navigationReady || activation || !tourTab) return;
+    if (!navigationReady || activation || !tourTab || segments[0] !== '(tabs)') return;
     // ASSERT the tab, do not just fire once at it. `segments` is in the deps so
     // this re-checks after navigation settles, because a single replace() can
     // lose a race with the router's own initial route: on ANDROID the app comes
@@ -185,15 +186,29 @@ export default function TabLayout() {
   // Pairing beats the preference. Someone with no box who set the landing tab to
   // Pad still needs Setup first, or they land on a remote wired to nothing.
   const redirected = useRef(false);
+  const pairRequest = usePairRequest();
   useEffect(() => {
-    if (!ready || !entitlementReady || !navigationReady || redirected.current) return;
-    if (activation) { redirected.current = true; return; }
+    if (!ready || !entitlementReady || !navigationReady || !prefsReady || !tour.ready) return;
+    if (pairRequest) {
+      if (segments[0] !== '(tabs)') return;
+      redirected.current = true;
+      const destination = takePairDestination(pairRequest, {
+        activeId: activeBox?.id,
+        busy: !!activation || tour.visible,
+        remoteOnly,
+        hidePad,
+        leaf: segments[segments.length - 1],
+      });
+      if (destination) router.replace(destination);
+      return;
+    }
+    if (redirected.current) return;
+    redirected.current = true;
     // THE TOUR OWNS NAVIGATION WHILE IT IS UP. This effect is declared after the
     // tour's, so without this guard it ran second and overwrote the tour's first
     // step — the tour opened on Console's copy while the app sat on Pad, and the
     // user had to find Console themselves. Reported from a device.
-    if (tour.visible) return;
-    redirected.current = true;
+    if (activation || tour.visible) return;
     // FIRST RUN, before anything else. A truly fresh install goes to the
     // welcome/chooser flow instead of straight to Setup, whose zero-box copy
     // tells you to install a service on "the box you want to control" — a dead
@@ -226,7 +241,7 @@ export default function TabLayout() {
     // one-shot redirect guarded by `redirected`, and re-running it when the
     // flag flips would fight the navigation that flip just caused.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, entitlementReady, basic, hidePad, boxes.length, landingTab, remoteOnly, navigationReady, activation, tour.visible]);
+  }, [ready, entitlementReady, basic, hidePad, boxes.length, landingTab, remoteOnly, navigationReady, activation, tour.visible, tour.ready, prefsReady, pairRequest, segments, activeBox?.id]);
 
   // Bounce off a tab hidden for the active box — landing on the Pad initial
   // route for a server box, or switching from an HTPC to a server box while the
@@ -234,7 +249,7 @@ export default function TabLayout() {
   useEffect(() => {
     // The tour already targets a visible tab. A second replace here can
     // race it if the current tab just disappeared during a status poll.
-    if (!ready || !navigationReady || activation || tourTab) return;
+    if (!ready || !navigationReady || activation || tourTab || pairRequest) return;
     const leaf = segments[segments.length - 1];
     // Remote-only hides every box tab INCLUDING Console, so the bounce target
     // is the Remote, not the tabs index. This is also what carries a runtime
@@ -253,7 +268,7 @@ export default function TabLayout() {
     if ((hidePad && leaf === 'pad') || (hideLaunch && leaf === 'launch') || (hidePlay && leaf === 'play')) {
       router.replace('/(tabs)');
     }
-  }, [ready, hidePad, hideLaunch, hidePlay, remoteOnly, segments, navigationReady, activation, tourTab]);
+  }, [ready, hidePad, hideLaunch, hidePlay, remoteOnly, segments, navigationReady, activation, tourTab, pairRequest]);
 
   // The tab bar can render both icon states at once. Follow the actual route.
   const leaf = segments[segments.length - 1];
