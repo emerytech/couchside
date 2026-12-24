@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 APP_NAME = "couchside-agent"
-VERSION = "2.9.141"
+VERSION = "2.9.142"
 UID = os.getuid()
 XDG_RUNTIME_DIR = "/run/user/%d" % UID
 
@@ -12351,7 +12351,7 @@ def _installable_appids():
 
 
 # ---------------------------------------------------------------------------
-# appinfo.vdf — Steam's own metadata cache: name + type for every owned app.
+# Steam appinfo — cached names and types for installed and owned games.
 #
 # The first cut of the installable list shipped appid-only, on the belief that
 # "appinfo.vdf is a partial cache". MEASURED on real hardware (bazzite,
@@ -12370,36 +12370,30 @@ def _installable_appids():
 # appinfo.common.{name,type}. Node types: 0x00 dict, 0x01 str, 0x02 u32,
 # 0x07 u64, 0x08 end-of-dict.
 # ---------------------------------------------------------------------------
+_APPINFO_MAGIC_V2A = 0x0756442A
 _APPINFO_MAGIC_V29 = 0x07564429
 _APPINFO_MAGIC_V28 = 0x07564428
 _APPINFO_MAGIC_V27 = 0x07564427
-# Parse cache keyed on (path, mtime, size) — the file only changes when Steam
-# updates app metadata. A full parse of a real 4.2MB / 1562-app file measures
-# 172ms on the bazzite box (2026-08-16; the older ~80ms figure was a smaller
-# library, kept here as the reason the cache exists at all).
-#
-# ONE cache, ONE key shape, ONE parser. A second complete parser used to live
-# ~150 lines below with its own `_APPINFO_CACHE = {...}` that redefined this at
-# import and keyed it (mtime, size) instead — see _steam_appinfo_names for what
-# that cost. `val` is the rich {appid: {name, type}} view; `names` memoizes the
-# {appid: name} projection under the same key. Measured after: six alternating
-# calls across both views cost 0.2ms total, against ~1s of re-parsing before.
+# One shared snapshot for Steam Link, Play, gaming status and Installable.
+# Keep only the decoded name/type maps. A new shard should cost one parse,
+# rather than re-reading the whole library on the next status poll.
 _APPINFO_LOCK = threading.Lock()
-_APPINFO_CACHE = {"key": None, "val": None, "names": None}
+_APPINFO_CACHE = {"key": None, "val": None, "names": None, "files": {}}
 
 
-def _appinfo_bvdf(buf, pos, end, strings):
-    """One binary-VDF node table -> dict. Keys: v29 = u32 string-table index;
+def _appinfo_bvdf(buf, strings):
+    """One bounded binary-VDF record -> dict. Keys: v29+ = u32 string-table index;
     v27/v28 = inline cstring. Raises on malformed input (caller degrades)."""
     root = {}
     stack = [root]
-    while pos < end:
+    pos = 0
+    while pos < len(buf):
         t = buf[pos]
         pos += 1
         if t == 0x08:  # end of current dict
             stack.pop()
             if not stack:
-                break
+                return root
             continue
         if strings is not None:
             (idx,) = struct.unpack_from("<I", buf, pos)
@@ -12427,7 +12421,7 @@ def _appinfo_bvdf(buf, pos, end, strings):
             stack[-1][key] = v
         else:
             raise ValueError("unknown vdf node type 0x%02X" % t)
-    return root
+    raise ValueError("unterminated appinfo record")
 
 
 def _appinfo_path():
@@ -12438,70 +12432,135 @@ def _appinfo_path():
     return p if os.path.isfile(p) else None
 
 
+def _appinfo_records(buf):
+    """Yield (appid, binary-VDF bytes, key table) from either Steam layout."""
+    magic, _universe = struct.unpack_from("<II", buf)
+    if magic == _APPINFO_MAGIC_V2A:
+        # Steam Machine, Dec 2026: appcache/appinfo/appinfo_00.vdf ... ff.
+        # Each has a 44-byte header, variable-length index, local key table
+        # and data section. Measured index metadata lengths of BOTH 64 and
+        # 66 bytes in one file. A fixed 80-byte stride loses later titles.
+        count, index_size, nkeys, key_size, data_size = struct.unpack_from("<5I", buf, 16)
+        keys_start = 44 + index_size
+        data_start = keys_start + key_size
+        if data_start + data_size != len(buf) or count * 16 > index_size:
+            return
+        keys = buf[keys_start:data_start].split(b"\x00", nkeys)
+        if len(keys) != nkeys + 1 or keys[-1]:
+            return
+        strings = [key.decode("utf-8", "replace") for key in keys[:-1]]
+        pos = 44
+        for _ in range(count):
+            if pos + 16 > keys_start:
+                return
+            appid, offset, size, metadata_size = struct.unpack_from("<4I", buf, pos)
+            pos += 16 + metadata_size
+            if pos > keys_start:
+                return
+            # Offsets are relative to the data section. Each app's VDF follows
+            # a 20-byte prefix included in that record's byte count.
+            if appid and size > 20 and offset + size <= data_size:
+                start = data_start + offset
+                yield appid, buf[start + 20:start + size], strings
+        return
+
+    if magic not in (_APPINFO_MAGIC_V29, _APPINFO_MAGIC_V28, _APPINFO_MAGIC_V27):
+        return
+    pos = 8
+    strings = None
+    data_end = len(buf)
+    if magic == _APPINFO_MAGIC_V29:
+        (data_end,) = struct.unpack_from("<q", buf, pos)
+        pos += 8
+        if not pos <= data_end <= len(buf) - 4:
+            return
+        (count,) = struct.unpack_from("<I", buf, data_end)
+        strings = []
+        p = data_end + 4
+        for _ in range(count):
+            zero = buf.index(b"\x00", p)
+            strings.append(buf[p:zero].decode("utf-8", "replace"))
+            p = zero + 1
+    hdr = 40 if magic == _APPINFO_MAGIC_V27 else 60
+    while pos + 8 <= data_end:
+        appid, size = struct.unpack_from("<II", buf, pos)
+        pos += 8
+        if appid == 0 or pos + size > data_end:
+            break
+        if size > hdr:
+            yield appid, buf[pos + hdr:pos + size], strings
+        pos += size
+
+
+def _read_appinfo(path):
+    """A damaged app entry must not hide the rest of the file."""
+    with open(path, "rb") as f:
+        buf = f.read()
+    out = {}
+    for appid, blob, strings in _appinfo_records(buf):
+        try:
+            common = _appinfo_bvdf(blob, strings).get("appinfo", {}).get("common", {})
+            name, typ = common.get("name"), common.get("type")
+            if isinstance(name, str) and name.strip():
+                out[appid] = {"name": name,
+                              "type": (typ if isinstance(typ, str) else "").lower()}
+        except (AttributeError, IndexError, ValueError, struct.error):
+            continue
+    return out
+
+
+def _appinfo_files():
+    """Legacy first so newer shards take precedence during Steam migration."""
+    legacy = _appinfo_path()
+    if legacy:
+        yield legacy
+    root = _steam_root()
+    if root:
+        try:
+            with os.scandir(os.path.join(root, "appcache", "appinfo")) as entries:
+                for entry in entries:
+                    if re.fullmatch(r"appinfo_[0-9a-fA-F]{2}\.vdf", entry.name):
+                        yield entry.path
+        except OSError:
+            pass
+
+
 def _appinfo_names():
-    """{appid: {"name": str, "type": str}} parsed from appinfo.vdf. READ-ONLY and
-    degrades CLOSED: any missing file, bad magic, or malformed blob yields {} (or
-    skips just that app) — the list then ships appid-only exactly as before."""
-    path = _appinfo_path()
-    if not path:
-        return {}
-    try:
-        st = os.stat(path)
-        key = (path, st.st_mtime, st.st_size)
-        with _APPINFO_LOCK:
-            if _APPINFO_CACHE["key"] == key:
-                return _APPINFO_CACHE["val"]
-        with open(path, "rb") as f:
-            buf = f.read()
-        magic, _universe = struct.unpack_from("<II", buf, 0)
-        if magic not in (_APPINFO_MAGIC_V29, _APPINFO_MAGIC_V28, _APPINFO_MAGIC_V27):
-            return {}
-        pos = 8
-        strings = None
-        data_end = len(buf)
-        if magic == _APPINFO_MAGIC_V29:
-            (table_off,) = struct.unpack_from("<q", buf, pos)
-            pos += 8
-            (count,) = struct.unpack_from("<I", buf, table_off)
-            strings = []
-            p = table_off + 4
-            for _ in range(count):
-                zero = buf.index(b"\x00", p)
-                strings.append(buf[p:zero].decode("utf-8", "replace"))
-                p = zero + 1
-            data_end = table_off
-        out = {}
-        while pos + 8 <= data_end:
-            appid, size = struct.unpack_from("<II", buf, pos)
-            pos += 8
-            if appid == 0:
-                break
-            blob_end = pos + size
-            hdr = 4 + 4 + 8 + 20 + 4  # infoState, lastUpdated, picsToken, sha1, changeNumber
-            if magic in (_APPINFO_MAGIC_V28, _APPINFO_MAGIC_V29):
-                hdr += 20  # binarySha1
+    """Shared {appid: {"name": str, "type": str}}. Read-only, never raises."""
+    with _APPINFO_LOCK:
+        keys = []
+        for path in _appinfo_files():
             try:
-                kv = _appinfo_bvdf(buf, pos + hdr, blob_end, strings)
-                common = kv.get("appinfo", {}).get("common", {})
-                name = common.get("name")
-                if isinstance(name, str) and name:
-                    typ = common.get("type")
-                    out[appid] = {"name": name,
-                                  "type": (typ if isinstance(typ, str) else "").lower()}
-            except Exception:
-                pass  # one bad blob must not sink the rest
-            pos = blob_end
-        with _APPINFO_LOCK:
-            # A new key invalidates the memoized names projection too.
-            _APPINFO_CACHE.update(key=key, val=out, names=None)
+                # Legacy appinfo.vdf may link to another library. Cache the
+                # target identity there, and keep ignoring symlinked shards.
+                legacy = os.path.basename(path) == "appinfo.vdf"
+                st = os.stat(path, follow_symlinks=legacy)
+                if stat.S_ISREG(st.st_mode):
+                    keys.append((path, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size))
+            except OSError:
+                continue
+        key = tuple(keys)
+        if _APPINFO_CACHE["key"] == key:
+            return _APPINFO_CACHE["val"]
+        previous = _APPINFO_CACHE["files"] if _APPINFO_CACHE["key"] else {}
+        files = {}
+        out = {}
+        for k in keys:
+            try:
+                part = previous[k] if k in previous else _read_appinfo(k[0])
+            except OSError:
+                continue  # Steam may be replacing this file. Retry on the next poll.
+            except (ValueError, struct.error):
+                part = {}
+            files[k] = part
+            out.update(part)
+        _APPINFO_CACHE.update(key=tuple(files), files=files, val=out, names=None)
         return out
-    except Exception:
-        return {}
 
 
 def _installable_games():
     """[{"appid": int, "name"?: str, "type"?: str}] for owned-but-uninstalled
-    apps, sorted by appid. name/type come OFFLINE from Steam's own appinfo.vdf
+    apps, sorted by appid. name/type come OFFLINE from Steam's own appinfo cache
     when it parses (measured 100% coverage on a real 1101-app library); entries
     it lacks ship appid-only and the app's keyless store lookup covers them.
     The app filters to type=game — DLC/tools/demos carry librarycache art too,
@@ -12544,7 +12603,7 @@ MOCK_INSTALLABLE = [
 # streaming_client, no install manifest). If the host is offline the launch is a
 # no-op on the box, so this is safe to fire optimistically.
 #
-# Names come from Steam's own appinfo.vdf cache (LAN-only, never a CDN — matches
+# Names come from Steam's own appinfo cache (LAN-only, never a CDN — matches
 # the cover-art policy), so host-only games that were never installed still show
 # their real title. Cover art rides the existing /api/steam/<appid>/cover, which
 # 404s for uncached art; the app falls back to the title.
@@ -12562,25 +12621,15 @@ MOCK_INSTALLABLE = [
 # The surviving parser is a strict superset: it also handles v27 and carries
 # `type`, which is why this direction was the safe one to collapse.
 def _steam_appinfo_names():
-    """{appid:int -> name} from appinfo.vdf. {} on any error (degrades closed).
-
-    Memoized under the SHARED cache key, so the /proc scan in _running_game and
-    the Steam Link poll do not rebuild a ~1100-entry dict on every call."""
+    """Project the cached Steam metadata to {appid: name} once per snapshot."""
     meta = _appinfo_names()
-    if not meta:
-        return {}
     with _APPINFO_LOCK:
-        key = _APPINFO_CACHE["key"]
-        cached = _APPINFO_CACHE["names"]
-        if cached is not None:
-            return cached
-    names = {aid: m["name"] for aid, m in meta.items()}
-    with _APPINFO_LOCK:
-        # Publish only if the parse we derived from is still the current one;
-        # a concurrent re-parse must win rather than be silently overwritten.
-        if _APPINFO_CACHE["key"] == key:
-            _APPINFO_CACHE["names"] = names
-    return names
+        # A concurrent poll may have replaced the snapshot since our lookup.
+        if _APPINFO_CACHE["val"] is not meta:
+            return {aid: m["name"] for aid, m in meta.items()}
+        if _APPINFO_CACHE["names"] is None:
+            _APPINFO_CACHE["names"] = {aid: m["name"] for aid, m in meta.items()}
+        return _APPINFO_CACHE["names"]
 
 
 def _remoteclients_path():
@@ -24353,6 +24402,24 @@ def _steam_persona(root):
     return most_recent or first or None
 
 
+def _installed_title(root, appid):
+    """Recover a title while Steam is rebuilding the metadata for this game."""
+    if not appid.isdigit():
+        return ""
+    for library in _steam_libraries_cached(root):
+        path = os.path.join(library, "appmanifest_%s.acf" % appid)
+        try:
+            if not os.path.isfile(path):
+                continue
+            with open(path, encoding="utf-8", errors="replace") as f:
+                fields = _parse_acf(f.read())
+        except OSError:
+            continue
+        if fields.get("appid") == appid and fields.get("name"):
+            return fields["name"]
+    return ""
+
+
 def _recommend_payload(limit=5):
     """The /api/recommend body: analyse local Steam play history + installs and
     return ranked picks with names. `available: False` when there is nothing to
@@ -24364,26 +24431,20 @@ def _recommend_payload(limit=5):
     playtime = _steam_playtime(root)
     names = _steam_appinfo_names()
 
-    def _nm(a):
+    # Check the name before ranking: even a previously unknown Proton release
+    # can otherwise win "Never played". Only missing names need a manifest read.
+    installed = {}
+    for aid in _installed_appids(root):
         try:
-            return names.get(int(a)) or ""
+            title = names.get(int(aid)) or _installed_title(root, aid)
         except (ValueError, TypeError):
-            return ""
-    # Steam runtimes / Proton / redistributables are installed on every Linux box and
-    # never "played": left in, they win the "Never played" bucket and become the pick
-    # (review finding, 2.9.117) -- and the launch path refuses them anyway.
-    installed = {a for a in _installed_appids(root) if not _is_steam_tool(str(a), _nm(a))}
-    ranked = _reco_rank(playtime, installed, time.time(), limit)
+            continue
+        if not _is_steam_tool(aid, title):
+            installed[aid] = title or "App %s" % aid
+    ranked = _reco_rank(playtime, set(installed), now, limit)
 
     def _named(p):
-        if p is None:
-            return None
-        q = dict(p)
-        try:
-            q["name"] = names.get(int(p["appid"])) or ("App %s" % p["appid"])
-        except (ValueError, TypeError):
-            q["name"] = "App %s" % p["appid"]
-        return q
+        return dict(p, name=installed[p["appid"]]) if p is not None else None
 
     body = {"available": ranked["primary"] is not None, "generated": now,
             "primary": _named(ranked["primary"]),
