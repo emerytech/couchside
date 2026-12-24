@@ -103,7 +103,11 @@ if [ "$ARCHIVE_ONLY" -eq 0 ]; then
     # native projects out of this build entirely.
     PERSONAL_DIR="$(mktemp -d)"
     trap 'rm -rf "$PERSONAL_DIR"' EXIT
-    node - "$APP" "$PERSONAL_DIR" <<'NODE'
+    # Metro shares transforms across source directories. Isolate its cache too,
+    # so an inlined store flag cannot leak in or a Personal flag leak back out.
+    mkdir "$PERSONAL_DIR/app" "$PERSONAL_DIR/tmp"
+    export TMPDIR="$PERSONAL_DIR/tmp"
+    node - "$APP" "$PERSONAL_DIR/app" <<'NODE'
 const { cpSync, readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const [src, dest] = process.argv.slice(2);
@@ -125,7 +129,7 @@ delete config.expo.extra?.eas;
 delete config.expo.owner;
 writeFileSync(join(dest, 'app.json'), JSON.stringify(config, null, 2));
 NODE
-    APP="$PERSONAL_DIR"
+    APP="$PERSONAL_DIR/app"
     # Pass the marker through prebuild AND Gradle's release bundling step.
     unset EXPO_NO_CLIENT_ENV_VARS
     export EXPO_PUBLIC_PERSONAL_BUILD=1 EXPO_NO_DOTENV=1

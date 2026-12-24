@@ -139,18 +139,27 @@ test('standalone Android personal build isolates app data, links and release bun
   function stub(name: string, script: string) {
     writeFileSync(join(root, name), '#!/bin/sh\nset -eu\n' + script, { mode: 0o700 });
   }
+  // Metro can reuse an inlined Play flag even across two distinct source directories.
+  mkdirSync(join(root, 'metro-cache'));
+  const sentinel = join(root, 'metro-cache', 'from-play');
+  writeFileSync(sentinel, 'Play');
   stub('npm', 'test "$1" = ci');
   stub('npx', `
     test "$1" = expo && test "$2" = prebuild
     test ! -e .env
     test "$EXPO_PUBLIC_PERSONAL_BUILD" = 1
-    cp app.json "$TMPDIR/prebuild.json"
+    test -d "$TMPDIR"
+    test ! -e "$TMPDIR/metro-cache/from-play"
+    echo "$TMPDIR" > "$FIXTURE_ROOT/build-tmp"
+    cp app.json "$FIXTURE_ROOT/prebuild.json"
     mkdir android
-    cp "$TMPDIR/gradlew" android/gradlew
+    cp "$FIXTURE_ROOT/gradlew" android/gradlew
   `);
   stub('gradlew', `
     test "$1" = :app:assembleRelease
-    echo "$EXPO_PUBLIC_PERSONAL_BUILD" > "$TMPDIR/marker"
+    test "$TMPDIR" = "$(cat "$FIXTURE_ROOT/build-tmp")"
+    test ! -e "$TMPDIR/metro-cache/from-play"
+    echo "$EXPO_PUBLIC_PERSONAL_BUILD" > "$FIXTURE_ROOT/marker"
     mkdir -p app/build/outputs/apk/release app/build/generated/sourcemaps/react/release app/build/generated/assets/react/release
     echo apk > app/build/outputs/apk/release/app-release.apk
     echo map > app/build/generated/sourcemaps/react/release/index.android.bundle.map
@@ -164,7 +173,7 @@ test('standalone Android personal build isolates app data, links and release bun
   const run = (extra = {}, ...args: string[]) => spawnSync('bash', [
     script, '--app-dir', app, '--out', out, '--personal', ...args,
   ], { encoding: 'utf8', env: { NODE_ENV: 'test', PATH: root + ':' + process.env.PATH, JAVA_HOME: root, ANDROID_HOME: root,
-    TMPDIR: root, TEST_PACKAGE: personal, ...extra } });
+    TMPDIR: root, FIXTURE_ROOT: root, TEST_PACKAGE: personal, ...extra } });
   for (const flag of ['EXPO_PUBLIC_STORE_EDITION', 'EXPO_PUBLIC_DIRECT', 'EXPO_PUBLIC_BETA_UNLOCK']) {
     assert.match(run({ [flag]: '1' }).stderr, /Cannot mix/);
   }
@@ -184,6 +193,10 @@ test('standalone Android personal build isolates app data, links and release bun
   assert.equal(readFileSync(join(app, 'app.json'), 'utf8'), sourceConfig);
   assert.equal(existsSync(join(app, 'android')), false);
   assert.ok(existsSync(join(out, 'couchside-personal-1.0-vc7.apk')));
+  const buildTemp = readFileSync(join(root, 'build-tmp'), 'utf8').trim();
+  assert.notEqual(buildTemp, root);
+  assert.equal(existsSync(buildTemp), false);
+  assert.equal(readFileSync(sentinel, 'utf8'), 'Play');
   const marker = readFileSync(join(root, 'marker'), 'utf8').trim();
   const { entitlement, restores } = expiredInstall({ EXPO_PUBLIC_PERSONAL_BUILD: marker });
   const local = await entitlement.getEntitlement();
