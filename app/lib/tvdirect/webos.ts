@@ -182,7 +182,8 @@ export class WebosSession {
   private caPem: string | null;
   private clientKey: string | null;
   private conn: SsapConn | null = null;
-  private connecting: Promise<void> | null = null;
+  private connecting: Promise<SsapConn> | null = null;
+  private session = new AbortController();
   private pointerPath: string | null = null;
   private pointerConn: SsapConn | null = null;
   private pointerOpening: Promise<SsapConn> | null = null;
@@ -204,19 +205,38 @@ export class WebosSession {
    *  with "could not read this TV's certificate". */
   async pair(onPrompt?: () => void, timeoutMs = 60000): Promise<WebosPairResult> {
     try {
-      const conn = await this.open(this.caPem ?? undefined);
+      await this.register(timeoutMs, onPrompt);
+      return { ok: true, clientKey: this.clientKey!, caPem: this.caPem ?? undefined };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  }
+
+  /** Only a registered socket can be shared. Closing the session also retires
+   *  the socket while the TV is still considering the registration. */
+  private async register(timeoutMs: number, onPrompt?: () => void): Promise<SsapConn> {
+    const { signal } = this.session;
+    const conn = await this.open(this.caPem ?? undefined, '/', signal);
+    const close = () => conn.close();
+    signal.addEventListener('abort', close);
+    try {
+      if (signal.aborted) throw new Error('webos session closed');
       if (onPrompt) conn.onPrompt(onPrompt);
       const id = conn.nextId();
       conn.send(registerMessage(id, this.clientKey ?? undefined));
       const msg = await conn.await_(id, timeoutMs);
-      if (!isRegistered(msg)) return { ok: false, error: msg.error ?? 'Pairing was refused by the TV.' };
+      if (signal.aborted || conn.isClosed) throw new Error('webos session closed');
+      if (!isRegistered(msg)) throw new Error(msg.error ?? 'Pairing was refused by the TV.');
       const key = clientKeyOf(msg) ?? this.clientKey ?? undefined;
-      if (!key) return { ok: false, error: 'The TV did not return a pairing key.' };
+      if (!key) throw new Error('The TV did not return a pairing key.');
       this.clientKey = key;
-      return { ok: true, clientKey: key, caPem: this.caPem ?? undefined };
+      this.conn = conn;
+      return conn;
     } catch (e) {
-      this.drop();
-      return { ok: false, error: (e as Error).message };
+      conn.close();
+      throw e;
+    } finally {
+      signal.removeEventListener('abort', close);
     }
   }
 
@@ -232,16 +252,16 @@ export class WebosSession {
     const deadline = setTimeout(cancel, 6000);
     signal?.addEventListener('abort', cancel);
     try {
-      if (signal?.aborted) throw new Error('pointer cancelled');
+      if (signal?.aborted) throw new Error('webos connection cancelled');
       const dial = this.deps.rawConnect(ca)(this.host, WEBOS_PORT).then(raw => {
         if (retired || signal?.aborted) { raw.close(); throw new Error('connection retired'); }
         conn = new SsapConn(raw, this.deps.crypto);
         return conn;
       });
       const socket = await Promise.race([dial, cancelled]);
+      if (signal?.aborted) throw new Error('webos connection cancelled');
       await Promise.race([socket.handshakeWs(this.host, path), cancelled]);
       if (socket.isClosed || signal?.aborted) throw new Error('webos connection closed');
-      if (path === '/' && !signal) this.conn = socket;
       return socket;
     } catch (error) {
       conn?.close();
@@ -258,21 +278,17 @@ export class WebosSession {
     if (this.conn && !this.conn.isClosed) return this.conn;
     if (!this.clientKey) throw new Error('webos not paired');
     if (!this.connecting) {
-      this.connecting = (async () => {
-        const conn = await this.open(this.caPem ?? undefined);
-        const id = conn.nextId();
-        conn.send(registerMessage(id, this.clientKey!));
-        const msg = await conn.await_(id, 15000);
-        if (!isRegistered(msg)) throw new Error('silent re-register failed');
-      })().finally(() => { this.connecting = null; });
+      const task = this.register(15000).finally(() => {
+        if (this.connecting === task) this.connecting = null;
+      });
+      this.connecting = task;
     }
-    await this.connecting;
-    if (!this.conn) throw new Error('webos: not connected');
-    return this.conn;
+    return this.connecting;
   }
 
-  private async request(uri: string, payload?: unknown): Promise<WebosMsg> {
+  private async request(uri: string, payload?: unknown, signal?: AbortSignal): Promise<WebosMsg> {
     const conn = await this.ensure();
+    if (signal?.aborted) throw new Error('pointer cancelled');
     const id = conn.nextId();
     conn.send(requestMessage(id, uri, payload));
     return conn.await_(id, 6000);
@@ -281,12 +297,14 @@ export class WebosSession {
   async op(name: string): Promise<{ ok: boolean; error?: string }> {
     const uri = WEBOS_OP_URI[name];
     if (!uri) return { ok: false, error: `unsupported op ${name}` };
+    const { signal } = this.session;
     try { await this.request(uri); return { ok: true }; }
-    catch (e) { this.drop(); return { ok: false, error: (e as Error).message }; }
+    catch (e) { this.drop(signal); return { ok: false, error: (e as Error).message }; }
   }
 
   /** The TV's installed apps, with icon URLs the TV serves itself. */
   async listApps(): Promise<TvApp[]> {
+    const { signal } = this.session;
     try {
       const r = await this.request(WEBOS_LIST_APPS_URI);
       const points = r.payload?.launchPoints;
@@ -303,23 +321,26 @@ export class WebosSession {
       }
       return apps;
     } catch {
-      this.drop();
+      this.drop(signal);
       return [];
     }
   }
 
   /** Launch an installed app by its webOS id (from listApps — never a client string). */
   async launchApp(id: string): Promise<{ ok: boolean; error?: string }> {
+    const { signal } = this.session;
     try { await this.request(WEBOS_LAUNCH_URI, { id }); return { ok: true }; }
-    catch (e) { this.drop(); return { ok: false, error: (e as Error).message }; }
+    catch (e) { this.drop(signal); return { ok: false, error: (e as Error).message }; }
   }
 
   async key(name: string): Promise<{ ok: boolean; error?: string }> {
     const button = WEBOS_KEYS[name];
     if (!button) return { ok: false, error: `unknown key ${name}` };
+    const { signal } = this.session;
     try {
       if (!this.pointerPath) {
         const r = await this.request(WEBOS_POINTER_URI);
+        if (signal.aborted) throw new Error('webos session closed');
         const path = r.payload?.socketPath;
         if (typeof path !== 'string') throw new Error('no pointer socket path');
         this.pointerPath = path;
@@ -328,13 +349,16 @@ export class WebosSession {
       // connection is device-work for the hardware pass; for now open-and-send
       // (correctness over latency).
       const wsPath = this.pointerPath.replace(/^wss?:\/\/[^/]+/, '') || '/';
-      const ptr = await this.open(this.caPem ?? undefined, wsPath);
-      ptr.send(pointerButtonFrame(button));
-      ptr.close();
+      const ptr = await this.open(this.caPem ?? undefined, wsPath, signal);
+      try {
+        if (signal.aborted) throw new Error('webos session closed');
+        ptr.send(pointerButtonFrame(button));
+      } finally {
+        ptr.close();
+      }
       return { ok: true };
     } catch (e) {
-      this.pointerPath = null;
-      this.drop();
+      this.drop(signal);
       return { ok: false, error: (e as Error).message };
     }
   }
@@ -372,7 +396,7 @@ export class WebosSession {
               const cancelled = new Promise<never>((_, reject) => {
                 controller.signal.addEventListener('abort', () => reject(new Error('pointer cancelled')), { once: true });
               });
-              const r = await Promise.race([this.request(WEBOS_POINTER_URI), cancelled]);
+              const r = await Promise.race([this.request(WEBOS_POINTER_URI, undefined, controller.signal), cancelled]);
               if (typeof r.payload?.socketPath !== 'string') throw new Error('no pointer socket path');
               path = r.payload.socketPath;
             }
@@ -397,8 +421,13 @@ export class WebosSession {
     }
   }
 
-  private drop(): void {
+  private drop(signal?: AbortSignal): void {
+    // Old commands can reject after a replacement has already started.
+    if (signal?.aborted) return;
     this.stopPointer();
+    this.session.abort();
+    this.session = new AbortController();
+    this.connecting = null;
     try { this.conn?.close(); } catch {}
     this.conn = null;
     this.pointerPath = null;
