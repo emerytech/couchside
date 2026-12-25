@@ -1,4 +1,8 @@
 import test from 'node:test';
+import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import { WebosSession, type ByteSocket } from '../tvdirect/webos.ts';
 import { POINTER_CLICK_FRAME, WEBOS_POINTER_URI } from '../tvdirect/webosproto.ts';
@@ -200,8 +204,13 @@ test('first pairing waits beyond the upgrade timeout for TV acceptance and retur
     crypto: { randomBytes: n => new Uint8Array(n) },
     rawConnect: () => async () => socket,
   });
-  const pending = session.pair();
+  let prompts = 0;
+  const pending = session.pair(() => prompts++);
   await flush();
+  socket.reply(0, 'response', { pairingType: 'PROMPT' });
+  await flush();
+  assert.equal(prompts, 1);
+  assert.equal(socket.closed, false);
   t.mock.timers.tick(30000);
   assert.equal(JSON.parse(socket.frames[0]).payload['client-key'], undefined);
   socket.reply(0, 'registered', { 'client-key': 'paired' });
@@ -209,3 +218,62 @@ test('first pairing waits beyond the upgrade timeout for TV acceptance and retur
   session.close();
   assert.ok(socket.closed);
 });
+
+test('an LG prompt does not reset the acceptance deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const socket = tvSocket();
+  const session = new WebosSession('tv.local', {
+    crypto: { randomBytes: n => new Uint8Array(n) },
+    rawConnect: () => async () => socket,
+  });
+  const pairing = session.pair(undefined, 10000);
+  await flush();
+  t.mock.timers.tick(9000);
+  socket.reply(0, 'response', { pairingType: 'PROMPT' });
+  await flush();
+  t.mock.timers.tick(1001);
+  assert.match((await pairing).error!, /timeout/);
+  assert.ok(socket.closed);
+});
+
+// Execute the native adapter against a fake TCP module without importing RN.
+function pendingLgDial() {
+  const src = readFileSync(new URL('../tvdirect/atvnative.ts', import.meta.url), 'utf8');
+  const adapter = stripTypeScriptTypes(src)
+    .replace(/^import [^;]+;|^export \{[^;]+;/gm, '').replace(/^export /gm, '');
+  let connected!: () => void;
+  let timeout = 0;
+  const socket = Object.assign(new EventEmitter(), {
+    destroys: 0, writes: 0,
+    destroy() { socket.destroys++; socket.emit('close'); },
+    write() { this.writes++; },
+  });
+  const TcpSocket = {
+    connectTLS(options: { connectTimeout: number }, cb: () => void) {
+      timeout = options.connectTimeout;
+      connected = cb;
+      return socket;
+    },
+  };
+  const rawConnect = runInNewContext(adapter + '\nmakeRawTlsConnect', { TcpSocket, Buffer });
+  const session = new WebosSession('tv.local', { rawConnect, crypto: { randomBytes: n => new Uint8Array(n) } });
+  return { session, socket, timeout: () => timeout, connect: () => connected() };
+}
+
+for (const kind of ['timeout', 'cancel', 'early close']) {
+  test('pending native LG dial settles on ' + kind, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = pendingLgDial();
+    const pairing = f.session.pair();
+    if (kind === 'cancel') f.session.close();
+    else if (kind === 'timeout') t.mock.timers.tick(6001);
+    else f.socket.emit('close');
+    await flush();
+    assert.equal(f.timeout(), 6000);
+    if (kind !== 'early close') assert.equal(f.socket.destroys, 1);
+    assert.equal((await pairing).ok, false);
+    f.connect();
+    await flush();
+    assert.equal(f.socket.writes, 0);
+  });
+}

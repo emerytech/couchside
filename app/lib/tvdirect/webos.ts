@@ -58,7 +58,7 @@ export type WebosDeps = {
    * self-signed cert (the normal path — react-native-tcp-socket does this via
    * rejectUnauthorized:false), or with a PEM to pin that exact certificate.
    */
-  rawConnect(caPem?: string): (host: string, port: number) => Promise<ByteSocket>;
+  rawConnect(caPem?: string): (host: string, port: number, signal: AbortSignal, timeoutMs: number) => Promise<ByteSocket>;
   crypto: WsCrypto;
 };
 
@@ -71,8 +71,7 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
 
 /**
  * One WebSocket connection carrying SSAP JSON messages, correlated by `id`. A
- * PROMPT message (no id) is delivered to the prompt callback; everything else
- * matches a pending request.
+ * PROMPT is intermediate, even when the TV echoes the registration id.
  */
 class SsapConn {
   private sock: ByteSocket;
@@ -128,13 +127,15 @@ class SsapConn {
       if (f.opcode !== OPCODE.text) continue;
       let msg: WebosMsg;
       try { msg = JSON.parse(frameText(f)); } catch { continue; }
+      if (isPrompt(msg) && !isRegistered(msg) && msg.type !== 'error') {
+        this.promptCb?.();
+        continue; // Keep the original register waiter and its deadline.
+      }
       const w = msg.id ? this.waiters.get(msg.id) : undefined;
       if (w) {
         clearTimeout(w.timer);
         this.waiters.delete(msg.id!);
         w.resolve(msg);
-      } else if (isPrompt(msg)) {
-        this.promptCb?.();
       }
     }
   }
@@ -243,18 +244,22 @@ export class WebosSession {
   private async open(ca?: string, path = '/', signal?: AbortSignal): Promise<SsapConn> {
     // Bound both the TLS dial and the HTTP upgrade. Native dials can resolve
     // after cancellation, so close late sockets before writing any bytes.
-    let retired = false;
+    const dialController = new AbortController();
+    const timeoutMs = 6000;
     let conn: SsapConn | undefined;
     let cancel!: () => void;
     const cancelled = new Promise<never>((_, reject) => {
-      cancel = () => reject(new Error('webos connection cancelled or timed out'));
+      cancel = () => {
+        reject(new Error('webos connection cancelled or timed out'));
+        dialController.abort();
+      };
     });
-    const deadline = setTimeout(cancel, 6000);
+    const deadline = setTimeout(cancel, timeoutMs);
     signal?.addEventListener('abort', cancel);
     try {
       if (signal?.aborted) throw new Error('webos connection cancelled');
-      const dial = this.deps.rawConnect(ca)(this.host, WEBOS_PORT).then(raw => {
-        if (retired || signal?.aborted) { raw.close(); throw new Error('connection retired'); }
+      const dial = this.deps.rawConnect(ca)(this.host, WEBOS_PORT, dialController.signal, timeoutMs).then(raw => {
+        if (dialController.signal.aborted) { raw.close(); throw new Error('connection retired'); }
         conn = new SsapConn(raw, this.deps.crypto);
         return conn;
       });
@@ -267,7 +272,6 @@ export class WebosSession {
       conn?.close();
       throw error;
     } finally {
-      retired = true;
       clearTimeout(deadline);
       signal?.removeEventListener('abort', cancel);
     }
