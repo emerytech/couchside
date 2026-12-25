@@ -58,6 +58,13 @@ def check(name, got, want):
         FAILURES.append(name)
 
 
+# Play has a shorter limit than the App Store and its own release copy.
+check("uses the Play changelog by default", os.path.basename(P.DEFAULT_NOTES),
+      "whatsnew-play-en-US.txt")
+with open(P.DEFAULT_NOTES, encoding="utf-8") as notes:
+    check("default Play notes fit", 0 < len(notes.read().strip()) <= P.MAX_LEN, True)
+
+
 # --- notes_match: round-trip artifacts are not differences ------------------
 
 print("notes_match ignores round-trip noise and nothing else")

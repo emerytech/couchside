@@ -9,7 +9,7 @@ gap using the SAME service account eas submit already uses.
 
 Usage:
     scripts/play-release-notes.py <versionCode> [--track production]
-                                  [--notes app/changelogs/whatsnew-en-US.txt]
+                                  [--notes app/changelogs/whatsnew-play-en-US.txt]
                                   [--lang en-US] [--dry-run]
 
     # normal release flow:
@@ -39,7 +39,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_KEY = os.path.join(REPO_ROOT, "secrets", "play-service-account.json")
-DEFAULT_NOTES = os.path.join(REPO_ROOT, "app", "changelogs", "whatsnew-en-US.txt")
+DEFAULT_NOTES = os.path.join(REPO_ROOT, "app", "changelogs", "whatsnew-play-en-US.txt")
 PACKAGE = "com.ets3d.rescueremote"
 SCOPE = "https://www.googleapis.com/auth/androidpublisher"
 API = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications"
