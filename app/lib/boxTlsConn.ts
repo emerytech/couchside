@@ -112,6 +112,7 @@ function asError(e: unknown): Error {
 }
 
 type PendingReq = {
+  current?: () => boolean;
   bytes: Uint8Array;
   resolve: (r: PinnedResponse) => void;
   reject: (e: Error) => void;
@@ -145,7 +146,7 @@ export class PinnedConn {
     this.now = opts?.now ?? (() => (globalThis.performance?.now?.() ?? Date.now()));   // monotonic: a backward wall-clock step must not stretch the cooldown
   }
 
-  request(bytes: Uint8Array, timeoutMs: number): Promise<PinnedResponse> {
+  request(bytes: Uint8Array, timeoutMs: number, current?: () => boolean): Promise<PinnedResponse> {
     return new Promise((resolve, reject) => {
       if (this.inCooldown()) {
         // A connect to this box just failed. Fail fast with THAT error instead of
@@ -153,7 +154,7 @@ export class PinnedConn {
         reject(this.lastErr!);
         return;
       }
-      const req: PendingReq = { bytes, resolve, reject, timer: null, done: false,
+      const req: PendingReq = { bytes, current, resolve, reject, timer: null, done: false,
         deadline: this.now() + Math.max(0, timeoutMs) };
       // The deadline runs from ENQUEUE and covers queue wait + connect + reply.
       // The caller's own deadline starts at the same moment and is later, so the
@@ -185,6 +186,13 @@ export class PinnedConn {
     this.active = req;
     this.wantLen = -1;
     try {
+      // Recheck ownership after queue wait AND TLS connection, before any bytes.
+      if (req.current && !req.current()) {
+        this.active = null;
+        this.settle(req, new Error('Input retired'), null);
+        queueMicrotask(() => this.pump());
+        return;
+      }
       sock.write(req.bytes);
     } catch (e) {
       this.failActive(asError(e));

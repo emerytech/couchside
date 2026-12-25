@@ -62,3 +62,15 @@ test('BG3 cannot fling while another finger holds a separate control',async()=>{
  const p=createBg3Touchpad({active(){},move(){},click(){},drag(){},scroll(){},fling:v=>{eligible=v;}});
  p.start(1,0,0,1000);p.move(1,80,0);p.end(1,1050,false);assert.equal(eligible,false);
 });
+
+test('switching camera modes preserves a finger already on the pad', () => {
+  const moves: number[] = [];
+  const pad = createBg3MoveInputs({ move:x=>moves.push(x), button(){}, key(){}, wheel(){}, manual(){}, camera(){} });
+  pad.activate();
+  pad.touch(true);
+  pad.movement('camera');
+  pad.move(2, 0);
+  pad.movement('cursor');
+  pad.move(3, 0);
+  assert.deepEqual(moves, [2,3]);
+});

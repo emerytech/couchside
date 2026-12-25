@@ -403,3 +403,47 @@ test('BG3 negotiates keyboard-only and camera keys before sending additive frame
  c.sendCameraKey('w',1);c.sendCameraKey('w',0);
  assert.deepEqual(ws.sent.map(s=>JSON.parse(s)).filter(m=>m.t==='kh'),[{t:'kh',key:'w',v:1},{t:'kh',key:'w',v:0}]);c.close();
 });
+
+test('TV errors notify an active pointer once without dropping the box session', () => {
+  const c = freshClient();
+  c.connect(CONN);
+  const ws = MockWebSocket.instances[0];
+  ws.openAndHello();
+  let failures = 0;
+  const fail = () => ws.onmessage?.({data: JSON.stringify({t:'tvp_error'})});
+  c.sendTvPointer('move', 2, 3, () => failures++);
+  fail();
+  fail();
+  assert.equal(failures, 1);
+  c.sendTvPointer('click', 0, 0, () => failures++);
+  c.sendTvPointer('stop');
+  fail();
+  assert.equal(failures, 1);
+  assert.equal(c.getStatus(), 'connected');
+  c.close();
+});
+
+test('a delayed TV error cannot stop the next gesture, even with a keepalive in flight', t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const client = freshClient();
+  client.connect(CONN);
+  const ws = MockWebSocket.instances[0];
+  ws.openAndHello();
+  const receive = (type: string) => ws.onmessage?.({ data: JSON.stringify({ t: type }) });
+  const failures: string[] = [];
+  try {
+    t.mock.timers.tick(5000);
+    client.sendTvPointer('move', 1, 1, () => failures.push('first'));
+    client.sendTvPointer('stop');
+    client.sendTvPointer('move', 2, 3, () => failures.push('second'));
+    receive('pong'); // previous keepalive
+    receive('tvp_error');
+    assert.deepEqual(failures, []);
+    assert.equal(ws.sent.filter(s => JSON.parse(s).t === 'ping').length, 2);
+    receive('pong'); // stop processed
+    receive('tvp_error');
+    assert.deepEqual(failures, ['second']);
+  } finally {
+    client.close();
+  }
+});

@@ -1,6 +1,7 @@
 import {Bg3MovePad} from '@/components/Bg3MovePad';
 import { airMousePlacement } from '@/lib/airMousePlacement';
 import { useInputLatency } from '@/hooks/useInputLatency';
+import { airMouseIntent } from '@/lib/airMouseIntent';
 import { syntheticUsbRoute } from '@/lib/airMouseSynthetic';
 import { AirMouseControls } from '@/components/AirMouseControls';
 import { COMPACT_PAD_HEIGHT, portraitPadMetrics } from '@/lib/portraitPad';
@@ -983,7 +984,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
   const { settings: savedSettings, ready, update } = useSettings();
   const qaParams=useLocalSearchParams<{syntheticGyro?:string;syntheticUsb?:string}>();
   const usbQa=process.env.EXPO_PUBLIC_AIR_SYNTHETIC==='1' && qaParams.syntheticGyro==='1' && qaParams.syntheticUsb==='1';
-  const settings=useMemo(()=>syntheticUsbRoute(savedSettings,usbQa),[savedSettings,usbQa]);
+  const settings=useMemo(()=>syntheticUsbRoute(savedSettings,usbQa && ready),[savedSettings,usbQa,ready]);
   const { activeBox } = useBoxes();
   const preset = normalizePadPreset(activeBox?.controlPreset);
   const prefsReady = usePrefsReady();
@@ -1070,8 +1071,9 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
       setPickerOpen(false);
     }
   }, [widePad, basic]);
+  const airWanted = airMouseIntent.resolve(hostKey(settings) + (mode === 'swipe' ? ':swipe' : ''), airMouseEnabled);
   const laptopEligible =
-    !basic && !((mode === 'trackpad' || mode === 'swipe') && (airMouseEnabled || airMouseActive)) && !(mode === 'remote' && airMouseActive) && landscapeLaptopPref && mode !== 'gamepad' && mode !== 'move' && mode !== 'note';
+    !basic && !((mode === 'trackpad' || mode === 'swipe') && (airWanted || airMouseActive)) && !(mode === 'remote' && airMouseActive) && landscapeLaptopPref && mode !== 'gamepad' && mode !== 'move' && mode !== 'note';
   const keepSurface = keepsPadSurface(width, height, mode, stayInMode);
   const laptop = !keepSurface && laptopEligible && landscape && !exited;
 
