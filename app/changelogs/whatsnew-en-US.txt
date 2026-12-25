@@ -1,3 +1,5 @@
-Seeing “App 489830” instead of a game title? Steam changed how it stores game names. Play now looks up missing titles on your PC as soon as you open Play. You can skip the trip to Launch.
+Seeing “App 489830” instead of a game title? Steam changed how it stores game names. Play now looks up missing titles on your PC as soon as you open Play. You can skip the trip to Launch. Cover art also loads more reliably.
 
 For the full fix on Linux, update the Couchside agent on your PC too. You can keep your existing pairing.
+
+We also fixed a crash when opening pairing links during the tour, made the tour skip Launch on PCs without Steam and improved layouts for larger text and landscape controls.
