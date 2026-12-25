@@ -223,26 +223,51 @@ export function RemoteView({
     [],
   );
 
-  const tvJoyBusy=useRef(false),tvJoyEpoch=useRef(0),tvJoyLast=useRef(0);
+  const tvJoyEpoch = useRef(0);
+  const tvJoyBusy = useRef(false);
+  const tvJoyLast = useRef(0);
   const selectionWarning = useRef(false);
-  useFocusEffect(useCallback(() => () => { tvJoyEpoch.current++; }, [remoteBackend, settings.host, settings.port, nav]));
-  const joystickMove=(dx:number,dy:number)=>{
-    if(nav==='box'){client.sendMouseMove(dx,dy);return;}
+  const retireJoystick = useCallback(() => {
+    tvJoyEpoch.current++;
+    tvJoyBusy.current = false;
+    tvJoyLast.current = 0;
+    selectionWarning.current = false;
+  }, []);
+  useFocusEffect(useCallback(() => {
+    const sub = AppState.addEventListener('change', state => {
+      if (state !== 'active') retireJoystick();
+    });
+    return () => { sub.remove(); retireJoystick(); };
+  }, [retireJoystick, remoteBackend, settings.host, settings.port, settings.token, nav]));
+
+  const joystickMove = (dx: number, dy: number) => {
+    if (nav === 'box') { client.sendMouseMove(dx, dy); return; }
     if (remotes && !remoteBackend) {
       if (!selectionWarning.current) Alert.alert('Choose a TV remote', 'Select the paired TV you want to control.');
       selectionWarning.current = true;
       return;
     }
-    const native=remoteBackend==='webos'&&tv?.pointer_backends?.includes('webos');
-    if(tvJoyBusy.current||(!native&&Date.now()-tvJoyLast.current<180))return;
-    const direction=remoteJoystickDirection(dx,dy);if(!direction)return;
-    tvJoyBusy.current=true;tvJoyLast.current=Date.now();const id=tvJoyEpoch.current;
-    void Promise.resolve().then(async()=>{
-      if(id!==tvJoyEpoch.current)return;
-      if(native)await api.tvPointer(settings,'move',dx,dy,()=>id===tvJoyEpoch.current);else await api.tvKey(settings,direction,remoteBackend);
-    }).catch(()=>{}).finally(()=>{tvJoyBusy.current=false;});
+    const native = remoteBackend === 'webos' && tv?.pointer_backends?.includes('webos');
+    if (tvJoyBusy.current || (!native && Date.now() - tvJoyLast.current < 180)) return;
+    const direction = remoteJoystickDirection(dx, dy);
+    if (!direction) return;
+    const id = tvJoyEpoch.current;
+    const current = () => id === tvJoyEpoch.current && AppState.currentState === 'active';
+    tvJoyBusy.current = true;
+    tvJoyLast.current = Date.now();
+    void Promise.resolve().then(async () => {
+      if (!current()) return;
+      if (native) await api.tvPointer(settings, 'move', dx, dy, current);
+      else await api.tvKey(settings, direction, remoteBackend, current);
+    }).catch(() => {}).finally(() => {
+      // A stalled request from the previous gesture must not unblock its successor.
+      if (id === tvJoyEpoch.current) tvJoyBusy.current = false;
+    });
   };
-  const joystickActive=(active:boolean)=>{setJoyActive(active);if(!active){tvJoyEpoch.current++;selectionWarning.current=false;}};
+  const joystickActive = (active: boolean) => {
+    setJoyActive(active);
+    if (!active) retireJoystick();
+  };
 
   // ---- senders -------------------------------------------------------------
 

@@ -3497,8 +3497,9 @@ export const api = {
   },
 
   /** Send one factory-remote / nav key to the active backend (see Tv.keys). */
-  tvKey(settings: ConnSettings, key: TvKey, backend?: TvBackend): Promise<ActionResult> {
+  tvKey(settings: ConnSettings, key: TvKey, backend?: TvBackend, current?: () => boolean): Promise<ActionResult> {
     return request<ActionResult>(settings, `/api/tv/key/${key}`, {
+      current,
       method: 'POST',
       ...(backend ? { body: { backend } } : {}),
       timeoutMs: 12000,

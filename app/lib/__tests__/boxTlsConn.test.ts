@@ -391,20 +391,22 @@ test('a closed pooled socket identifies ticket reconnects without replaying cont
   assert.ok(socks.every(s => s.writes[0].startsWith('POST /api/ticket?once=1 ')));
 });
 
-test('retired pointer never writes after a TLS dial or behind a busy request', async () => {
+test('retired pointer and joystick keys never write after a TLS dial or behind a busy request', async () => {
   for (const queued of [false, true]) {
     const {conn, socks, req} = rig();
     const first = queued ? req('/api/status') : undefined;
     let current = true;
-    const pointer = conn.request(frameHttpRequest('box.test', {
-      method: 'POST', path: '/api/tv/webos/pointer',
-    }), 1000, () => current);
+    const input = (path: string) => conn.request(
+      frameHttpRequest('box.test', { method: 'POST', path }), 1000, () => current,
+    );
+    const pointer = input('/api/tv/webos/pointer');
+    const key = input('/api/tv/key/left');
     const next = req('/api/audio');
     current = false;
-    await assert.rejects(pointer, /Input retired/);
+    await Promise.all([assert.rejects(pointer, /Input retired/), assert.rejects(key, /Input retired/)]);
     await first;
     assert.ok(JSON.parse((await next).body).sinks);
     assert.equal(socks.length, 1);
-    assert.ok(socks[0].writes.every(w => !w.includes('pointer')));
+    assert.ok(socks[0].writes.every(w => !w.includes('/api/tv/')));
   }
 });
