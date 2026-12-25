@@ -67,3 +67,13 @@ export function connFromBox(box: BoxConnFields): ConnSettings {
 export function connIsPinned(conn: ConnSettings): boolean {
   return !!(conn.secure && conn.pinModulus && conn.tlsPort);
 }
+
+/** Test the edited address, never a cached fallback. Keep the existing pairing
+ * pin and refuse an incomplete secure pairing before sending a credential. */
+export function connectionForTest(
+  box: BoxConnFields & { fp?: string },
+  draft: Pick<ConnSettings, 'host' | 'port' | 'token'>,
+): ConnSettings | null {
+  if ((box.secure || box.fp || box.pinModulus || box.tlsPort != null) && !connIsPinned(box)) return null;
+  return { ...connFromBox(box), ...draft, lastIp: undefined, token: draft.token || box.token };
+}

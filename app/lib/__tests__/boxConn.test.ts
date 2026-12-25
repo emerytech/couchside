@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { connFromBox, connIsPinned, pairingKey, patchBox } from '../boxConn.ts';
+import { connectionForTest, connFromBox, connIsPinned, pairingKey, patchBox } from '../boxConn.ts';
 
 const secureBox = {
   host: 'steam-machine.local',
@@ -80,4 +80,17 @@ test('a re-pair or edited endpoint rejects late metadata and last-seen writes', 
     assert.equal(patchBox(next, { lastIp: '10.1.1.12' }, oldKey), null);
     assert.equal(patchBox(next, { lastSeen: 300 }, key)?.lastSeen, 300);
   }
+});
+
+test('connection repair tests the edited address and never drops a pairing pin', () => {
+  const draft = { host: 'new.local', port: 8787, token: '' };
+  const s = connectionForTest(secureBox, draft);
+  assert.ok(s && connIsPinned(s));
+  assert.equal(s.pinModulus, secureBox.pinModulus);
+  assert.equal(s.token, secureBox.token);
+  assert.equal(s.host, draft.host);
+  assert.equal(s.lastIp, undefined);
+  assert.equal(connectionForTest({ ...secureBox, pinModulus: undefined }, draft), null);
+  assert.equal(connectionForTest({ ...plainBox, fp: 'incomplete' }, draft), null);
+  assert.equal(connectionForTest(plainBox, { ...draft, token: 'edited' })?.token, 'edited');
 });

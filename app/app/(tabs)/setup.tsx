@@ -53,6 +53,7 @@ import { TourAnchor } from '@/components/TourAnchor';
 import { registerScroller } from '@/hooks/useTourAnchor';
 import { useLockOrientation } from '@/hooks/useLockOrientation';
 import { api, ApiError } from '@/lib/api';
+import { connectionForTest } from '@/lib/boxConn';
 import { APP_BUILD, APP_VERSION, IS_PERSONAL_APK } from '@/lib/appVersion';
 import { CrashLogCard } from '@/components/CrashLogCard';
 import { isGenuinelyPurchased, recordPurchaseDate, IS_PERSONAL_BUILD, IS_DIRECT_BUILD } from '@/lib/entitlement';
@@ -294,7 +295,7 @@ function BoxEditPanel({
   }) => void | Promise<void>;
   /** Persist the volume target immediately (like the header control), so it
    * can't be reverted by a stale draft on a later Save. */
-  onVolumeTarget: (target: VolumeTarget) => void;
+  onVolumeTarget?: (target: VolumeTarget) => void;
   onCancel: () => void;
   /** True if the given host+port already belongs to a *different* box. */
   conflict: (host: string, port: number) => boolean;
@@ -328,7 +329,12 @@ function BoxEditPanel({
   }, [host, port, token]);
 
   const test = useCallback(async () => {
-    const s = conn();
+    const s = connectionForTest(box, conn());
+    if (!s) {
+      setError('This secure connection is missing its pairing details. Pair the PC again to repair it.');
+      return;
+    }
+    setError(null);
     setTesting(true);
     setAuthStep({ state: 'idle' });
     setPingStep({ state: 'running' });
@@ -348,7 +354,7 @@ function BoxEditPanel({
       setAuthStep({ state: 'fail', detail: errDetail(e) });
     }
     setTesting(false);
-  }, [conn]);
+  }, [box, conn]);
 
   const hostEmpty = host.trim().length === 0;
   const save = useCallback(async () => {
@@ -473,23 +479,27 @@ function BoxEditPanel({
         autoCorrect={false}
       />
 
-      <Text style={styles.fieldLabel}>VOLUME CONTROLS</Text>
-      <View style={styles.segRow}>
-        <Pressable
-          onPress={() => onVolumeTarget('box')}
-          style={[styles.seg, volumeTarget === 'box' && styles.segActive]}>
-          <Text style={[styles.segText, volumeTarget === 'box' && styles.segTextActive]}>
-            Box
-          </Text>
-        </Pressable>
-        <Pressable
-          onPress={() => onVolumeTarget('tv')}
-          style={[styles.seg, volumeTarget === 'tv' && styles.segActive]}>
-          <Text style={[styles.segText, volumeTarget === 'tv' && styles.segTextActive]}>
-            TV
-          </Text>
-        </Pressable>
-      </View>
+      {onVolumeTarget && (
+        <>
+          <Text style={styles.fieldLabel}>VOLUME CONTROLS</Text>
+          <View style={styles.segRow}>
+            <Pressable
+              onPress={() => onVolumeTarget('box')}
+              style={[styles.seg, volumeTarget === 'box' && styles.segActive]}>
+              <Text style={[styles.segText, volumeTarget === 'box' && styles.segTextActive]}>
+                Box
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => onVolumeTarget('tv')}
+              style={[styles.seg, volumeTarget === 'tv' && styles.segActive]}>
+              <Text style={[styles.segText, volumeTarget === 'tv' && styles.segTextActive]}>
+                TV
+              </Text>
+            </Pressable>
+          </View>
+        </>
+      )}
 
       <View style={styles.btnRow}>
         <Pressable
@@ -515,13 +525,17 @@ function BoxEditPanel({
         </View>
       )}
 
-      <View style={styles.smartTvWrap}>
-        <SmartTvSetup settings={box} />
-      </View>
+      {onVolumeTarget && (
+        <>
+          <View style={styles.smartTvWrap}>
+            <SmartTvSetup settings={box} />
+          </View>
 
-      <View style={styles.guideHoldWrap}>
-        <GuideHoldSetup settings={box} />
-      </View>
+          <View style={styles.guideHoldWrap}>
+            <GuideHoldSetup settings={box} />
+          </View>
+        </>
+      )}
 
       <View style={styles.editFooter}>
         {box.lastIp != null && (
@@ -1430,7 +1444,6 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                 await updateBox(activeBox.id, patch.host === activeBox.host ? patch : {...patch, lastIp: undefined});
                 setEditingId(null);
               }}
-              onVolumeTarget={volumeTarget => void updateBox(activeBox.id, { volumeTarget })}
               onCancel={() => setEditingId(null)}
             />
           ) : (
