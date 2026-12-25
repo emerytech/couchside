@@ -1,5 +1,8 @@
 import {Bg3MovePad} from '@/components/Bg3MovePad';
 import { airMousePlacement } from '@/lib/airMousePlacement';
+import { usePadStreamPreview } from '@/components/PadStreamPreview';
+import { canPreviewPad, padPreviewPlacement } from '@/lib/padStreamPreview';
+import { pairingKey } from '@/lib/boxConn';
 import { useInputLatency } from '@/hooks/useInputLatency';
 import { airMouseIntent } from '@/lib/airMouseIntent';
 import { syntheticUsbRoute } from '@/lib/airMouseSynthetic';
@@ -1276,8 +1279,27 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
       padRequest: `${Date.now()}-${++padSettingsSequence.current}` } });
   }, [releaseForPadChrome, router]);
 
-  // Rotation counts as learned only after a usable controller actually renders.
   const controllerAvailable = !keyboardMode && !remoteOnly && settings.caps?.gamepad !== false;
+
+  // Both desktop shortcuts and video rely on LIVE capabilities. A re-pair at
+  // the same address must also clear the previous session's poll response.
+  const pairing = activeBox ? pairingKey(activeBox) : '';
+  const desktopKey = pairing + ':' + hostKey(settings);
+  const deskPoll = usePoll<Status>(() => api.status(settings), 8000, !basic, desktopKey);
+  const airAnchor = useMemo(() => immersiveLive && landGeom.ok
+    ? airMousePlacement(landGeom.play, landGeom.nodes.map(n => n.hit)) : null, [immersiveLive, landGeom]);
+  const canPreview = canPreviewPad({ mode, immersiveLive, landscape, controllerAvailable,
+    status, stale, inputBlocked, controlReq, dev });
+  const previewAnchor = useMemo(() => canPreview ? padPreviewPlacement(landGeom, airAnchor) : null,
+    [canPreview, landGeom, airAnchor]);
+  const preview = usePadStreamPreview({
+    settings, pairing, surface: landGeom, anchor: previewAnchor, releaseControls: releaseForPadChrome,
+    caps: ready && pairing && !usbQa && deskPoll.dataKey === desktopKey && !deskPoll.error
+      ? deskPoll.data?.caps : undefined,
+  });
+  const stopPreview = preview.stop;
+
+  // Rotation counts as learned only after a usable controller actually renders.
   useEffect(() => {
     if (prefsReady && !tipLearned && controllerAvailable && mode === 'gamepad' && landscape
       && immersiveLive && landGeom.ok && status === 'connected' && !stale
@@ -1345,6 +1367,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
     if (!ready) return undefined;
 
     client.onStatus((s, d) => {
+      if (s !== 'connected') stopPreview();
       setStatus(s);
       setDev(d);
       if (s !== 'waiting') setCanForce(false);
@@ -1377,6 +1400,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
       evaluateWakeLock();
     };
     const disconnect = () => {
+      stopPreview();
       onAirTouch(false);
       focusedRef.current = false;
       // Chrome comes back the moment the Pad loses focus — see immersiveLive.
@@ -1417,7 +1441,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- connection
     // identity only; settingsRef carries the rest without re-running.
-  }, [client, ready, settings.host, settings.port, settings.token, navigation]);
+  }, [client, ready, settings.host, settings.port, settings.token, navigation, stopPreview]);
 
   // Drive the wake lock, and run the inactivity timer that releases it.
   //
@@ -1541,10 +1565,6 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
     [client],
   );
 
-  // SteamOS/Bazzite Plasma-desktop nav (Start menu / Overview / Esc). Session-
-  // aware: caps.desktop flips with each Game Mode <-> desktop switch, so poll
-  // status here like RemoteView does rather than trusting the persisted caps.
-  const deskPoll = usePoll<Status>(() => api.status(settings), 8000, !basic, hostKey(settings));
   // Steam settings shortcuts (agent >= 2.9.31). api.steamMenus is already
   // capability-gated, so an older box resolves null and the mode disappears.
   // Slow poll: this list is static for the life of a Steam install.
@@ -2152,7 +2172,6 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
   }
   // Controller layouts opt in separately: normal gameplay must not start a
   // desktop cursor just because Mouse mode defaults to Air ON.
-  const airAnchor = immersiveLive && landGeom.ok ? airMousePlacement(landGeom.play,landGeom.nodes.map(n=>n.hit)) : null;
   const controllerAir = !bg3Move && (mode === 'gamepad' || mode === 'move') && !keyboardMode && !remoteOnly ? (
     <AirMouseControls floating allowLandscape defaultOn={false}
       key={hostKey(settings)+':controller'} targetKey={hostKey(settings)+':controller'}
@@ -2198,16 +2217,17 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
             } : undefined}
           />
         ) : preset.custom ? (
-          <CustomPresetPad preset={preset} key={`${layoutIdentity}:${status}:${inputBlocked ?? ''}`} layout={landGeom} {...surfaceInputs}
+          <CustomPresetPad preview={preview.backdrop} preset={preset} key={`${layoutIdentity}:${status}:${inputBlocked ?? ''}`} layout={landGeom} {...surfaceInputs}
             locked={padLock} onToggleLock={() => setPadLock(v => !v)} onExit={exitLandscape} onMode={openModePicker} onSettings={openPadSettings} onVariant={() => setMode('move')} />
         ) : isGamePadId(preset.id) ? (
-          <CatalogPad presetId={preset.id} background={preset.background} key={`${layoutIdentity}:${status}:${inputBlocked ?? ''}`} layout={landGeom} {...surfaceInputs}
+          <CatalogPad preview={preview.backdrop} presetId={preset.id} background={preset.background} key={`${layoutIdentity}:${status}:${inputBlocked ?? ''}`} layout={landGeom} {...surfaceInputs}
             locked={padLock} onToggleLock={() => setPadLock(v => !v)} onExit={exitLandscape} onMode={openModePicker} onSettings={openPadSettings} />
         ) : preset.id === 'stardew' || preset.id === 'vampire' ? (
-          <StardewPad variant={preset.id} background={preset.background} key={`${layoutIdentity}:${status}:${inputBlocked ?? ''}`} layout={landGeom} {...surfaceInputs}
+          <StardewPad preview={preview.backdrop} variant={preset.id} background={preset.background} key={`${layoutIdentity}:${status}:${inputBlocked ?? ''}`} layout={landGeom} {...surfaceInputs}
             locked={padLock} onToggleLock={() => setPadLock((v) => !v)} onExit={exitLandscape} onMode={openModePicker} onSettings={openPadSettings} />
         ) : (
           <LandscapePad
+            preview={preview.backdrop}
             layout={landGeom}
             key={`${layoutIdentity}:${status}:${inputBlocked ?? ''}`}
             {...surfaceInputs}
@@ -2218,6 +2238,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
             onVariant={() => setMode('move')}
           />
         )}
+        {preview.button}
         {pickerOpen && <Modal transparent animationType="fade" supportedOrientations={['portrait', 'landscape']}
           onRequestClose={() => setPickerOpen(false)}>
           <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#0009' }}>
