@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Pure-logic tests for two fixes in the remote-desktop portal helper
+"""Pure-logic tests for fixes in the remote-desktop portal helper
 (agent/couchside-portal.py), the concurrency-sensitive stream path.
 
 Run: python3 tests/test_portal_helper_logic.py
 
 The helper binds Gio at IMPORT (module-level `_con = Gio.bus_get_sync(...)`), so
 it can't be imported in CI as-is. This shims a minimal fake `gi` so the module
-loads, then tests the two fixes WITHOUT any real portal / gst / D-Bus:
+loads, then tests the fixes WITHOUT any real portal / gst / D-Bus:
 
   1. verb_status() is NON-BLOCKING. `_ensure_session` holds `_SLOCK` for its whole
      run — including the Start call that blocks on the user's consent (up to
@@ -23,6 +23,8 @@ loads, then tests the two fixes WITHOUT any real portal / gst / D-Bus:
      one (last-opener wins across codecs).
 """
 import os
+import socket
+from unittest.mock import patch
 import sys
 import threading
 import time
@@ -210,6 +212,30 @@ finally:
     ph._spawn_encoder = saved_spawn
     ph._STREAM.update(proc=None, profile=None, codec=None, sub=None, done=None,
                       idle_since=None)
+
+# A stopped preview must not leave another Share prompt queued behind the
+# one KDE is already showing. Use real sockets and a blocked session lock.
+print()
+print("3. closed ensure requests leave the queue without asking for consent")
+with patch.object(ph, "peer_uid", return_value=42), patch.object(ph, "ALLOWED_UID", 42), \
+        patch.object(ph, "_ensure_session", return_value={"w": 1, "h": 1, "node": 7}) as ensure:
+    with ph._SLOCK:
+        agent, helper = socket.socketpair()
+        agent.sendall(b'{"verb":"ensure"}\n')
+        t = threading.Thread(target=ph.serve_one, args=(helper,), daemon=True)
+        t.start()
+        agent.close()
+        t.join(1)
+        check("canceled waiter exited during earlier consent", t.is_alive(), False)
+    t.join(1)
+    check("no second consent request", ensure.call_count, 0)
+    agent, helper = socket.socketpair()
+    with agent:
+        agent.settimeout(1)
+        agent.sendall(b'{"verb":"ensure"}\n')
+        ph.serve_one(helper)
+        check("active waiter still gets a session", b'"ok": true' in agent.recv(256), True)
+        check("only the active waiter called ensure", ensure.call_count, 1)
 
 print()
 if FAILURES:

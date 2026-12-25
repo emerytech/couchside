@@ -10050,7 +10050,7 @@ def _portal_connect(timeout):
         return None
 
 
-def _portal_call(verb, arg=None, timeout=10):
+def _portal_call(verb, arg=None, timeout=10, *, stream_peer=None):
     """One JSON verb over the portal socket. Returns the reply dict, or None
     when the helper is not present/dead. `ensure`/`move`/`button`/`status` only;
     `stream` uses _portal_stream (it switches to raw bytes)."""
@@ -10063,7 +10063,10 @@ def _portal_call(verb, arg=None, timeout=10):
             req["arg"] = arg
         s.sendall(json.dumps(req).encode("utf-8") + b"\n")
         buf = b""
+        deadline = time.monotonic() + timeout
         while b"\n" not in buf and len(buf) < 65536:
+            if stream_peer is not None:
+                stream_peer.wait_for(s, deadline)
             chunk = s.recv(4096)
             if not chunk:
                 break
@@ -27515,6 +27518,56 @@ def ws_send_json(conn, obj):
     ws_send(conn, WS_OP_TEXT, json.dumps(obj).encode("utf-8"))
 
 
+class _StreamStopped(Exception):
+    """Peer ended its receive-only video stream."""
+
+
+class _StreamPeer:
+    """Notice Stop even while waiting for consent or the next video frame.
+
+    A WebSocket client can keep draining video until we acknowledge CLOSE.
+    Process control frames in the pump thread so writes stay serialized.
+    """
+    def __init__(self, conn):
+        self.conn = conn
+        self.buf = bytearray()
+        conn.settimeout(20)  # bound sends to a suspended phone
+
+    def wait_for(self, source, deadline):
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("video source timed out")
+            # TLS may already hold decrypted bytes with no fd readiness.
+            if isinstance(self.conn, ssl.SSLSocket) and self.conn.pending():
+                ready = [self.conn]
+            else:
+                ready = select.select([source, self.conn], [], [], remaining)[0]
+            if self.conn in ready:
+                chunk = self.conn.recv(4096)
+                if not chunk:
+                    raise _StreamStopped
+                self.buf.extend(chunk)
+                while len(self.buf) >= 2:
+                    # No application data is expected. Only small, masked
+                    # control frames are valid on this receive-only stream.
+                    if (self.buf[0] not in (0x88, 0x89, 0x8a)
+                            or not 0x80 <= self.buf[1] <= 0xfd):
+                        ws_send(self.conn, WS_OP_CLOSE, b"\x03\xea")  # 1002
+                        raise _StreamStopped
+                    frame = ws_try_parse(self.buf)
+                    if frame is None:
+                        break
+                    op, payload = frame
+                    if op == WS_OP_CLOSE:
+                        ws_send(self.conn, WS_OP_CLOSE, payload[:2] if len(payload) != 1 else b"\x03\xea")
+                        raise _StreamStopped
+                    if op == WS_OP_PING:
+                        ws_send(self.conn, WS_OP_PONG, payload)
+            if source in ready:
+                return
+
+
 # Controller sessions. Multiple phones may be CONNECTED at once, but only one
 # HOLDS the virtual input devices at a time. A joining phone either grabs
 # control (handoff=takeover, the default and the pre-2.9.2 behavior) or asks
@@ -32355,7 +32408,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             # ensure = create the session + block on the box's consent dialog.
             # None/!ok means no module or denied -> close so the app falls back.
-            res = _portal_call("ensure", timeout=170)
+            peer = _StreamPeer(conn)
+            res = _portal_call("ensure", timeout=170, stream_peer=peer)
             if not res or not res.get("ok"):
                 try:
                     ws_send(conn, WS_OP_CLOSE)
@@ -32369,13 +32423,9 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
                 return
-            # An abruptly-backgrounded phone leaves its socket half-dead: sends
-            # stop draining but never error, so a bare sendall blocks FOREVER —
-            # a zombie thread holding one of the two stream slots (two zombies
-            # = every reopen refused). With a timeout the zombie dies in ≤20s
-            # (normal sends are <1s), releasing the slot + reaping the stream.
-            conn.settimeout(20)
-            self._screen_pump(conn, portal_sock)
+            self._screen_pump(conn, portal_sock, peer)
+        except (_StreamStopped, OSError):
+            return
         finally:
             if portal_sock is not None:
                 try:
@@ -32384,7 +32434,7 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             _screen_stream_sema.release()
 
-    def _screen_pump(self, conn, portal_sock):
+    def _screen_pump(self, conn, portal_sock, peer):
         """Read the helper's MJPEG byte stream, split whole JPEGs (FFD8..FFD9),
         send NEWEST-ONLY to `conn`: before each send, drain everything the helper
         has ready and keep only the LATEST complete JPEG, dropping older ones.
@@ -32432,6 +32482,7 @@ class Handler(BaseHTTPRequestHandler):
         portal_sock.settimeout(30)
         while True:
             try:
+                peer.wait_for(portal_sock, time.monotonic() + 30)
                 chunk = portal_sock.recv(65536)
             except OSError:
                 break
@@ -32501,7 +32552,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             # ensure = create the session + block on the box's consent dialog.
             # None/!ok means no module or denied -> close so the app falls back.
-            res = _portal_call("ensure", timeout=170)
+            peer = _StreamPeer(conn)
+            res = _portal_call("ensure", timeout=170, stream_peer=peer)
             if not res or not res.get("ok"):
                 try:
                     ws_send(conn, WS_OP_CLOSE)
@@ -32515,10 +32567,9 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
                 return
-            # As in _screen_session: a half-dead backgrounded phone would block a
-            # bare sendall forever; the 20s timeout reaps the zombie + its slot.
-            conn.settimeout(20)
-            self._h264_pump(conn, portal_sock)
+            self._h264_pump(conn, portal_sock, peer)
+        except (_StreamStopped, OSError):
+            return
         finally:
             if portal_sock is not None:
                 try:
@@ -32527,7 +32578,7 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             _h264_stream_sema.release()
 
-    def _h264_pump(self, conn, portal_sock):
+    def _h264_pump(self, conn, portal_sock, peer):
         """Read the helper's raw H.264 Annex-B byte stream and forward it to
         `conn` as WS binary frames, IN ORDER and byte-for-byte. Unlike MJPEG,
         H.264 must NOT drop bytes — every access unit depends on the ones before
@@ -32543,6 +32594,7 @@ class Handler(BaseHTTPRequestHandler):
         portal_sock.settimeout(30)
         while True:
             try:
+                peer.wait_for(portal_sock, time.monotonic() + 30)
                 chunk = portal_sock.recv(65536)
             except OSError:
                 break
