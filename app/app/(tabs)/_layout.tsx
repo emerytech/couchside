@@ -198,6 +198,7 @@ export default function TabLayout() {
         activeId: activeBox?.id,
         busy: !!activation || tour.visible,
         remoteOnly,
+        basic,
         hidePad,
         leaf: segments[segments.length - 1],
       });

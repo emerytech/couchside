@@ -53,7 +53,7 @@ import { TourAnchor } from '@/components/TourAnchor';
 import { registerScroller } from '@/hooks/useTourAnchor';
 import { useLockOrientation } from '@/hooks/useLockOrientation';
 import { api, ApiError } from '@/lib/api';
-import { connectionForTest } from '@/lib/boxConn';
+import { connectionForTest, pairingKey } from '@/lib/boxConn';
 import { APP_BUILD, APP_VERSION, IS_PERSONAL_APK } from '@/lib/appVersion';
 import { CrashLogCard } from '@/components/CrashLogCard';
 import { isGenuinelyPurchased, recordPurchaseDate, IS_PERSONAL_BUILD, IS_DIRECT_BUILD } from '@/lib/entitlement';
@@ -1437,11 +1437,15 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
         ) : basic && activeBox ? (
           editingId === activeBox.id ? (
             <BoxEditPanel
-              key={activeBox.id}
+              key={pairingKey(activeBox)}
               box={activeBox}
               conflict={(h,p) => boxes.some(b => b.id !== activeBox.id && b.host === h && b.port === p)}
               onSave={async patch => {
-                await updateBox(activeBox.id, patch.host === activeBox.host ? patch : {...patch, lastIp: undefined});
+                await updateBox(
+                  activeBox.id,
+                  patch.host === activeBox.host ? patch : { ...patch, lastIp: undefined },
+                  pairingKey(activeBox),
+                );
                 setEditingId(null);
               }}
               onCancel={() => setEditingId(null)}
@@ -1471,7 +1475,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                 </Pressable>}
                 {isEditing ? (
                   <BoxEditPanel
-                    key={`${box.id}|${box.host}|${box.port}|${box.token}`}
+                    key={pairingKey(box)}
                     box={box}
                     conflict={(h, p) =>
                       boxes.some((b) => b.id !== box.id && b.host === h && b.port === p)
@@ -1483,6 +1487,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                       await updateBox(
                         box.id,
                         patch.host !== box.host ? { ...patch, lastIp: undefined } : patch,
+                        pairingKey(box),
                       );
                       setEditingId(null);
                     }}

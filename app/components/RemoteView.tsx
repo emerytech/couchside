@@ -925,11 +925,14 @@ export function Dpad({
         <Ionicons name="chevron-forward" size={chevron} color="#0b1220" />
       </Pressable>
       <View {...okResponder.panHandlers} accessible accessibilityRole="button" accessibilityLabel={joyEnabled?"OK. Hold and drag for joystick control":"OK"} onAccessibilityTap={onOk} style={[styles.ok, geo.ok, dim && styles.dimOk, joy && styles.okJoy]}>
-        {joy ? (
-          <Ionicons name="move" size={Math.round(size * 0.15)} color={t.onAccent} />
-        ) : (
-          <Text style={[styles.okText, { fontSize: Math.round(size * 0.1) }]}>OK</Text>
-        )}
+        {/* Keep the touch target mounted when the label changes mid-drag. */}
+        <View pointerEvents="none">
+          {joy ? (
+            <Ionicons name="move" size={Math.round(size * 0.15)} color={t.onAccent} />
+          ) : (
+            <Text style={[styles.okText, { fontSize: Math.round(size * 0.1) }]}>OK</Text>
+          )}
+        </View>
       </View>
     </View>
   );
