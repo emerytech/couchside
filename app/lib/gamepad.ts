@@ -888,6 +888,16 @@ export class GamepadClient {
   }
 
   private pointerFailure?: () => void;
+  // TV errors have no request id. The agent handles frames sequentially and
+  // pongs every ping. Count outstanding keepalives too, so an earlier pong
+  // cannot mark the end of a gesture before the agent saw its stop.
+  private pendingPongs = 0;
+  private pointerStopPongs = 0;
+
+  private resetPointerSession(): void {
+    this.pointerFailure = undefined;
+    this.pendingPongs = this.pointerStopPongs = 0;
+  }
 
   /** Only call when /api/tv advertises pointer_stream; older agents reject unknown frames. */
   sendTvPointer(op: 'move' | 'click' | 'stop', dx = 0, dy = 0, onFailure?: () => void): void {
@@ -897,6 +907,10 @@ export class GamepadClient {
       dx: Math.max(-120, Math.min(120, Math.round(dx))),
       dy: Math.max(-120, Math.min(120, Math.round(dy))),
     } : {}) });
+    if (op === 'stop') {
+      this.sendRaw({ t: 'ping' });
+      this.pointerStopPongs = this.pendingPongs;
+    }
   }
 
   /** Mouse button press/release (BTN_LEFT/RIGHT/MIDDLE). */
@@ -1193,7 +1207,13 @@ export class GamepadClient {
       } catch {
         return;
       }
+      if (msg.t === 'pong') {
+        if (this.pendingPongs > 0) this.pendingPongs--;
+        if (this.pointerStopPongs > 0) this.pointerStopPongs--;
+        return;
+      }
       if (msg.t === 'tvp_error') {
+        if (this.pointerStopPongs > 0) return;
         const notify = this.pointerFailure;
         this.pointerFailure = undefined;
         notify?.();
@@ -1268,7 +1288,6 @@ export class GamepadClient {
           typeof msg.value === 'string' ? msg.value : '',
         );
       }
-      // {"t":"pong"} needs no handling.
     };
 
     ws.onerror = () => {
@@ -1279,6 +1298,7 @@ export class GamepadClient {
     ws.onclose = () => {
       if (ws !== this.ws) return;
       this.ws = null;
+      this.resetPointerSession();
       this.stopPing();
       this.setControlRequest(null);
       if (this.active) {
@@ -1392,10 +1412,10 @@ export class GamepadClient {
       this.stickPending[k] = null;
     }
     this.cancelMouseMove();
+    this.resetPointerSession();
     const ws = this.ws;
     if (ws) {
       this.ws = null;
-      this.pointerFailure = undefined;
       ws.onmessage = null;
       ws.onerror = null;
       ws.onclose = null;
@@ -1461,6 +1481,7 @@ export class GamepadClient {
       if (f.t !== 'ping') wsTrace.inputSends += 1;
       if (f.t === 'b') traceButton(f.k, f.v, 'sent');
       if (f.t === 'ping') {
+        this.pendingPongs++;
         wsTrace.pingsSent += 1;
         wsTrace.lastPingAt = Date.now();
         wsTrace.lastSocketState = 'open';

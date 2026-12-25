@@ -260,7 +260,7 @@ export function AirMouseControls(props: Props) {
   if (props.quickClick) {
     return (
       <View style={{ gap: 4 }}>
-        {menuOpen && !!message && <Text accessibilityLiveRegion="polite" style={{ color: t.textDim, fontSize: 12 }}>{message}</Text>}
+        {!!message && <Text accessibilityLiveRegion="polite" style={{ color: t.textDim, fontSize: 12 }}>{message}</Text>}
         {menuOpen && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, justifyContent: 'flex-end' }}>{tools}</View>}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           {props.leading}

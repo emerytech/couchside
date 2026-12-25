@@ -422,3 +422,28 @@ test('TV errors notify an active pointer once without dropping the box session',
   assert.equal(c.getStatus(), 'connected');
   c.close();
 });
+
+test('a delayed TV error cannot stop the next gesture, even with a keepalive in flight', t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const client = freshClient();
+  client.connect(CONN);
+  const ws = MockWebSocket.instances[0];
+  ws.openAndHello();
+  const receive = (type: string) => ws.onmessage?.({ data: JSON.stringify({ t: type }) });
+  const failures: string[] = [];
+  try {
+    t.mock.timers.tick(5000);
+    client.sendTvPointer('move', 1, 1, () => failures.push('first'));
+    client.sendTvPointer('stop');
+    client.sendTvPointer('move', 2, 3, () => failures.push('second'));
+    receive('pong'); // previous keepalive
+    receive('tvp_error');
+    assert.deepEqual(failures, []);
+    assert.equal(ws.sent.filter(s => JSON.parse(s).t === 'ping').length, 2);
+    receive('pong'); // stop processed
+    receive('tvp_error');
+    assert.deepEqual(failures, ['second']);
+  } finally {
+    client.close();
+  }
+});
