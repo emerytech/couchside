@@ -436,6 +436,8 @@ jobs:
       # and the helper socket — a client-supplied id must be refused with nothing run.
       - name: Unit tests (remote-desktop portal module)
         run: python3 tests/test_portal_module.py
+      - name: Release video sessions on WebSocket close
+        run: python3 tests/test_stream_stop.py
 
       # P4b: the H.264/WebRTC signaling relay (/ws/webrtc). Same class of surface:
       # the screenstream_h264 cap probe (honest — needs a WORKING webrtcbin), the
