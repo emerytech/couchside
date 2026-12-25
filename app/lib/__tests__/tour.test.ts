@@ -547,3 +547,11 @@ test('the component is actually wired to the rule (source guard)', async () => {
 
   assert.ok(read('hooks/useCapsSync.ts').includes('return status;'), 'useCapsSync returns its poll');
 });
+
+test('the short tour explains the launch tap, session risk and replay path', () => {
+  const copy = (anchor: string) => TOUR_STEPS.find(step => step.anchor === anchor)!.body;
+  assert.match(copy('launch.grid'), /cover.*details\. Tap Play/);
+  assert.match(copy('actions.high'), /Restart Session.*closes.*unsaved work.*Ends your session/);
+  assert.match(copy('setup.tabs'), /Boxes.*Prefs.*Replay the feature tour/);
+  assert.ok(TOUR_STEPS.every(step => step.body.length <= 140));
+});

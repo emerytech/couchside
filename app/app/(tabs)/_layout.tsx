@@ -1,3 +1,4 @@
+import { TabGlyph } from '@/components/ControlMotion';
 import { PadGuidanceContext } from '@/components/PadGuidanceContext';
 import { TabSwipeContext } from '@/components/TabSwipeContext';
 import { useLicenseActivation } from '@/hooks/useLicenseActivation';
@@ -7,6 +8,7 @@ import { router, Tabs, useSegments, useRootNavigationState } from 'expo-router';
 import { currentStep, isFinalStep, tourLink } from '@/lib/tour';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { CapsPollContext } from '@/components/BoxConnectionContext';
 import { useCapsSync } from '@/hooks/useCapsSync';
 import { hapticSelection } from '@/lib/haptics';
 import { useEntitlement } from '@/lib/EntitlementContext';
@@ -22,9 +24,10 @@ import { useFeatureTour } from '@/hooks/useFeatureTour';
 import { useDownloadWatcher } from '@/hooks/useDownloadWatch';
 import { showTourThanks, useTourThanks } from '@/hooks/useTourThanks';
 import { shouldOfferWhatsNew, shouldShowOnboarding } from '@/lib/onboarding';
+import { takePairDestination, usePairRequest } from '@/lib/postPair';
 import { useBoxes, useSettings } from '@/lib/SettingsContext';
 import { useTvs } from '@/lib/tvdirect/store';
-import { useTheme } from '@/lib/theme';
+import { readableTint, useTheme } from '@/lib/theme';
 
 // NOT the landing screen. This governs back-behaviour within the tab group; on a
 // cold start the index route (Console) is what renders. The comment that used to
@@ -110,7 +113,11 @@ export default function TabLayout() {
     }
   }, [ready, tvsReady, prefsReady, airMouseIntroDone, savedCount, tvs.length]);
   const tourEnabled = usePref('featureTour');
-  const tour = useFeatureTour(boxes.length > 0, tourEnabled && entitlementReady && !basic && !activation);
+  const tour = useFeatureTour(
+    boxes.length > 0,
+    prefsReady && tourEnabled && entitlementReady && !basic && !activation && !remoteOnly,
+    tabOrder,
+  );
   const thanksVisible = useTourThanks();
   // Offer the new first-run flow to people who were already set up before it
   // existed — the exact mirror of the fleet guard, which refuses to force it on
@@ -146,19 +153,11 @@ export default function TabLayout() {
     tour.next();
   }, [tour]);
 
-  // Take the user TO the tab being described. A spotlight on "Console" while
-  // they are looking at the Pad screen explains a screen they cannot see —
-  // reported from a device. Keyed on the step so it navigates once per step,
-  // not on every render, and only while the tour is actually up.
+  // Navigation and the spotlight share the same resolved, visible step.
   const tourStep = tour.visible ? currentStep(tour.state) : null;
   const tourTab = tourStep?.tab ?? null;
-  const navigatedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!navigationReady || activation) return;
-    if (!tourTab) {
-      navigatedFor.current = null;
-      return;
-    }
+    if (!navigationReady || activation || !tourTab || segments[0] !== '(tabs)') return;
     // ASSERT the tab, do not just fire once at it. `segments` is in the deps so
     // this re-checks after navigation settles, because a single replace() can
     // lose a race with the router's own initial route: on ANDROID the app comes
@@ -173,11 +172,7 @@ export default function TabLayout() {
     // typed-routes union has no 'index' member, which is the compiler telling
     // you the same thing.
     const onTourTab = tourTab === 'index' ? leaf === '(tabs)' : leaf === tourTab;
-    if (onTourTab) {
-      navigatedFor.current = tourTab;
-      return;
-    }
-    navigatedFor.current = tourTab;
+    if (onTourTab) return;
     router.replace(tourTab === 'index' ? '/(tabs)' : `/(tabs)/${tourTab}`);
   }, [tourTab, segments, navigationReady, activation]);
 
@@ -193,15 +188,29 @@ export default function TabLayout() {
   // Pairing beats the preference. Someone with no box who set the landing tab to
   // Pad still needs Setup first, or they land on a remote wired to nothing.
   const redirected = useRef(false);
+  const pairRequest = usePairRequest();
   useEffect(() => {
-    if (!ready || !entitlementReady || !navigationReady || redirected.current) return;
-    if (activation) { redirected.current = true; return; }
+    if (!ready || !entitlementReady || !navigationReady || !prefsReady || !tour.ready) return;
+    if (pairRequest) {
+      if (segments[0] !== '(tabs)') return;
+      redirected.current = true;
+      const destination = takePairDestination(pairRequest, {
+        activeId: activeBox?.id,
+        busy: !!activation || tour.visible,
+        remoteOnly,
+        hidePad,
+        leaf: segments[segments.length - 1],
+      });
+      if (destination) router.replace(destination);
+      return;
+    }
+    if (redirected.current) return;
+    redirected.current = true;
     // THE TOUR OWNS NAVIGATION WHILE IT IS UP. This effect is declared after the
     // tour's, so without this guard it ran second and overwrote the tour's first
     // step — the tour opened on Console's copy while the app sat on Pad, and the
     // user had to find Console themselves. Reported from a device.
-    if (tour.visible) return;
-    redirected.current = true;
+    if (activation || tour.visible) return;
     // FIRST RUN, before anything else. A truly fresh install goes to the
     // welcome/chooser flow instead of straight to Setup, whose zero-box copy
     // tells you to install a service on "the box you want to control" — a dead
@@ -234,13 +243,15 @@ export default function TabLayout() {
     // one-shot redirect guarded by `redirected`, and re-running it when the
     // flag flips would fight the navigation that flip just caused.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, entitlementReady, basic, hidePad, savedCount, boxes.length, landingTab, remoteOnly, navigationReady, activation, tour.visible]);
+  }, [ready, entitlementReady, basic, hidePad, savedCount, boxes.length, landingTab, remoteOnly, navigationReady, activation, tour.visible, tour.ready, prefsReady, pairRequest, segments, activeBox?.id]);
 
   // Bounce off a tab hidden for the active box — landing on the Pad initial
   // route for a server box, or switching from an HTPC to a server box while the
   // Pad/Launch tab is focused. Basic must never bounce onto a locked Console.
   useEffect(() => {
-    if (!ready || !navigationReady || activation) return;
+    // The tour already targets a visible tab. A second replace here can
+    // race it if the current tab just disappeared during a status poll.
+    if (!ready || !navigationReady || activation || tourTab || pairRequest) return;
     const leaf = segments[segments.length - 1];
     // Remote-only hides every box tab INCLUDING Console, so the bounce target
     // is the Remote, not the tabs index. This is also what carries a runtime
@@ -255,8 +266,11 @@ export default function TabLayout() {
     if (leaf === 'remote' || (hidePad && leaf === 'pad') || (hideLaunch && leaf === 'launch') || (hidePlay && leaf === 'play')) {
       router.replace(basic ? (boxes.length ? '/(tabs)/actions' : '/(tabs)/setup') : '/(tabs)');
     }
-  }, [ready, basic, boxes.length, hidePad, hideLaunch, hidePlay, remoteOnly, segments, navigationReady, activation]);
+  }, [ready, basic, boxes.length, hidePad, hideLaunch, hidePlay, remoteOnly, segments, navigationReady, activation, tourTab, pairRequest]);
 
+  // The tab bar can render both icon states at once. Follow the actual route.
+  const leaf = segments[segments.length - 1];
+  const selectedTab = leaf === '(tabs)' ? 'index' : leaf;
   const premiumTabIcon = (name: keyof typeof Ionicons.glyphMap, color: ColorValue) => (
     <View>
       <Ionicons name={name} size={24} color={color} />
@@ -270,6 +284,7 @@ export default function TabLayout() {
     <>
     <PadGuidanceContext.Provider value={{ busy: tour.visible || thanksVisible || offerVisible || !!activation, onRotationTipVisibility: setPadTipVisible }}>
     <TabSwipeContext.Provider value={{ order: tabOrder, enabled: !tour.visible && !thanksVisible && !offerVisible && !activation }}>
+    <CapsPollContext.Provider value={boxPoll}>
     <Tabs
       screenListeners={{ tabPress: () => hapticSelection() }}
       screenOptions={{
@@ -278,8 +293,8 @@ export default function TabLayout() {
         // it and remounts tab state; animated detachment can also leave a scene
         // blank after tour navigation. TabScreen owns the optional content fade.
         animation: 'none',
-        tabBarActiveTintColor: t.blue,
-        tabBarInactiveTintColor: t.textFaint,
+        tabBarActiveTintColor: readableTint(t.blue, t.tabBar),
+        tabBarInactiveTintColor: readableTint(t.textFaint, t.tabBar),
         tabBarStyle: immersive
           ? { display: 'none' }
           : {
@@ -293,7 +308,7 @@ export default function TabLayout() {
         options={{
           title: 'Console',
           tabBarAccessibilityLabel: basic ? 'Console, requires Forever Unlock' : 'Console',
-          tabBarIcon: ({ color }) => premiumTabIcon('pulse', color),
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'index'}>{premiumTabIcon('pulse', color)}</TabGlyph>,
           // A box dashboard with no box is an empty screen, so Console goes too
           // in remote-only mode — the only tab left is the Remote (plus Setup).
           href: remoteOnly ? null : undefined,
@@ -308,7 +323,7 @@ export default function TabLayout() {
         options={{
           title: 'Remote',
           tabBarAccessibilityLabel: basic ? 'Remote, requires Forever Unlock' : 'Remote',
-          tabBarIcon: ({ color }) => premiumTabIcon('tv', color),
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'remote'}>{premiumTabIcon('tv', color)}</TabGlyph>,
           href: remoteOnly ? undefined : null,
         }}
       />
@@ -317,7 +332,7 @@ export default function TabLayout() {
         options={{
           title: 'Play',
           tabBarAccessibilityLabel: basic ? 'Play, requires Forever Unlock' : 'Play',
-          tabBarIcon: ({ color }) => premiumTabIcon('sparkles', color),
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'play'}>{premiumTabIcon('sparkles', color)}</TabGlyph>,
           // Shown for a box that can game (has Steam); hidden in remote-only mode
           // and on a box that reports no gaming. api.recommend() probes the same cap.
           href: hidePlay ? null : undefined,
@@ -327,7 +342,7 @@ export default function TabLayout() {
         name="actions"
         options={{
           title: 'Actions',
-          tabBarIcon: ({ color }) => <Ionicons name="flash" size={24} color={color} />,
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'actions'}>{<Ionicons name="flash" size={24} color={color} />}</TabGlyph>,
           href: remoteOnly ? null : undefined,
         }}
       />
@@ -335,7 +350,7 @@ export default function TabLayout() {
         name="pad"
         options={{
           title: 'Pad',
-          tabBarIcon: ({ color }) => <Ionicons name="game-controller" size={24} color={color} />,
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'pad'}>{<Ionicons name="game-controller" size={24} color={color} />}</TabGlyph>,
           // Hidden on a server box (no virtual gamepad). null = no tab bar entry.
           href: hidePad ? null : undefined,
         }}
@@ -345,7 +360,7 @@ export default function TabLayout() {
         options={{
           title: 'Launch',
           tabBarAccessibilityLabel: basic ? 'Launch, requires Forever Unlock' : 'Launch',
-          tabBarIcon: ({ color }) => premiumTabIcon('rocket', color),
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'launch'}>{premiumTabIcon('rocket', color)}</TabGlyph>,
           // Hidden on a server box (no Steam install). null = no tab bar entry.
           href: hideLaunch ? null : undefined,
         }}
@@ -361,10 +376,11 @@ export default function TabLayout() {
         name="setup"
         options={{
           title: 'Setup',
-          tabBarIcon: ({ color }) => <Ionicons name="settings-sharp" size={24} color={color} />,
+          tabBarIcon: ({ color }) => <TabGlyph selected={selectedTab === 'setup'}>{<Ionicons name="settings-sharp" size={24} color={color} />}</TabGlyph>,
         }}
       />
     </Tabs>
+    </CapsPollContext.Provider>
     </TabSwipeContext.Provider>
     </PadGuidanceContext.Provider>
     {tour.visible ? (

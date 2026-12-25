@@ -4,6 +4,7 @@
  * custom launchers are user-defined argv commands that can be added and
  * deleted here. Tapping a tile launches it (haptic + brief toast).
  */
+import { ToastSurface } from '@/components/ControlMotion';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -29,6 +30,7 @@ import { PlaylogCard } from '@/components/PlaylogCard';
 import { EditableSection } from '@/components/EditableSection';
 import { effectiveOrder, moveSection } from '@/lib/cardLayout';
 import { useLaunchLayout, setLaunchLayout } from '@/lib/launchLayout';
+import { rememberTitles, validLaunchers } from '@/lib/playTitles';
 import { buildLauncherArgv } from '@/lib/launcherArgv';
 import { isWindowsAgent } from '@/lib/setupPhase';
 import { useCompat } from '@/hooks/useCompat';
@@ -42,7 +44,6 @@ import { usePoll } from '@/hooks/usePoll';
 import {
   api,
   Downloads,
-  hostKey,
   ImageSource,
   isActiveDownload,
   Launcher,
@@ -65,6 +66,7 @@ import { WatchPanel } from '@/components/WatchPanel';
 type TileProps = {
   launcher: Launcher;
   width: number;
+  largeType: boolean;
   /** Agent-served cover art, present for Steam tiles; undefined shows the text card. */
   coverSource?: ImageSource;
   /** Bumped on pull-to-refresh to retry a cover that previously failed to load. */
@@ -84,6 +86,7 @@ type TileProps = {
 function LauncherTile({
   launcher,
   width,
+  largeType,
   coverSource,
   retryKey,
   onLaunch,
@@ -95,27 +98,27 @@ function LauncherTile({
 }: TileProps) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const [imgFailed, setImgFailed] = useState(false);
-  // A failed cover latches to the text card so <Image> doesn't error-loop; clear
-  // the latch when the URL changes (e.g. the app healed to the box's cached IP)
-  // or the user pull-to-refreshes, so a recovered / newly-cached cover repaints.
-  const uri = coverSource?.uri;
-  useEffect(() => {
-    setImgFailed(false);
-  }, [uri, retryKey]);
-  // Narrowed to a local so the <Image> branch sees a defined source (not the
-  // `ImageSource | undefined` prop): shown only for Steam tiles that haven't errored.
-  const art = imgFailed ? undefined : coverSource;
+  // A slow poster still has a readable game name. Latch errors to this URL
+  // and refresh attempt, without clearing successful covers on pull-to-refresh.
+  const [loaded, setLoaded] = useState<string>();
+  const [failed, setFailed] = useState<{ uri: string; retryKey?: number }>();
+  const art = coverSource && failed?.uri === coverSource.uri && failed.retryKey === retryKey
+    ? undefined : coverSource;
   // The box tells us which shape it has BEFORE the image loads, so the tile is
   // laid out correctly from the first frame instead of reflowing when the
   // bytes arrive. Absent (older agent, or no local art) falls through to the
   // existing behaviour.
   const isHeader = launcher.art === 'header';
   const height = Math.round(width * 1.5); // 600x900 aspect
+  // With larger system text, let a long fallback name grow the row if it
+  // cannot fit the usual poster height. Both tiles remain aligned.
+  const size = largeType ? { width, minHeight: height } : { width, height };
 
   return (
     <Pressable
       onPress={onLaunch}
+      accessibilityRole="button"
+      accessibilityLabel={launcher.label}
       // Hold to bookmark. Tap already means "open this game", and a bookmark is
       // a note to self rather than a decision about the TV, so it earns the
       // quieter gesture — and it saves a trip through the sheet for the one
@@ -129,7 +132,7 @@ function LauncherTile({
           : undefined
       }
       accessibilityHint={onToggleBookmark ? 'Hold to bookmark' : undefined}
-      style={({ pressed }) => [styles.tile, { width, height }, pressed && styles.tilePressed]}>
+      style={({ pressed }) => [styles.tile, size, pressed && styles.tilePressed]}>
       {bookmarked ? (
         <View style={styles.bookmarkMark} pointerEvents="none">
           <Ionicons name="bookmark" size={13} color={t.onGreen} />
@@ -155,32 +158,38 @@ function LauncherTile({
             source={art}
             style={styles.tileHeaderArt}
             resizeMode="cover"
-            onError={() => setImgFailed(true)}
+            onError={() => setFailed({ uri: art.uri, retryKey })}
           />
           <View style={styles.tileHeaderLabelWrap}>
-            <Text style={styles.tileHeaderLabel} numberOfLines={3}>
+            <Text style={styles.tileHeaderLabel} numberOfLines={largeType ? undefined : 3}>
               {launcher.label}
             </Text>
           </View>
         </View>
-      ) : art ? (
-        <Image
-          source={art}
-          style={styles.tileArt}
-          resizeMode="cover"
-          onError={() => setImgFailed(true)}
-        />
       ) : (
-        <View style={styles.tileFallback}>
-          <Ionicons
-            name={launcher.kind === 'steam' ? 'game-controller' : 'rocket'}
-            size={32}
-            color={t.textFaint}
-          />
-          <Text style={styles.tileFallbackLabel} numberOfLines={3}>
-            {launcher.label}
-          </Text>
-        </View>
+        <>
+          {(!art || loaded !== art.uri) && (
+            <View style={styles.tileFallback}>
+              <Ionicons
+                name={launcher.kind === 'steam' ? 'game-controller' : 'rocket'}
+                size={32}
+                color={t.textFaint}
+              />
+              <Text style={styles.tileFallbackLabel} numberOfLines={largeType ? undefined : 3}>
+                {launcher.label}
+              </Text>
+            </View>
+          )}
+          {art && (
+            <Image
+              source={art}
+              style={StyleSheet.absoluteFill}
+              resizeMode="cover"
+              onLoad={() => setLoaded(art.uri)}
+              onError={() => setFailed({ uri: art.uri, retryKey })}
+            />
+          )}
+        </>
       )}
 
       {/* No label over art on purpose: the poster already says which game it is,
@@ -653,9 +662,9 @@ function LaunchScreen() {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const confirm = useConfirm();
-  const { settings, ready } = useSettings();
+  const { settings, ready, boxKey } = useSettings();
   const { activeBox } = useBoxes();
-  const { width } = useWindowDimensions();
+  const { width, fontScale } = useWindowDimensions();
   const [section, setSection] = useState<'games' | 'watch'>('games');
   // TWO gates, and the order matters. The box cap says the machine CAN do it;
   // the preference says the owner WANTS it offered. A gaming-only box may have
@@ -683,13 +692,19 @@ function LaunchScreen() {
   // of a red "Box unreachable" banner retrying every 2s against http://:8787.
   const configured = settings.host.trim().length > 0;
 
-  const boxKey = hostKey(settings); // resetKey: clear stale data on box switch
   const list = usePoll<{ launchers: Launcher[]; create_enabled?: boolean }>(
     () => api.launchers(settings),
     30000,
     ready && configured,
     boxKey,
   );
+
+  const allLaunchers = useMemo(() => validLaunchers(list.data?.launchers), [list.data?.launchers]);
+  useEffect(() => {
+    if (activeBox?.id && list.dataKey === boxKey) {
+      rememberTitles(boxKey, allLaunchers);
+    }
+  }, [activeBox?.id, allLaunchers, list.dataKey, boxKey]);
 
   // Does the box let the phone CREATE launchers? Only an explicit false hides
   // the Add affordance: an older agent omits create_enabled (undefined), and
@@ -851,7 +866,6 @@ function LaunchScreen() {
     setTimeout(() => setRefreshing(false), 600);
   }, [list]);
 
-  const allLaunchers = list.data?.launchers ?? [];
   // Filter by name. With 70+ games the grid is a long scroll and finding one by
   // eye is the slowest thing on this screen. Case- and space-insensitive so
   // "deadcells" finds "Dead Cells", which is how people actually type on a
@@ -1224,6 +1238,7 @@ function LaunchScreen() {
                   key={l.id}
                   launcher={l}
                   width={tileWidth}
+                  largeType={fontScale > 1}
                   coverSource={
                     l.kind === 'steam' && l.appid != null
                       ? api.steamCoverSource(settings, l.appid)
@@ -1251,9 +1266,9 @@ function LaunchScreen() {
 
       {/* Toast */}
       {toast && (
-        <View style={styles.toast} pointerEvents="none">
+        <ToastSurface key={toast} style={styles.toast} pointerEvents="none">
           <Text style={styles.toastText}>{toast}</Text>
-        </View>
+        </ToastSurface>
       )}
 
       <AddLauncherForm visible={addOpen} onClose={() => setAddOpen(false)} onSubmit={add} />
@@ -1284,7 +1299,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     paddingHorizontal: 16, paddingTop: 12, paddingBottom: 28,
     backgroundColor: t.card, borderTopColor: t.cardBorder, borderTopWidth: 1,
   },
-  editHint: { color: t.textDim, fontSize: 13 },
+  editHint: { flexShrink: 1, color: t.textDim, fontSize: 13 },
   doneBtn: { backgroundColor: t.blue, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 22 },
   doneText: { color: t.onAccent, fontWeight: '700', fontSize: 14 },
   header: {
@@ -1323,7 +1338,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     marginBottom: 14,
     gap: 12,
   },
-  dlHeader: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  dlHeader: { flexWrap: 'wrap', flexDirection: 'row', alignItems: 'center', gap: 6 },
   searchWrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1457,9 +1472,8 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: t.green,
   },
-  tileArt: { width: '100%', height: '100%' },
   tileFallback: {
-    flex: 1,
+    flexGrow: 1,
     alignItems: 'center',
     justifyContent: 'center',
     padding: 12,
@@ -1477,7 +1491,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
   // banner to fill a 2:3 tile is the distortion this whole branch exists to
   // avoid.
   tileHeaderWrap: {
-    flex: 1,
+    flexGrow: 1,
     backgroundColor: t.card,
   },
   tileHeaderArt: {
@@ -1485,7 +1499,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     aspectRatio: 460 / 215,
   },
   tileHeaderLabelWrap: {
-    flex: 1,
+    flexGrow: 1,
     justifyContent: 'center',
     paddingHorizontal: 10,
     paddingVertical: 8,

@@ -5,6 +5,7 @@
  * backend (404 -> null) or no players. Album art is fetched as a base64 data
  * URI from the resolved host (never a raw <Image> URL, which can't carry auth).
  */
+import { FeedbackButton } from '@/components/ControlMotion';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -308,7 +309,7 @@ function TransportButton({
   const styles = useThemedStyles(makeStyles);
   const color = disabled ? t.textFaint : primary ? t.bg : t.text;
   return (
-    <Pressable
+    <FeedbackButton radius={999}
       onPress={onPress}
       onLongPress={onLongPress}
       delayLongPress={delayLongPress}
@@ -324,7 +325,7 @@ function TransportButton({
       ]}>
       <Ionicons name={icon} size={primary ? 26 : 22} color={color} />
       {!!label && <Text style={[styles.tBtnLabel, { color }]}>{label}</Text>}
-    </Pressable>
+    </FeedbackButton>
   );
 }
 

@@ -659,10 +659,6 @@ export function UtilitiesSection({
           </View>
         );
       })}
-      <Text style={styles.footNote}>
-        A small set for now. As more one-click helpers land here, Utilities will move to
-        its own dashboard page.
-      </Text>
     </View>
   );
 }
@@ -686,7 +682,7 @@ const makeStyles = (t: Palette) =>
       marginTop: 10, paddingVertical: 8, paddingHorizontal: 14,
       borderWidth: 1, borderRadius: 10,
     },
-    btnText: { fontSize: 13, fontWeight: '700' },
+    btnText: { flexShrink: 1, fontSize: 13, fontWeight: '700' },
     note: { fontSize: 12, marginTop: 8, fontWeight: '600', lineHeight: 17 },
     newer: { marginTop: 10 },
     link: { color: t.blue, fontSize: 12, fontWeight: '700' },
@@ -704,7 +700,6 @@ const makeStyles = (t: Palette) =>
     autoText: { flex: 1 },
     autoLabel: { color: t.text, fontSize: 14, fontWeight: '600' },
     autoSub: { color: t.textFaint, fontSize: 12, marginTop: 2 },
-    footNote: { color: t.textFaint, fontSize: 11, lineHeight: 16, marginTop: 4, fontStyle: 'italic' },
     deckyOpRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
     deckyLog: {
       marginTop: 8, padding: 8, borderRadius: 8, backgroundColor: t.inset,

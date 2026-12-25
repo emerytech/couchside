@@ -13,6 +13,7 @@ import { useIsFocused } from 'expo-router';
 import { MotionActivityContext, useReducedMotion } from '@/lib/skin/motion';
 import { Animated, AppState, PanResponder, Platform, TextInput, StyleSheet, Text, View } from 'react-native';
 
+import { BoxConnectionProvider } from '@/components/BoxConnectionContext';
 import { BoxSwitcher } from '@/components/BoxSwitcher';
 import { AirMouseUpdateCard } from '@/components/AirMouseUpdateCard';
 import { TrialNudge } from '@/components/TrialNudge';
@@ -82,6 +83,7 @@ export function TabScreen({ children }: { children: React.ReactNode }) {
 
   return (
     <MotionActivityContext.Provider value={focused && foreground}>
+    <BoxConnectionProvider immersive={immersive}>
     <View style={styles.root}>
       {!immersive && <BoxSwitcher />}
       {/* Near the end of the trial only, and never on Setup (which already
@@ -96,6 +98,7 @@ export function TabScreen({ children }: { children: React.ReactNode }) {
         </View>
       )}
     </View>
+    </BoxConnectionProvider>
     </MotionActivityContext.Provider>
   );
 }

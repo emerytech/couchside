@@ -156,7 +156,7 @@ export function ItadIntegrationCard() {
             accessibilityRole="button"
             accessibilityLabel="Connect IsThereAnyDeal"
             style={({ pressed }) => [styles.connectBtn, (pressed || busy) && styles.pressed]}>
-            {busy ? <ActivityIndicator size="small" color={t.onAccent} />
+            {busy ? <ActivityIndicator size="small" color={t.onGreen} />
               : <Text style={styles.connectTxt}>Connect</Text>}
           </Pressable>
         </>
@@ -191,7 +191,7 @@ const makeStyles = (t: Palette) =>
     connectBtn: {
       backgroundColor: t.green, borderRadius: 999, paddingVertical: 12, alignItems: 'center',
     },
-    connectTxt: { color: t.onAccent, fontWeight: '800', fontSize: 15 },
+    connectTxt: { color: t.onGreen, fontWeight: '800', fontSize: 15 },
     pressed: { opacity: 0.6 },
     connectedBox: { gap: 6 },
     connectedName: { color: t.text, fontSize: 16, fontWeight: '700' },

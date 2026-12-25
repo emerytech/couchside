@@ -19,10 +19,9 @@ function harness() {
     useCallback: (fn: any) => fn, useRef: () => consumed,
     useEffect: (fn: () => void) => effects.push(fn),
     usePoll: () => poll, api: {},
-    hostKey: (s: any) => `${s.host}:${s.port}`,
     capsEqual: (a: any, b: any) => JSON.stringify(a) === JSON.stringify(b),
     normalizeMac: (s: any) => s || null, isValidLanIp,
-    useSettings: () => ({ settings, ready: true, update: (patch: any) => {
+    useSettings: () => ({ settings, boxKey: settings.boxKey ?? 'steam-machine.local:8787', ready: true, update: (patch: any) => {
       writes.push(patch); settings = { ...settings, ...patch };
     } }),
   };
@@ -87,4 +86,16 @@ test('a non-string agent_version is never persisted', () => {
 test('per-tab power bars cannot persist stale network metadata', () => {
   const bar = readFileSync(new URL('../../components/RemotePowerBar.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(bar, /update\(\{\s*(?:lastIp|mac)\b/);
+});
+
+test('a replacement pairing on the same PC cannot inherit the prior poll', () => {
+  const h = harness();
+  h.snapshot({ agent_version: 'previous' });
+  h.patch({ token: 'replacement', boxKey: 'replacement-key' });
+  h.render();
+  assert.equal(h.writes.length, 0);
+  h.snapshot({ agent_version: 'current' }, 'replacement-key');
+  h.render();
+  assert.equal(h.writes.length, 1);
+  assert.equal(h.writes[0].version, 'current');
 });

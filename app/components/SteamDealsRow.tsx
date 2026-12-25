@@ -72,7 +72,7 @@ export function SteamDealsRow() {
             accessibilityRole="button" accessibilityLabel={`${it.name}, ${it.discount_percent}% off — open on Steam`}
             style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
             <View style={styles.artWrap}>
-              <PlayArtwork source={{ uri: capsule(it.appid) }} title={it.name} style={styles.art} />
+              <PlayArtwork source={{ uri: capsule(it.appid) }} style={styles.art} />
               {it.discount_percent > 0 && (
                 <View style={styles.badge}><Text style={styles.badgeTxt}>-{it.discount_percent}%</Text></View>
               )}
@@ -114,7 +114,7 @@ const makeStyles = (t: Palette) =>
       position: 'absolute', top: 6, left: 6, backgroundColor: t.green,
       borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2,
     },
-    badgeTxt: { color: t.onAccent, fontWeight: '800', fontSize: 12 },
+    badgeTxt: { color: t.onGreen, fontWeight: '800', fontSize: 12 },
     name: { color: t.text, fontSize: 13, fontWeight: '600', marginTop: 6 },
     priceRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6, marginTop: 2 },
     was: { color: t.textFaint, fontSize: 11, textDecorationLine: 'line-through' },

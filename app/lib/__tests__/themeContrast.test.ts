@@ -11,7 +11,8 @@
  * `textFaint` sites renders at 10-12px, so the app's SMALLEST text was carrying
  * its LOWEST contrast — the pairing hint, the box IP, every card title.
  *
- * It reads lib/theme.ts AS TEXT rather than importing it, because theme.ts
+ * Reads the palette literals and executes the resolver with native imports
+ * stubbed rather than importing the module directly, because theme.ts
  * imports react-native and expo-secure-store and cannot be loaded by bare Node,
  * the only runner this repo has. Reading the real file is also the point: a
  * hard-coded copy of the palette would keep passing after someone edited the
@@ -22,6 +23,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -150,4 +153,44 @@ test('CONTROL: a known-bad colour is still rejected', () => {
   // failing this, the threshold has been loosened rather than the colour fixed.
   assert.ok(contrast('#8b97ad', '#ffffff') < 4.5, 'the old light textFaint now passes — threshold drifted');
   assert.ok(contrast('#5b6780', '#141c2e') < 4.5, 'the old dark textFaint now passes — threshold drifted');
+});
+
+test('buttons, tabs and swatches match the live palette in all 84 theme settings', () => {
+  // Run the app's real resolver without React Native or touching stored prefs.
+  const code = stripTypeScriptTypes(src).replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+  const theme = runInNewContext(
+    code + '\n({ THEME_PACK_KEYS, ACCENT_KEYS, ACCENTS, packPalette, resolvedPalette, readableTint, accentColor })',
+    { Platform: { OS: 'web', select: () => 'monospace' } },
+  ) as typeof import('../theme.ts');
+  const { readableTint } = theme;
+  let checked = 0;
+  for (const pack of theme.THEME_PACK_KEYS) {
+    for (const scheme of ['dark', 'light'] as const) {
+      const base = theme.packPalette(pack, scheme);
+      for (const accent of theme.ACCENT_KEYS) {
+        const t = theme.resolvedPalette(pack, scheme, accent);
+        const name = [pack, scheme, accent].join('/');
+        const expected = accent === 'blue' ? base.accent : theme.ACCENTS[accent][scheme];
+        assert.equal(theme.accentColor(pack, scheme, accent), expected, name);
+        assert.equal(t.accent, expected, name);
+        assert.equal(t.blue, expected, name);
+        for (const [text, fill] of [[t.onAccent, t.accent], [t.onGreen, t.green], [t.onRed, t.red]]) {
+          assert.ok(contrast(text, fill) >= 4.5, name + ': ' + text + ' on ' + fill);
+          // Preserve previously legible lettering, including the shipped dark theme.
+          const dark = luminance(base.bg) < 0.5;
+          const old = luminance(fill) >= 0.18
+            ? (dark ? base.onAccent : base.text)
+            : (dark ? base.text : base.onAccent);
+          if (contrast(old, fill) >= 4.5) assert.equal(text, old, name);
+        }
+        for (const [color, bg] of [[t.blue, t.tabBar], [t.textFaint, t.tabBar], [t.textFaint, t.inset], [t.green, '#101b2d']]) {
+          const tint = readableTint(color, bg);
+          assert.ok(contrast(tint, bg) >= 4.5, name + ': ' + tint + ' on ' + bg);
+          if (contrast(color, bg) >= 4.5) assert.equal(tint, color, name);
+        }
+        checked++;
+      }
+    }
+  }
+  assert.equal(checked, 84);
 });

@@ -13,7 +13,7 @@ import React, { useState } from 'react';
 import { Pressable, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { usePlayPoll, usePlaySession } from '@/hooks/usePlayPoll';
-import { PlayArtwork } from './PlayArtwork';
+import { PlayArtwork, usePlayCover } from './PlayArtwork';
 import { api, hostKey, type SteamAchievements, type SteamLibrary, type SteamProfile } from '@/lib/api';
 import { useSettings } from '@/lib/SettingsContext';
 import { mono, useTheme, useThemedStyles, type Palette } from '@/lib/theme';
@@ -44,12 +44,12 @@ export function SteamProfileCard() {
     60000, ready && configured && !!gameid && expanded, `${hostKey(settings)}:ach:${gameid ?? ''}`);
 
   const p = profile.data;
+  const cover = usePlayCover(expanded && !!library.data?.recent?.length, library.data);
   // Probe-and-appear: only when a key is set AND Steam answered.
   if (!p || !p.configured || !p.connected) return null;
 
   const lib = library.data && library.data.configured && library.data.connected ? library.data : null;
   const a = ach.data && ach.data.connected && ach.data.has_achievements ? ach.data : null;
-  const cover = (appid: string) => api.steamCoverSource(settings, num(appid));
   const stateLine = p.playing ? `Playing ${p.playing}` : (p.state ?? 'Online');
   const online = !!p.playing || (p.state_code != null && p.state_code !== 0);
 
@@ -114,7 +114,7 @@ export function SteamProfileCard() {
               <ScrollView onTouchStart={blockTabSwipe} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rail}>
                 {lib.recent.map((g) => (
                   <View key={g.appid} style={styles.recentItem}>
-                    <PlayArtwork source={cover(g.appid)} title={g.name} style={styles.recentArt} />
+                    <PlayArtwork source={cover(num(g.appid))} style={styles.recentArt} />
                     <Text style={styles.recentName} numberOfLines={1}>{g.name}</Text>
                     <Text style={styles.recentHours}>{fmtHours(g.hours)} · 2 wks</Text>
                   </View>

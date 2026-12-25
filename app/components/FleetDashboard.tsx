@@ -6,8 +6,10 @@ import { AppState, AppStateStatus, Pressable, StyleSheet, Text, View } from 'rea
 import { EditableSection } from '@/components/EditableSection';
 import { useFocusEffect } from 'expo-router';
 import { api, Status } from '@/lib/api';
+import { useBoxConnection } from '@/components/BoxConnectionContext';
+import { readAgentStatus, type BoxConnection } from '@/lib/consoleStatus';
 import { fleetHealth } from '@/lib/fleetHealth';
-import { connFromBox } from '@/lib/boxConn';
+import { connFromBox, pairingKey } from '@/lib/boxConn';
 import { effectiveOrder, moveSection } from '@/lib/cardLayout';
 import { useFleetLayout, setFleetLayout } from '@/lib/fleetLayout';
 import { hapticSelection } from '@/lib/haptics';
@@ -32,7 +34,7 @@ type FleetEntry = {
 type FleetMap = Record<string, FleetEntry>;
 
 /**
- * Poll /api/status for EVERY box while this dashboard is focused. The
+ * Poll /api/status for the other boxes while this dashboard is focused. The
  * single-target usePoll can't fan out, so this follows useBoxOnlineStatus's
  * shape instead (SettingsContext): one in-flight request per box, paused on
  * background/blur, entries pruned when a box is removed.
@@ -55,10 +57,10 @@ function useFleetStatus(boxes: Box[], intervalMs: number, enabled: boolean) {
   const mounted = React.useRef(true);
 
   // Prune entries for boxes that no longer exist.
-  const idsKey = boxes.map((b) => b.id).join(',');
+  const idsKey = boxes.map(pairingKey).join(',');
   React.useEffect(() => {
     setMap((prev) => {
-      const ids = new Set(boxesRef.current.map((b) => b.id));
+      const ids = new Set(boxesRef.current.map(pairingKey));
       let changed = false;
       const next: FleetMap = {};
       for (const [id, v] of Object.entries(prev)) {
@@ -88,22 +90,24 @@ function useFleetStatus(boxes: Box[], intervalMs: number, enabled: boolean) {
         if (!appActive) return;
         for (const box of boxesRef.current) {
           if (onlyId && box.id !== onlyId) continue;
-          if (inFlight.current.has(box.id)) continue;
-          inFlight.current.add(box.id);
+          const target = pairingKey(box);
+          if (inFlight.current.has(target)) continue;
+          inFlight.current.add(target);
           const requestGeneration = generation;
           const stillCurrent = () => current && appActive && mounted.current && generation === requestGeneration &&
-            boxesRef.current.some((b) => b.id === box.id && b.host === box.host && b.port === box.port &&
-              b.token === box.token && b.secure === box.secure && b.pinModulus === box.pinModulus && b.tlsPort === box.tlsPort);
+            boxesRef.current.some((b) => pairingKey(b) === target);
           const conn = connFromBox(box); // carries secure/tlsPort/pinModulus (KI-096)
           void api
             .status(conn)
             .then((s) => {
               if (!stillCurrent()) return;
+              const reading = readAgentStatus(s);
+              if (!reading) throw new Error('Incomplete status response');
               const now = Date.now();
-              noteBoxSeen(box.id, now, (ts) => void updateBoxRef.current(box.id, { lastSeen: ts }));
+              noteBoxSeen(target, now, (ts) => void updateBoxRef.current(box.id, { lastSeen: ts }, target));
               setMap((prev) => ({
                 ...prev,
-                [box.id]: { status: s, error: null, failures: 0, lastSuccess: now },
+                [target]: { status: reading.vitals, error: null, failures: 0, lastSuccess: now },
               }));
             })
             .catch((e: unknown) => {
@@ -111,16 +115,16 @@ function useFleetStatus(boxes: Box[], intervalMs: number, enabled: boolean) {
               const msg = e instanceof Error ? e.message : String(e);
               setMap((prev) => ({
                 ...prev,
-                [box.id]: {
-                  status: prev[box.id]?.status ?? null,
+                [target]: {
+                  status: prev[target]?.status ?? null,
                   error: msg,
-                  failures: (prev[box.id]?.failures ?? 0) + 1,
-                  lastSuccess: prev[box.id]?.lastSuccess ?? null,
+                  failures: (prev[target]?.failures ?? 0) + 1,
+                  lastSuccess: prev[target]?.lastSuccess ?? null,
                 },
               }));
             })
             .finally(() => {
-              inFlight.current.delete(box.id);
+              inFlight.current.delete(target);
             });
         }
       };
@@ -154,16 +158,17 @@ function useFleetStatus(boxes: Box[], intervalMs: number, enabled: boolean) {
         stop();
         sub.remove();
       };
-    }, [intervalMs, enabled]),
+    }, [intervalMs, enabled, idsKey]),
   );
 
   return { map, retry: (id: string) => retryRef.current?.(id) };
 }
 
-function Tile({ box, entry, active, index, onPress, management, onRetry, onEditConnection }: {
+function Tile({ box, entry, active, connection, index, onPress, management, onRetry, onEditConnection }: {
   box: Box;
   entry: FleetEntry | undefined;
   active: boolean;
+  connection?: BoxConnection;
   index: number;
   onPress: () => void;
   management?: React.ReactNode;
@@ -174,8 +179,8 @@ function Tile({ box, entry, active, index, onPress, management, onRetry, onEditC
   const styles = useThemedStyles(makeStyles);
   const { Card, Dot, Spark } = useSkinKit();
   const s = entry?.status ?? null;
-  const health = fleetHealth(entry, Date.now());
-  const up = health === 'online' && s != null;
+  const health = connection ?? fleetHealth(entry, Date.now());
+  const up = health === 'online';
   const pending = health === 'checking' || health === 'reconnecting';
   const memPct = s ? Math.round((s.mem.used_mb / s.mem.total_mb) * 100) : 0;
 
@@ -202,7 +207,7 @@ function Tile({ box, entry, active, index, onPress, management, onRetry, onEditC
           {box.host}:{box.port}
         </Text>
 
-        {s && health !== 'offline' ? (
+        {s && (up || health === 'reconnecting') ? (
           <>
             {health === 'reconnecting' && <Text style={[styles.downText, { color: t.amber }]}>
               Reconnecting · showing last reading
@@ -229,11 +234,14 @@ function Tile({ box, entry, active, index, onPress, management, onRetry, onEditC
               <Spark values={s.history?.load} color={t.blue} height={16} />
             </View>
           </>
+        ) : up ? (
+          <Text style={[styles.downText, { color: t.textDim }]}>Online · vitals unavailable</Text>
         ) : (
           <View>
-          <Text style={styles.downText}>
+          <Text style={[styles.downText, pending && { color: t.amber }]}>
             {pending
               ? health === 'checking' ? 'Checking connection…' : 'Reconnecting…'
+              : health === 'auth' ? 'Check pairing'
               : `Offline · last seen ${fmtLastSeen(entry?.lastSuccess ?? box.lastSeen ?? null)}`}
           </Text>
           {entry?.error && <View style={styles.recoveryRow}>
@@ -265,10 +273,22 @@ function Tile({ box, entry, active, index, onPress, management, onRetry, onEditC
 export function FleetDashboard({ renderManagement, onEditConnection }: { renderManagement?: (box: Box) => React.ReactNode; onEditConnection?: (box: Box) => void }) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const { boxes, activeBoxId, switchBox } = useBoxes();
+  const { boxes, activeBox, activeBoxId, switchBox, updateBox } = useBoxes();
+  const activeKey = activeBox && pairingKey(activeBox);
   const statusInterval = usePref('statusIntervalMs');
   const [editing, setEditing] = useState(false);
-  const { map: fleet, retry } = useFleetStatus(boxes, statusInterval, boxes.length > 0);
+  const { status, connection } = useBoxConnection();
+  const others = boxes.filter(b => b.id !== activeBoxId);
+  const { map: fleet, retry } = useFleetStatus(others, statusInterval, others.length > 0);
+  const activeEntry: FleetEntry = {
+    status: status.data, error: status.error?.message ?? null,
+    failures: status.error ? 1 : 0, lastSuccess: status.lastSuccess,
+  };
+  React.useEffect(() => {
+    if (activeBoxId && activeKey && status.dataKey === activeKey && status.lastSuccess != null) {
+      noteBoxSeen(activeKey, status.lastSuccess, (ts) => void updateBox(activeBoxId, { lastSeen: ts }, activeKey));
+    }
+  }, [activeBoxId, activeKey, status.dataKey, status.lastSuccess, updateBox]);
 
   const layout = useFleetLayout();
   const canonical = boxes.map((b) => b.id);
@@ -323,9 +343,10 @@ export function FleetDashboard({ renderManagement, onEditConnection }: { renderM
             <Tile
               box={box}
               management={renderManagement?.(box)}
-              onRetry={() => retry(box.id)}
+              onRetry={id === activeBoxId ? status.refresh : () => retry(box.id)}
               onEditConnection={onEditConnection ? () => onEditConnection(box) : undefined}
-              entry={fleet[box.id]}
+              entry={id === activeBoxId ? activeEntry : fleet[pairingKey(box)]}
+              connection={id === activeBoxId ? connection : undefined}
               active={box.id === activeBoxId}
               index={i}
               onPress={() => {
@@ -371,7 +392,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     paddingTop: 10,
   },
-  editHint: { color: t.textDim, fontSize: 13 },
+  editHint: { flexShrink: 1, color: t.textDim, fontSize: 13 },
   doneBtn: {
     backgroundColor: t.blue, borderRadius: 999,
     paddingVertical: 8, paddingHorizontal: 22,
@@ -399,7 +420,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     marginTop: 2,
     marginLeft: 17,
   },
-  metricsRow: { flexDirection: 'row', gap: 18, marginTop: 10, marginLeft: 17 },
+  metricsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 18, marginTop: 10, marginLeft: 17 },
   sparkWrap: { marginLeft: 17 },
   metric: {},
   metricLabel: {

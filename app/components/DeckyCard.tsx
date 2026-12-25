@@ -29,7 +29,7 @@ import { usePoll } from '@/hooks/usePoll';
 import { api, ApiError, hostKey, type DeckyLoader, type DeckyPluginsList } from '@/lib/api';
 import {
   apiErrorHint, canRunLoaderOp, DECKY_INSTALL_ALERT, DECKY_RESTART_ALL_PLUGINS, DECKY_UNINSTALL_KEEPS,
-  deckyHint, describeLoaderState, isLoaderOpActive, loaderOpCopy, runResultCopy, type Tone,
+  deckyHint, describeLoaderState, loaderCardDetail, isLoaderOpActive, loaderOpCopy, runResultCopy, type Tone,
 } from '@/lib/deckyPlugins';
 import { hapticLight, hapticSuccess, hapticWarning } from '@/lib/haptics';
 import { useSettings } from '@/lib/SettingsContext';
@@ -195,6 +195,7 @@ export function DeckyCard() {
   if (!l.installed && !l.allowed && !l.installer_ready) return null;
 
   const d = describeLoaderState(l);
+  const detail = loaderCardDetail(d);
   const hint = deckyHint(l);
   const canOp = canRunLoaderOp(l);
   const opLine = loaderOpCopy(l.op);
@@ -211,13 +212,13 @@ export function DeckyCard() {
         </View>
       </View>
 
-      <Text style={[styles.line, { color: toneColor(t, d.tone) }]}>{d.line}</Text>
+      {!!detail && <Text style={[styles.line, { color: toneColor(t, d.tone) }]}>{detail}</Text>}
 
       {l.installed ? (
         <View style={styles.row}>
           <Ionicons name="pricetag-outline" size={14} color={t.textDim} />
           <Text style={styles.rowLabel}>Version</Text>
-          <Text style={styles.rowValue} numberOfLines={1}>
+          <Text style={styles.rowValue}>
             {l.loader_update?.current ?? l.version ?? 'unknown'}
             {l.loader_update?.updatable && l.loader_update.remote ? `  →  ${l.loader_update.remote} available` : ''}
           </Text>
@@ -229,7 +230,7 @@ export function DeckyCard() {
         <View style={styles.row}>
           <Ionicons name="apps-outline" size={14} color={t.textDim} />
           <Text style={styles.rowLabel}>Plugins</Text>
-          <Text style={styles.rowValue} numberOfLines={1}>
+          <Text style={styles.rowValue}>
             {`${pl.plugins?.length ?? 0} installed`}
             {updates != null ? ` · ${updates} update${updates === 1 ? '' : 's'}` : ''}
           </Text>
@@ -306,7 +307,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
   chipText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.5, textTransform: 'uppercase' },
   line: { fontSize: 12, fontWeight: '600', lineHeight: 17 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  rowLabel: { color: t.textDim, fontSize: 12, width: 64 },
+  rowLabel: { color: t.textDim, fontSize: 12, minWidth: 64 },
   rowValue: { color: t.text, fontSize: 12, fontFamily: mono, flex: 1 },
   opRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   opText: { fontSize: 12, fontWeight: '600', lineHeight: 17, flex: 1 },

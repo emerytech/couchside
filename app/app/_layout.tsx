@@ -19,11 +19,13 @@ import { ReviewPrompt } from '@/components/ReviewPrompt';
 import { ReviewToast } from '@/components/ReviewToast';
 import { AppUpdateReminderToast } from '@/components/AppUpdateReminderToast';
 import { TrialEndsToast } from '@/components/TrialEndsToast';
+import { ReducedControlMotion } from '@/components/ControlMotion';
 import { AppToast } from '@/components/AppToast';
 import { CrashBanner } from '@/components/CrashBanner';
 import { SplashIntro } from '@/components/SplashIntro';
 import { UnlockToast } from '@/components/UnlockToast';
 import { TapCapture } from '@/components/TouchIndicatorLayer';
+import { IS_PERSONAL_APK } from '@/lib/appVersion';
 import { DeepLinkHandler } from '@/lib/DeepLink';
 import { WishlistNotifyBridge } from '@/components/WishlistNotifyBridge';
 import { EntitlementProvider } from '@/lib/EntitlementContext';
@@ -68,6 +70,7 @@ export default function RootLayout() {
     <EntitlementProvider>
       <SettingsProvider>
         <ThemeProvider value={navTheme}>
+          <ReducedControlMotion.Provider value={reducedMotion}>
           <ConfirmProvider>
           <StatusBar style={scheme === 'light' ? 'dark' : 'light'} />
           <DeepLinkHandler />
@@ -139,13 +142,14 @@ export default function RootLayout() {
           <AppToast />
           {/* Last word before the paywall lands: one-shot, on the trial's final day. */}
           <TrialEndsToast />
-          {/* Decides whether to ask for a review, and how. Asks once, ever. */}
-          <ReviewPrompt />
-          {/* The fallback invite ReviewPrompt falls back to when the OS sheet can't run. */}
-          <ReviewToast />
-          {/* Rare nudge that the MANUAL app-update check exists (Setup > Account);
-              off via the pref or its own "Don't show again". */}
-          <AppUpdateReminderToast />
+          {/* Couchside Personal has no store listing or published update channel. */}
+          {!IS_PERSONAL_APK && (
+            <>
+              <ReviewPrompt />
+              <ReviewToast />
+              <AppUpdateReminderToast />
+            </>
+          )}
           {/* "Closed unexpectedly — copy details?" on the launch after a crash,
               once per crash. Also reports the current route to the error log.
               Before SplashIntro so the splash covers it until it fades. */}
@@ -155,6 +159,7 @@ export default function RootLayout() {
           <SplashIntro />
         </TapCapture>
           </ConfirmProvider>
+          </ReducedControlMotion.Provider>
         </ThemeProvider>
       </SettingsProvider>
     </EntitlementProvider>

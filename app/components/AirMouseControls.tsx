@@ -16,6 +16,7 @@ type Props = {
   targetKey: string;
   floating?: boolean;
   quickClick?: boolean;
+  leading?: React.ReactNode;
   allowLandscape?: boolean;
   defaultOn?: boolean;
   onActiveChange?: (active:boolean)=>void;
@@ -232,12 +233,8 @@ export function AirMouseControls(props: Props) {
       .catch(()=>{if(current())setMessage('Click failed. Check connection.');});
   };
   const button = { minHeight: 42, justifyContent: 'center' as const, minWidth:44, alignItems:'center' as const, paddingHorizontal: 7, borderRadius: 10, borderWidth: 1, borderColor: t.cardBorder, backgroundColor: t.card };
-  return <View pointerEvents="box-none" style={props.floating ? {position:'absolute',right:8,bottom:8,zIndex:20,alignItems:'flex-end',gap:4} : {gap:4,alignItems:'flex-end'}}>
-    {menuOpen && !!message && <Text accessibilityLiveRegion="polite" style={{color:t.textDim,fontSize:12,width:Math.min(240,width-32),backgroundColor:t.card,borderRadius:10,padding:8}}>{message}</Text>}
-    <View style={{alignItems:'center',gap:4}}>
-    <Animated.View pointerEvents={menuOpen?'auto':'none'} accessibilityElementsHidden={!menuOpen} importantForAccessibility={menuOpen?'auto':'no-hide-descendants'} style={{overflow:'hidden',width:52,height:fan.interpolate({inputRange:[0,1],outputRange:[0,props.quickClick?236:282]}),opacity:fan,transform:[{translateY:fan.interpolate({inputRange:[0,1],outputRange:[18,0]})}]}}>
-    <View style={{ alignItems: 'center',gap:4 }}>
-
+  const tools = (
+    <>
       <Pressable accessibilityRole="switch" accessibilityLabel="Air Mouse" accessibilityState={{ checked: toggleOn }} disabled={props.available === false}
         onPress={() => { if (toggleOn) stop(); else { airMouseIntent.set(props.targetKey,true); void begin(false, true); } }} style={button}>
         <Text style={{ color: toggleOn ? t.blue : t.textDim, fontWeight: '700', fontSize: 13 }}>{toggleOn ? 'ON' : 'OFF'}</Text>
@@ -247,27 +244,56 @@ export function AirMouseControls(props: Props) {
       <Pressable accessibilityRole="button" accessibilityLabel="Click or confirm target" style={button} disabled={synthetic || props.available === false} onPress={clickPointer}><Text style={{color:t.text,fontSize:13}}>Click</Text></Pressable>
       {!props.quickClick&&<Pressable accessibilityRole="switch" accessibilityLabel="Touchpad cursor fling" accessibilityState={{checked:fling}} accessibilityHint="Continue cursor movement after a fast touchpad swipe" style={[button,{borderColor:fling?t.blue:t.cardBorder}]} onPress={()=>{void setPref('cursorFling',!fling);}}><Text style={{color:fling?t.blue:t.textDim,fontWeight:'700',fontSize:10}}>FLING</Text><Text style={{color:fling?t.blue:t.textDim,fontSize:10}}>{fling?'ON':'OFF'}</Text></Pressable>}
       <Pressable accessibilityRole="button" accessibilityLabel="Air Mouse preferences" style={button} onPress={() => { stop(false); router.push('/air-mouse-settings'); }}><Text style={{ color: t.blue, fontSize: 18 }}>⚙</Text></Pressable>
-    </View>
-    </Animated.View>
-    <Pressable accessibilityRole="button" accessibilityLabel="Air Mouse controls" accessibilityHint={message||'Show pointing controls'} accessibilityState={{expanded:menuOpen}} onPress={()=>setMenuOpen(v=>!v)} style={{width:44,height:44,borderRadius:14,alignItems:'center',justifyContent:'center',borderWidth:1,borderColor:toggleOn?t.blue:t.cardBorder,backgroundColor:t.card}}>{menuOpen ? <MaterialCommunityIcons name="close" size={24} color={toggleOn?t.blue:t.textDim} /> : <View accessibilityElementsHidden style={{alignItems:'center'}}>
+    </>
+  );
+  const launcher = (
+    <Pressable accessibilityRole="button" accessibilityLabel="Air Mouse controls" accessibilityHint={message||'Show pointing controls'} accessibilityState={{expanded:menuOpen}} onPress={()=>setMenuOpen(v=>!v)} style={{minWidth:44,minHeight:44,borderRadius:14,alignItems:'center',justifyContent:'center',borderWidth:1,borderColor:toggleOn?t.blue:t.cardBorder,backgroundColor:t.card}}>{menuOpen ? <MaterialCommunityIcons name="close" size={24} color={toggleOn?t.blue:t.textDim} /> : <View accessibilityElementsHidden style={{alignItems:'center'}}>
       <View style={{width:30,height:25}}><MaterialCommunityIcons name="cursor-default" size={25} color={toggleOn?t.blue:t.text} style={{position:'absolute',left:0,top:1}} />
         <View style={{position:'absolute',right:1,top:1,width:10,height:10,borderTopWidth:1.5,borderRightWidth:1.5,borderTopRightRadius:9,borderColor:toggleOn?t.blue:t.textDim}} />
         <View style={{position:'absolute',right:5,top:5,width:5,height:5,borderTopWidth:1.5,borderRightWidth:1.5,borderTopRightRadius:5,borderColor:toggleOn?t.blue:t.textDim}} />
       </View><Text style={{color:toggleOn?t.blue:t.textDim,fontSize:9,fontWeight:'700',lineHeight:10}}>AIR</Text>
     </View>}</Pressable>
+  );
+
+  // A dock on the LG remote keeps both tap targets in normal layout. Open
+  // the tools horizontally so they never cover a source or the D-pad.
+  if (props.quickClick) {
+    return (
+      <View style={{ gap: 4 }}>
+        {menuOpen && !!message && <Text accessibilityLiveRegion="polite" style={{ color: t.textDim, fontSize: 12 }}>{message}</Text>}
+        {menuOpen && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, justifyContent: 'flex-end' }}>{tools}</View>}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          {props.leading}
+          <View style={{ flexGrow: 1 }} />
+          {toggleOn && <Pressable accessibilityRole="button"
+            accessibilityLabel="Click TV cursor" accessibilityHint="Select at the current TV pointer position"
+            disabled={synthetic || props.available === false}
+            onPressIn={()=>{handoff.current.setTouch(true,Date.now());engine.current.reset();}}
+            onPressOut={()=>{handoff.current.setTouch(false,Date.now());engine.current.reset();}}
+            onPress={clickPointer}
+            style={({pressed})=>({minWidth:68,minHeight:48,paddingHorizontal:12,
+              borderRadius:14,borderWidth:1,borderColor:t.blue,backgroundColor:pressed?t.inset:t.card,
+              alignItems:'center',justifyContent:'center',gap:2,opacity:props.available===false?.45:1})}>
+            <MaterialCommunityIcons name="cursor-default-click" size={22} color={t.blue}/>
+            <Text style={{color:t.blue,fontWeight:'700',fontSize:11}}>CLICK</Text>
+          </Pressable>}
+          {launcher}
+        </View>
+      </View>
+    );
+  }
+
+  return <View pointerEvents="box-none" style={props.floating ? {position:'absolute',right:8,bottom:8,zIndex:20,alignItems:'flex-end',gap:4} : {gap:4,alignItems:'flex-end'}}>
+    {menuOpen && !!message && <Text accessibilityLiveRegion="polite" style={{color:t.textDim,fontSize:12,width:Math.min(240,width-32),backgroundColor:t.card,borderRadius:10,padding:8}}>{message}</Text>}
+    <View style={{alignItems:'center',gap:4}}>
+    <Animated.View pointerEvents={menuOpen?'auto':'none'} accessibilityElementsHidden={!menuOpen} importantForAccessibility={menuOpen?'auto':'no-hide-descendants'} style={{overflow:'hidden',width:52,height:fan.interpolate({inputRange:[0,1],outputRange:[0,282]}),opacity:fan,transform:[{translateY:fan.interpolate({inputRange:[0,1],outputRange:[18,0]})}]}}>
+    <View style={{ alignItems: 'center',gap:4 }}>
+
+      {tools}
     </View>
-    {props.quickClick && toggleOn && <Pressable accessibilityRole="button"
-      accessibilityLabel="Click TV cursor" accessibilityHint="Select at the current TV pointer position"
-      disabled={synthetic || props.available === false}
-      onPressIn={()=>{handoff.current.setTouch(true,Date.now());engine.current.reset();}}
-      onPressOut={()=>{handoff.current.setTouch(false,Date.now());engine.current.reset();}}
-      onPress={clickPointer}
-      style={({pressed})=>({position:'absolute',right:64,bottom:0,minWidth:68,minHeight:48,paddingHorizontal:12,
-        borderRadius:14,borderWidth:1,borderColor:t.blue,backgroundColor:pressed?t.inset:t.card,
-        alignItems:'center',justifyContent:'center',gap:2,opacity:props.available===false?.45:1})}>
-      <MaterialCommunityIcons name="cursor-default-click" size={22} color={t.blue}/>
-      <Text style={{color:t.blue,fontWeight:'700',fontSize:11}}>CLICK</Text>
-    </Pressable>}
+    </Animated.View>
+    {launcher}
+    </View>
     {props.touchpad && <View {...pad.panHandlers} accessibilityLabel="TV touchpad" style={{ minHeight: 110, borderRadius: 12, backgroundColor: t.inset, padding: 14, justifyContent: 'center' }}><Text style={{ color: t.textDim, textAlign: 'center' }}>Touchpad · tap to click · two fingers to scroll</Text></View>}
   </View>;
 }

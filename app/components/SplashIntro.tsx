@@ -15,13 +15,14 @@
  */
 import LottieView from 'lottie-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import Animated, {
   cancelAnimation,
   Easing,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
+  withDelay,
   withTiming,
 } from 'react-native-reanimated';
 
@@ -30,9 +31,6 @@ import { mono, useTheme } from '@/lib/theme';
 
 // The Lottie composition. 1024x1024, transparent, ~2s (op120 @ 60fps).
 const LAUNCH = require('../assets/launch.json');
-
-// The brand's "live" green — the app icon's mark; also the wordmark's glow.
-const LIVE = '#33d499';
 
 // Once per app launch. A module flag (not a pref): the intro is per-process, so
 // a remount of the root layout within the same launch must not replay it.
@@ -53,7 +51,7 @@ export function SplashIntro({ replay = false, onFinish }: { replay?: boolean; on
   const fadeOut = useCallback(() => {
     overlay.value = withTiming(
       0,
-      { duration: 340, easing: Easing.in(Easing.cubic) },
+      { duration: 340, easing: Easing.inOut(Easing.cubic) },
       (finished) => {
         if (finished) runOnJS(finish)();
       },
@@ -68,6 +66,21 @@ export function SplashIntro({ replay = false, onFinish }: { replay?: boolean; on
     return () => { clearTimeout(kill); cancelAnimation(overlay); };
   }, [done, replay, reduced, finish, fadeOut, overlay]);
 
+  // Follow the existing couch assembly and live-dot landing, within its 2s.
+  const title = useSharedValue(0);
+  const subtitle = useSharedValue(0);
+  useEffect(() => {
+    if (done || reduced) return;
+    const settle = { duration: 310, easing: Easing.out(Easing.cubic) };
+    title.value = withDelay(540, withTiming(1, settle));
+    subtitle.value = withDelay(780, withTiming(1, settle));
+    return () => { cancelAnimation(title); cancelAnimation(subtitle); };
+  }, [done, reduced, title, subtitle]);
+
+  const titleStyle = useAnimatedStyle(() => ({
+    opacity: title.value, transform: [{ translateY: 4 * (1 - title.value) }],
+  }));
+  const subtitleStyle = useAnimatedStyle(() => ({ opacity: subtitle.value }));
   const overlayStyle = useAnimatedStyle(() => ({ opacity: overlay.value }));
 
   if (done || reduced) return null;
@@ -87,13 +100,14 @@ export function SplashIntro({ replay = false, onFinish }: { replay?: boolean; on
             resizeMode="contain"
             onAnimationFinish={(cancelled) => { if (!cancelled) fadeOut(); }}
             style={styles.lottie}
+            webStyle={{ width: 320, height: 320 }}
           />
           {/* Wordmark, absolutely placed just under the couch (which sits mid-
               canvas), so the Lottie's empty lower canvas doesn't push it away.
               Green glow via textShadow. */}
           <View style={styles.wordmark}>
-            <Text style={[styles.brand, { color: t.text }]}>Couchside</Text>
-            <Text style={styles.remote}>remote</Text>
+            <Animated.Text style={[styles.brand, { color: t.text }, titleStyle]}>Couchside</Animated.Text>
+            <Animated.Text style={[styles.remote, subtitleStyle]}>remote</Animated.Text>
           </View>
         </View>
       </View>

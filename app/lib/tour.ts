@@ -62,8 +62,8 @@ export const TOUR_STEPS: TourStep[] = [
     tab: 'index',
     anchor: 'console.cpu',
     needsBox: true,
-    title: 'Is the box even awake?',
-    body: 'Temperature, load, memory and disks, live. The first thing to check when the TV is black and the controller does nothing.',
+    title: 'Is your PC awake?',
+    body: 'Check live temperatures, memory and disk space here, even when the TV is dark.',
   },
 
   // LAUNCH — the thing people open it for daily.
@@ -71,8 +71,8 @@ export const TOUR_STEPS: TourStep[] = [
     tab: 'launch',
     anchor: 'launch.grid',
     needsBox: true,
-    title: 'Tap asks before it launches',
-    body: 'Your library with cover art — no Big Picture, no D-pad hunting. A tap opens the game rather than starting it, with playtime and when you last opened it; launching takes over the TV, so it is never one stray tap.',
+    title: 'Launch a game',
+    body: 'Tap a cover to see details. Tap Play to start the game on your TV.',
   },
 
   // PAD — the hardware replacement.
@@ -82,8 +82,8 @@ export const TOUR_STEPS: TourStep[] = [
   {
     tab: 'pad',
     anchor: 'pad.modes',
-    title: 'The phone is a controller',
-    body: 'Switch to PAD for a real gamepad the box cannot tell from plastic: sticks, D-pad, triggers, haptics. While using PAD, turn your phone sideways to expand the gamepad. SWIPE works like an Apple TV remote and MOUSE is a trackpad you can type through — for the login boxes a controller cannot handle.',
+    title: 'Use your phone as a controller',
+    body: 'Choose PAD for a gamepad and turn your phone sideways for more room. Try SWIPE for remote controls or MOUSE for a trackpad.',
   },
   // The shortcut for the mode switch above. Worth its own step because the
   // selector sits at the very top of the screen and this does the same job
@@ -91,8 +91,8 @@ export const TOUR_STEPS: TourStep[] = [
   {
     tab: 'pad',
     anchor: 'pad.keybar',
-    title: 'Switch modes without reaching',
-    body: 'Swipe left or right across this bar to change mode — same as the buttons at the top, but where your thumb already is. Tap it to type on the box instead.',
+    title: 'Switch modes or type',
+    body: 'Swipe left or right on this bar to change modes. Tap it to type on your PC.',
   },
 
   // ACTIONS — the rescue.
@@ -104,15 +104,15 @@ export const TOUR_STEPS: TourStep[] = [
     // NAME THE CONTROL AS IT IS LABELLED. Saying "restart the display" sent users
     // hunting for a button that does not exist; and the action is tagged red and
     // "ends session", so the tour must not undersell its cost.
-    body: 'Restart Session rebuilds the desktop when the TV is black but the machine is plainly still running. It closes what is open, which is why it sits under "Ends your session".',
+    body: 'Restart Session closes all open apps. You can lose unsaved work. Find it under “Ends your session”.',
   },
 
   // SETUP — where the rest lives.
   {
     tab: 'setup',
     anchor: 'setup.tabs',
-    title: 'Everything else lives here',
-    body: 'Add more boxes, switch between them, and turn things on or off — including this tour, if you ever want to watch it again.',
+    title: 'Manage your PCs',
+    body: 'Add or switch PCs in Boxes. To see this again, go to Prefs and tap Replay the feature tour.',
   },
 ];
 
@@ -144,11 +144,22 @@ export function currentStep(state: TourState): TourStep | null {
   return TOUR_STEPS[state.step];
 }
 
-/** Advance. The LAST "next" finishes the tour rather than leaving it dangling
- *  one past the end, so a resumed session cannot show an empty toast. */
-export function advanceTour(state: TourState): TourState {
+/** Keep persisted indices in the original tour. Resolve the target BEFORE the
+ *  router sees it, including on cold start or when a box loses a capability. */
+export function visibleTourState(state: TourState, tabs: readonly string[]): TourState {
+  if (state.done) return state;
+  if (!Number.isInteger(state.step) || state.step < 0) return TOUR_FINISHED;
+  let step = state.step;
+  while (step < TOUR_STEPS.length && !tabs.includes(TOUR_STEPS[step].tab)) step++;
+  if (step >= TOUR_STEPS.length) return TOUR_FINISHED;
+  return step === state.step ? state : { step, done: false };
+}
+
+export function advanceTour(state: TourState, tabs?: readonly string[]): TourState {
   const next = state.step + 1;
-  return next >= TOUR_STEPS.length ? TOUR_FINISHED : { step: next, done: false };
+  if (next >= TOUR_STEPS.length) return TOUR_FINISHED;
+  const target = { step: next, done: false };
+  return tabs ? visibleTourState(target, tabs) : target;
 }
 
 /**
@@ -162,8 +173,11 @@ export function advanceTour(state: TourState): TourState {
  * shown, so going back past one lands where it started — correct, if slightly
  * surprising, and better than pretending the step exists.
  */
-export function previousTour(state: TourState): TourState {
-  return { step: Math.max(0, state.step - 1), done: false };
+export function previousTour(state: TourState, tabs?: readonly string[]): TourState {
+  for (let step = Math.min(state.step, TOUR_STEPS.length) - 1; step >= 0; step--) {
+    if (!tabs || tabs.includes(TOUR_STEPS[step].tab)) return { step, done: false };
+  }
+  return state;
 }
 
 /** "Skip" and finishing land in the same place: never shown again. */
@@ -187,9 +201,10 @@ export function isFinalStep(state: TourState): boolean {
 }
 
 /** 1-based position for the "2 of 4" label. */
-export function stepLabel(state: TourState): string {
-  const n = Math.min(state.step + 1, TOUR_STEPS.length);
-  return `${n} of ${TOUR_STEPS.length}`;
+export function stepLabel(state: TourState, tabs?: readonly string[]): string {
+  const shown = TOUR_STEPS.filter(step => !tabs || tabs.includes(step.tab));
+  const index = shown.indexOf(TOUR_STEPS[state.step]);
+  return `${index < 0 ? shown.length : index + 1} of ${shown.length}`;
 }
 
 // ---------------------------------------------------------------------------

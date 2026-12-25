@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mintUploadTicket } from '../ticket.ts';
+import { ensureImageTicket, getImageTicket, mintUploadTicket, subscribeImageTickets } from '../ticket.ts';
 import { PinnedSocketClosedError, PinnedTimeoutError } from '../boxTlsConn.ts';
 
 const conn = { host: 'box.local', port: 8787, token: 'synthetic', secure: true,
@@ -51,4 +51,55 @@ for (const response of [{ ...reply, status: 401 }, { ...reply, body: '{}' },
 test('unsecured box does not request a ticket', async () => {
   assert.equal(await mintUploadTicket({ ...conn, secure: false }, conn.host,
     async () => { assert.fail('must not connect'); }), null);
+});
+
+test('Play waits for one cover ticket and isolates the resolved host and pairing', async () => {
+  const host = '192.0.2.89';
+  const read = () => getImageTicket(host, conn.port, 'first');
+  const seen: (string | null)[] = [];
+  const unsubscribe = subscribeImageTickets(() => seen.push(read()));
+  let calls = 0;
+  let finish!: (value: typeof reply) => void;
+  const mint = () => ensureImageTicket(conn, host, 'first', async target => {
+    calls++;
+    assert.equal(target, host);
+    return new Promise<typeof reply>(resolve => { finish = resolve; });
+  });
+  try {
+    mint(); mint();
+    assert.equal(read(), null);
+    assert.deepEqual(seen, []);
+    finish(reply);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(seen, [ticket]);
+    assert.equal(getImageTicket(host, conn.port, 'replacement'), null);
+    assert.equal(getImageTicket(conn.host, conn.port, 'first'), null);
+    assert.equal(getImageTicket(host, conn.port), null);
+    mint();
+    assert.equal(calls, 1);
+  } finally {
+    unsubscribe();
+  }
+  ensureImageTicket(conn, host, 'replacement', async () => reply);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(getImageTicket(host, conn.port, 'replacement'), ticket);
+  assert.deepEqual(seen, [ticket]);
+});
+
+test('Play can request artwork again after a failed ticket without switching PCs', async () => {
+  const scope = 'refresh-test';
+  let calls = 0;
+  const refresh = async () => {
+    ensureImageTicket(conn, conn.host, scope, async () => {
+      if (++calls === 1) throw new PinnedSocketClosedError();
+      return reply;
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    return getImageTicket(conn.host, conn.port, scope);
+  };
+  assert.equal(await refresh(), null);
+  assert.equal(calls, 1);
+  assert.equal(await refresh(), ticket);
+  assert.equal(await refresh(), ticket);
+  assert.equal(calls, 2);
 });

@@ -2,11 +2,13 @@
 # Build a release APK on the Linux build box AND archive the Hermes source map
 # that symbolicates it, side by side, named by versionCode.
 #
-#   scripts/android-local-build.sh [--direct] [--out DIR] [--archive-only] [--force]
+#   scripts/android-local-build.sh [--direct | --personal] [--out DIR] [--archive-only] [--force]
 #
 #   --direct        the direct (off-store) edition: EXPO_PUBLIC_DIRECT=1 at
 #                   prebuild. Run from a build/direct-apk checkout (its
 #                   app.config.js gives it the .direct package id).
+#   --personal      isolated Couchside Personal build (.personal package,
+#                   full controls for noncommercial personal use).
 #   --out DIR       where the archive goes. Default: the directory that CONTAINS
 #                   this checkout (app/build is not gitignored, so never inside).
 #   --archive-only  skip npm ci / prebuild / gradle and archive what the last
@@ -50,6 +52,7 @@
 set -euo pipefail
 
 DIRECT=0
+PERSONAL=0
 OUT=""
 ARCHIVE_ONLY=0
 FORCE=0
@@ -59,6 +62,7 @@ APP="$ROOT/app"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --direct) DIRECT=1 ;;
+    --personal) PERSONAL=1 ;;
     --out) OUT="${2:?--out needs a directory}"; shift ;;
     --archive-only) ARCHIVE_ONLY=1 ;;
     --force) FORCE=1 ;;
@@ -81,10 +85,56 @@ sha256() {
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
+if [ "$PERSONAL" -eq 1 ]; then
+  [ "$DIRECT" -eq 0 ] || die "--personal and --direct are mutually exclusive"
+  [ "$ARCHIVE_ONLY" -eq 0 ] || die "--personal requires a fresh build"
+  [ "${EXPO_PUBLIC_DIRECT:-0}" != 1 ] && [ "${EXPO_PUBLIC_STORE_EDITION:-0}" != 1 ] && [ "${EXPO_PUBLIC_BETA_UNLOCK:-0}" != 1 ] \
+    || die "Cannot mix --personal with a Direct, store or beta build"
+  [ -z "${EAS_BUILD_PROFILE:-}" ] || die "--personal is a standalone local build"
+fi
+
 # ---------------------------------------------------------------- build
 if [ "$ARCHIVE_ONLY" -eq 0 ]; then
   [ -n "${JAVA_HOME:-}" ] && [ -d "$JAVA_HOME" ] || die "JAVA_HOME is not a directory (JDK 21 on the build box)"
   [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME" ] || die "ANDROID_HOME is not a directory"
+  if [ "$PERSONAL" -eq 1 ]; then
+    # Never prebuild over the user's native project or reuse an old store bundle.
+    # Only copy the phone source. Leave credentials, .env files and generated
+    # native projects out of this build entirely.
+    PERSONAL_DIR="$(mktemp -d)"
+    trap 'rm -rf "$PERSONAL_DIR"' EXIT
+    # Metro shares transforms across source directories. Isolate its cache too,
+    # so an inlined store flag cannot leak in or a Personal flag leak back out.
+    mkdir "$PERSONAL_DIR/app" "$PERSONAL_DIR/tmp"
+    export TMPDIR="$PERSONAL_DIR/tmp"
+    node - "$APP" "$PERSONAL_DIR/app" <<'NODE'
+const { cpSync, readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const [src, dest] = process.argv.slice(2);
+const config = JSON.parse(readFileSync(join(src, 'app.json'), 'utf8'));
+if (config.expo.android.package !== 'com.ets3d.rescueremote') throw Error('Expected the standard Couchside checkout');
+for (const name of ['app', 'assets', 'components', 'hooks', 'lib', 'modules', 'plugins', 'scripts',
+                    'index.android.js', 'index.js', 'package-lock.json', 'package.json', 'tsconfig.json']) {
+  cpSync(join(src, name), join(dest, name), { recursive: true });
+}
+config.expo.name = 'Couchside Personal';
+config.expo.android.package += '.personal';
+config.expo.slug += '-personal';
+config.expo.scheme = 'couchside-personal';
+// Expo merges platform schemes and intent filters with the top-level scheme.
+// A second install must not compete for store pairing or Direct license links.
+delete config.expo.android.scheme;
+delete config.expo.android.intentFilters;
+delete config.expo.extra?.eas;
+delete config.expo.owner;
+writeFileSync(join(dest, 'app.json'), JSON.stringify(config, null, 2));
+NODE
+    APP="$PERSONAL_DIR/app"
+    # Pass the marker through prebuild AND Gradle's release bundling step.
+    unset EXPO_NO_CLIENT_ENV_VARS
+    export EXPO_PUBLIC_PERSONAL_BUILD=1 EXPO_NO_DOTENV=1
+    echo "==> Building Couchside Personal in a separate workspace"
+  fi
   # Main keeps app.json authoritative for store builds. Materialize the Direct
   # config only inside an explicitly requested Direct build and remove it on exit.
   if [ "$DIRECT" -eq 1 ] && [ ! -e "$APP/app.config.js" ]; then
@@ -153,14 +203,22 @@ case "$VN" in *[!A-Za-z0-9._-]*) die "unexpected versionName: $VN" ;; esac
 if [ "$DIRECT" -eq 1 ] && [ "${PKG%.direct}" = "$PKG" ]; then
   die "--direct given but the APK's package is '$PKG' (expected ….direct) — wrong checkout?"
 fi
+if [ "$PERSONAL" -eq 1 ] && [ "$PKG" != "com.ets3d.rescueremote.personal" ]; then
+  die "--personal built the wrong package: $PKG"
+fi
 PREFIX="couchside"
+[ "${PKG%.personal}" != "$PKG" ] && PREFIX="couchside-personal"
 [ "${PKG%.direct}" != "$PKG" ] && PREFIX="couchside-direct"
 BASE="$PREFIX-$VN-vc$VC"
 
 # ---------------------------------------------------------------- the map belongs to this APK
 APK_BUNDLE_SHA=""
-TMPB="$(mktemp)"
-trap 'rm -f "$TMPB"' EXIT
+if [ "$PERSONAL" -eq 1 ]; then
+  TMPB="$PERSONAL_DIR/bundle.tmp"
+else
+  TMPB="$(mktemp)"
+  trap 'rm -f "$TMPB"' EXIT
+fi
 if command -v unzip >/dev/null 2>&1; then
   unzip -p "$APK" assets/index.android.bundle >"$TMPB" 2>/dev/null || : >"$TMPB"
 elif command -v python3 >/dev/null 2>&1; then

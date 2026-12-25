@@ -1,3 +1,4 @@
+import { FeedbackButton } from '@/components/ControlMotion';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import React from 'react';
 import { ActivityIndicator, Alert, Modal, Platform, PanResponder, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
@@ -8,8 +9,9 @@ import { CouchModeSheet } from '@/components/CouchModeSheet';
 import { ControllerWakeSheet } from '@/components/ControllerWakeSheet';
 import { ScreensaverSheet } from '@/components/ScreensaverSheet';
 import { SleepTimerSheet } from '@/components/SleepTimerSheet';
+import { useBoxConnection } from '@/components/BoxConnectionContext';
 import { usePoll } from '@/hooks/usePoll';
-import { api, Displays, hostKey, PowerSchedule, Screensaver, Status, Tv, TvOp, UsbWakeState, VolumeTarget } from '@/lib/api';
+import { api, Displays, PowerSchedule, Screensaver, Tv, TvOp, UsbWakeState, VolumeTarget } from '@/lib/api';
 import { hapticError, hapticLight, hapticSuccess } from '@/lib/haptics';
 import { getPref, usePref } from '@/lib/prefs';
 import { connFromBox } from '@/lib/boxConn';
@@ -162,8 +164,7 @@ function VolumeSlider({
  * compact trigger opens a dropdown (like the box switcher) with big buttons:
  * box power that adapts to reachability (suspend while up, Wake-on-LAN once
  * offline, blocked on WiFi), and volume/mute when the agent reports a backend.
- * Self-contained (own status poll + probes); renders nothing when there is
- * nothing to control.
+ * Shares the header status poll and renders nothing when there is nothing to control.
  */
 /**
  * `compact` is set by BoxSwitcher when the measured header row is too narrow to
@@ -178,7 +179,7 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
   const { height } = useWindowDimensions();
   const reducedMotion = useReducedMotion();
   const confirm = useConfirm();
-  const { settings, ready, update } = useSettings();
+  const { settings, boxKey, ready, update } = useSettings();
   // Other boxes in the fleet are potential Wake-on-LAN relays: iOS blocks UDP
   // for apps, so an awake box must broadcast the magic packet for a sleeping one.
   const { boxes, activeBoxId } = useBoxes();
@@ -190,18 +191,10 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
     if (!open) setSliderOpen(false);
   }, [open]);
 
-  const statusInterval = usePref('statusIntervalMs');
-  // hostKey as resetKey: usePoll guarantees `status.data` always belongs to
-  // the CURRENT box (cleared on switch, in-flight results for the old box
-  // discarded). The learners below persist onto the active box, and this bar
-  // is mounted once per tab screen — without that guarantee a stale instance
-  // once mis-attributed one box's data to another and the competing writes
-  // ping-ponged forever ("Maximum update depth exceeded").
-  const boxKey = hostKey(settings);
-  const status = usePoll<Status>(
-    () => api.status(settings), statusInterval, ready && configured, boxKey);
-  const s = status.data;
-  const reachable = configured && status.error == null && s != null;
+  const { status, connection } = useBoxConnection();
+  // An agent can answer authenticated requests even when a vitals probe fails.
+  const reachable = connection === 'online';
+  const s = reachable ? status.data : null;
 
   // Address/MAC learning belongs to the single tab-layout useCapsSync poll.
   // Per-tab snapshots can disagree on a dual-interface box and must not
@@ -314,7 +307,7 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
   const [bpOpened, setBpOpened] = React.useState(false);
   // Live box identity for the in-flight guards below. A ref, NOT the closure's
   // `settings`: the handler closes over the box it was rendered for, so
-  // comparing `sentTo === hostKey(settings)` inside the closure compares box A
+  // comparing `sentTo === boxKey` inside the closure compares box A
   // with box A and always passes — a guard that guards nothing. (Caught in
   // self-review minutes after writing exactly that.) The ref is reassigned
   // every render, so at resolution time it holds whichever box is active NOW.
@@ -832,7 +825,7 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
       {/* Couch Mode: fling this desktop box to the TV in Game Mode (or come
           back). Fills the header's empty middle; only shows on capable boxes. */}
       {hasCouch && (
-        <Pressable
+        <FeedbackButton radius={999}
           onPress={() => {
             hapticLight();
             setCouchOpen(true);
@@ -864,10 +857,10 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
               {inGameMode ? 'Game Mode' : 'Desktop Mode'}
             </Text>
           )}
-        </Pressable>
+        </FeedbackButton>
       )}
 
-      <Pressable
+      <FeedbackButton radius={999}
         onPress={() => {
           hapticLight();
           setOpen(true);
@@ -879,7 +872,7 @@ export function RemotePowerBar({ compact = false }: { compact?: boolean }) {
         style={({ pressed }) => [styles.trigger, pressed && styles.pressed]}>
         {waking ? <ActivityIndicator size="small" color={t.green} /> : <Ionicons name={triggerIcon} size={20} color={t.text} />}
         <Ionicons name="chevron-down" size={14} color={t.textDim} />
-      </Pressable>
+      </FeedbackButton>
 
       <Modal
         visible={open}

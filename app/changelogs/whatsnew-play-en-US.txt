@@ -1,3 +1,3 @@
-Couch Mode now separates TV-control warnings from Game Mode readiness. On a handheld's built-in screen, it explains that audio stays on the box instead of reporting an audio failure.
+Seeing “App 489830” instead of a game title? Steam changed how it stores game names. Play now looks up missing titles on your PC as soon as you open Play. You can skip the trip to Launch.
 
-Update the Linux service to 2.9.133 for secure-connection responsiveness, safer file uploads, and a clearer TV-input explanation. Existing controls and Android Wake-on-LAN are unchanged.
+For the full fix on Linux, update the Couchside agent on your PC too. You can keep your existing pairing.

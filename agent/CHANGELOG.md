@@ -18,6 +18,10 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.142
+
+- Seeing “App 489830” in Play? Steam changed how it stores game names. Update the Couchside agent on this PC to restore titles in your recommendations. Your pairing and play history stay in place.
+
 ## 2.9.141
 
 - Crimson Saber now includes ignition, crackle and retraction sounds for standalone and Decky installs. Existing custom WAVs take priority for each cue.
