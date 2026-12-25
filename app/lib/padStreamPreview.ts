@@ -41,7 +41,7 @@ export function padPreviewPlacement(layout: PadLayout, air: Rect | null): Rect |
   return airMousePlacement(layout.play, occupied);
 }
 
-export type PreviewState = { scope: object; phase: 'confirm' | 'watching' | 'failed' } | null;
+export type PreviewState = { scope: object; phase: 'confirm' | 'watching' | 'failed'; useJpeg?: boolean } | null;
 
 /** An opt-in belongs to one continuous foreground controller session. A late
  * decoder error or confirmation from a previous attempt cannot affect a retry. */
@@ -49,6 +49,13 @@ export function advancePreview(state: PreviewState, attempt: NonNullable<Preview
   if (state !== attempt) return state;
   if (attempt.phase === 'failed') return null;
   return { scope: attempt.scope, phase: attempt.phase === 'confirm' ? 'watching' : 'failed' };
+}
+
+/** The decoder can report missing WebCodecs before a video connection.
+ * Only that explicit signal allows a fallback. A denied request never retries. */
+export function previewWithoutDecoder(state: PreviewState, attempt: NonNullable<PreviewState>): PreviewState {
+  if (state !== attempt || state.phase !== 'watching' || state.useJpeg) return state;
+  return { ...state, useJpeg: true };
 }
 
 export const PREVIEW_START_MS = 45_000; // allow time to approve the portal prompt on the PC

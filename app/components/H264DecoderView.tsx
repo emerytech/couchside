@@ -115,7 +115,11 @@ function handleAU(au){
 }
 
 var ws;
-try{ ws=new WebSocket(WS_URL); }catch(e){ post({t:'wserror'}); }
+// The host view handles missing WebCodecs. Avoid asking the PC to
+// start a stream (and possibly show a consent prompt) we cannot decode.
+if(typeof VideoDecoder!=='undefined'){
+  try{ ws=new WebSocket(WS_URL); }catch(e){ post({t:'wserror'}); }
+}
 if(ws){ ws.binaryType='arraybuffer';
   ws.onopen=function(){ post({t:'wsopen'}); };
   ws.onclose=function(e){ post({t:'wsclose', code:e.code}); };

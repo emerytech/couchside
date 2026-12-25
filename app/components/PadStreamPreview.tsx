@@ -7,15 +7,15 @@ import { useScreenStream } from '@/hooks/useScreenStream';
 import { resolveEffectiveHost, type BoxCaps, type ConnSettings } from '@/lib/api';
 import type { Rect } from '@/lib/padLayout';
 import {
-  advancePreview, padPreviewFormat, previewStalled, type PreviewFormat, type PreviewState,
+  advancePreview, padPreviewFormat, previewStalled, previewWithoutDecoder, type PreviewFormat, type PreviewState,
 } from '@/lib/padStreamPreview';
 import { showToast } from '@/lib/toast';
 import { useTheme } from '@/lib/theme';
 
 /** The frame state lives here so MJPEG never rerenders the Pad input surface.
  * Unmounting this layer releases its decoder/socket and discards the last frame. */
-function PreviewVideo({ settings, host, format, onFailure }: {
-  settings: ConnSettings; host: string; format: PreviewFormat; onFailure: () => void;
+function PreviewVideo({ settings, host, format, onFailure, onNoDecoder }: {
+  settings: ConnSettings; host: string; format: PreviewFormat; onFailure: () => void; onNoDecoder: () => void;
 }) {
   const hostChanged = resolveEffectiveHost(settings) !== host;
   const jpeg = useScreenStream(settings, !hostChanged && format === 'MJPEG', '720p20');
@@ -31,11 +31,13 @@ function PreviewVideo({ settings, host, format, onFailure }: {
     if (m.t === 'stats' && m.framesPainted > frames.current) {
       frames.current = m.framesPainted;
       painted();
-    } else if ((m.t === 'env' && !m.hasVideoDecoder) || m.t === 'cfgerror' ||
+    } else if (m.t === 'env' && !m.hasVideoDecoder) {
+      onNoDecoder();
+    } else if (m.t === 'cfgerror' ||
       m.t === 'wsclose' || m.t === 'wserror' || m.t === 'decerror' || m.t === 'chunkerror') {
       onFailure();
     }
-  }, [onFailure, painted]);
+  }, [onFailure, onNoDecoder, painted]);
   useEffect(() => { if (hostChanged || jpeg.failed) onFailure(); }, [hostChanged, jpeg.failed, onFailure]);
   // A static desktop may send byte-identical JPEGs. React does not reload an
   // unchanged image URI, but each received copy still proves the stream lives.
@@ -79,12 +81,16 @@ type Options = {
 export function usePadStreamPreview({ settings, caps, anchor, pairing, surface, releaseControls }: Options) {
   const t = useTheme();
   const host = resolveEffectiveHost(settings);
-  const format = anchor && (Platform.OS === 'ios' || Platform.OS === 'android')
+  const preferred = anchor && (Platform.OS === 'ios' || Platform.OS === 'android')
     ? padPreviewFormat(settings, host, caps) : null;
-  const scope = useMemo(() => ({}), [pairing, host, format, surface]);
+  const scope = useMemo(() => ({}), [pairing, host, preferred, surface, settings.secure, settings.tlsPort, settings.pinModulus, settings.token, settings.port]);
   const [state, setState] = useState<PreviewState>(null);
   const stop = useCallback(() => setState(null), []);
   const attempt = state?.scope === scope ? state : null;
+  const format = preferred === 'H.264' && attempt?.useJpeg ? 'MJPEG' : preferred;
+  const onNoDecoder = useCallback(() => {
+    if (attempt && format === 'H.264') setState(current => previewWithoutDecoder(current, attempt));
+  }, [attempt, format]);
   const advance = useCallback(() => {
     if (attempt) setState(current => advancePreview(current, attempt));
   }, [attempt]);
@@ -125,9 +131,9 @@ export function usePadStreamPreview({ settings, caps, anchor, pairing, surface, 
                 Show PC screen behind controls?
               </Text>
               <Text style={{ color: t.textDim, lineHeight: 20 }}>
-                Experimental · {format} video only. {settings.secure
+                Experimental · {format === 'H.264' ? 'H.264 or MJPEG' : format} video only. {settings.secure
                   ? 'Uses your encrypted connection.'
-                  : 'This pairing is unencrypted. Only use it on a trusted network.'} You may need to approve sharing on the PC.
+                  : 'This pairing is unencrypted. Only use it on a trusted network.'} Approve sharing on your PC if prompted. Stop disconnects this phone. The PC may keep capturing for 15 minutes.
               </Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 12 }}>
                 <Pressable accessibilityRole="button" onPress={stop} style={styles.action}>
@@ -147,7 +153,7 @@ export function usePadStreamPreview({ settings, caps, anchor, pairing, surface, 
     </>
   );
   const backdrop = active
-    ? <PreviewVideo settings={settings} host={host} format={format} onFailure={advance} /> : null;
+    ? <PreviewVideo settings={settings} host={host} key={format} format={format} onFailure={advance} onNoDecoder={onNoDecoder} /> : null;
   return { stop, backdrop, button };
 }
 

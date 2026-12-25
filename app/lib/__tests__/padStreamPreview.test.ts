@@ -4,7 +4,7 @@ import { airMousePlacement } from '../airMousePlacement.ts';
 import { GAME_PAD_IDS } from '../gamePadCatalog.ts';
 import { gamePresetLayout, padLayout, rectsIntersect, stardewLayout, vampireLayout } from '../padLayout.ts';
 import {
-  advancePreview, canPreviewPad, padPreviewFormat, padPreviewPlacement, previewStalled, PREVIEW_START_MS, PREVIEW_STALL_MS,
+  advancePreview, canPreviewPad, padPreviewFormat, padPreviewPlacement, previewStalled, previewWithoutDecoder, PREVIEW_START_MS, PREVIEW_STALL_MS,
 } from '../padStreamPreview.ts';
 
 const pc = { host: 'gaming.local', port: 8787, lastIp: '192.168.1.12', token: 'fixture-only' };
@@ -65,6 +65,22 @@ test('one confirmation starts one preview, and late events cannot start or stop 
   assert.equal(advancePreview(failed, failed), null);
   const retry = { ...live };
   assert.equal(advancePreview(retry, live), retry, 'late error from the first decoder');
+});
+
+test('missing WebCodecs switches only the current live attempt to MJPEG once', () => {
+  const confirm = { scope: {}, phase: 'confirm' } as const;
+  assert.equal(previewWithoutDecoder(confirm, confirm), confirm);
+  const live = advancePreview(confirm, confirm)!;
+  const jpeg = previewWithoutDecoder(live, live)!;
+  assert.equal(jpeg.phase, 'watching');
+  assert.equal(jpeg.useJpeg, true);
+  assert.equal(previewWithoutDecoder(jpeg, jpeg), jpeg);
+  assert.equal(advancePreview(jpeg, live), jpeg, 'late H.264 error');
+  assert.equal(previewWithoutDecoder(null, live), null, 'stopped');
+  const retry = { ...live };
+  assert.equal(previewWithoutDecoder(retry, live), retry, 'late error from a previous attempt');
+  const failed = advancePreview(live, live)!;
+  assert.equal(previewWithoutDecoder(failed, live), failed, 'no retry on denial');
 });
 
 test('the portal can wait for approval but a black or frozen stream is bounded', () => {
