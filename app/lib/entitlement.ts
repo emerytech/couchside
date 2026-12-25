@@ -353,3 +353,12 @@ export async function revalidateWithStore(local: Entitlement): Promise<Entitleme
   }
   return local;
 }
+
+/** Headless wishlist checks must honor the same uncached self-build fallback.
+ * Official and Direct installs never start a background billing lookup. */
+export async function canCheckWishlist(): Promise<boolean> {
+  const local = await getEntitlement();
+  if (local.state !== 'expired') return true;
+  if (IS_DIRECT_BUILD || process.env.EXPO_PUBLIC_STORE_EDITION === '1') return false;
+  return (await revalidateWithStore(local)).state !== 'expired';
+}

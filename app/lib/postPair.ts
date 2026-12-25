@@ -34,6 +34,7 @@ export function takePairDestination(request: PairRequest, view: {
   activeId: string | undefined;
   busy: boolean;
   remoteOnly: boolean;
+  basic: boolean;
   hidePad: boolean;
   leaf: string;
 }) {
@@ -41,7 +42,7 @@ export function takePairDestination(request: PairRequest, view: {
   publish(null);
   if (view.busy || request.id !== view.activeId) return null;
   // Unknown capabilities still get the Pad until the first status arrives.
-  const target = view.remoteOnly ? 'remote' : view.hidePad ? '(tabs)' : 'pad';
+  const target = view.remoteOnly ? 'remote' : !view.hidePad ? 'pad' : view.basic ? 'actions' : '(tabs)';
   if (view.leaf === target) return null;
-  return target === '(tabs)' ? '/(tabs)' : target === 'pad' ? '/(tabs)/pad' : '/(tabs)/remote';
+  return target === '(tabs)' ? '/(tabs)' : `/(tabs)/${target}` as const;
 }

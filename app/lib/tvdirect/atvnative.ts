@@ -275,14 +275,28 @@ export type RawTlsSocket = {
 };
 
 export function makeRawTlsConnect(caPem?: string) {
-  return (host: string, port: number): Promise<RawTlsSocket> =>
+  return (host: string, port: number, signal: AbortSignal, timeoutMs: number): Promise<RawTlsSocket> =>
     new Promise((resolve, reject) => {
       let settled = false;
       let dataCb: ((b: Uint8Array) => void) | null = null;
       let closeCb: (() => void) | null = null;
-      const sock = TcpSocket.connectTLS({ host, port, ...tlsTrust(caPem) }, () => {
+      if (signal.aborted) { reject(new Error('webos dial cancelled')); return; }
+      // Before connectTLS calls back there is no ByteSocket for the session
+      // to close. Retire the native dial here, including on Android's TCP path.
+      const fail = (error: Error) => {
         if (settled) return;
         settled = true;
+        signal.removeEventListener('abort', abort);
+        reject(error);
+      };
+      const abort = () => {
+        fail(new Error('webos dial cancelled'));
+        try { sock.destroy(); } catch {}
+      };
+      const sock = TcpSocket.connectTLS({ host, port, connectTimeout: timeoutMs, ...tlsTrust(caPem) }, () => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', abort);
         resolve({
           write: (bytes) => sock.write(Buffer.from(bytes) as unknown as string),
           onData: (cb) => { dataCb = cb; },
@@ -294,8 +308,12 @@ export function makeRawTlsConnect(caPem?: string) {
         const bytes = typeof d === 'string' ? Uint8Array.from(Buffer.from(d, 'base64')) : Uint8Array.from(d);
         dataCb?.(bytes);
       });
-      sock.on('error', (e: Error) => { if (!settled) { settled = true; reject(e); } });
-      sock.on('close', () => { closeCb?.(); });
+      sock.on('error', fail);
+      sock.on('close', () => {
+        if (!settled) fail(new Error('webos socket closed during dial'));
+        else closeCb?.();
+      });
+      signal.addEventListener('abort', abort);
     });
 }
 

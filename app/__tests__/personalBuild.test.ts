@@ -30,14 +30,14 @@ function loadModule(file: string, dependencies: Record<string, unknown>, flags =
   return exports as Record<string, Function>;
 }
 
-function expiredInstall(flags: Record<string, string>, dev = false) {
+function expiredInstall(flags: Record<string, string>, dev = false, billing = "none") {
   let restores = 0;
   const stored = new Map([['couchpilot.entitlement.first-launch.v1', String(Date.now() - 8 * 86400000)]]);
   const entitlement = loadModule('../lib/entitlement.ts', {
     'react-native': { Platform: { OS: 'android' } },
     'expo-secure-store': { getItemAsync: (k: string) => stored.get(k), setItemAsync: (k: string, v: string) => stored.set(k, v) },
     './license': {},
-    './purchase': { restore: () => { restores++; return { state: 'none' }; }, getProduct: () => ({}) },
+    './purchase': { restore: () => { restores++; return { state: billing }; }, getProduct: () => ({}) },
   }, flags, dev);
   return { entitlement, stored, restores: () => restores };
 }
@@ -93,6 +93,19 @@ test('day eight keeps the store and Direct policies, even with a conflicting per
     assert.equal((await entitlement.revalidateWithStore(local)).state, 'expired');
     assert.equal(restores(), flags.EXPO_PUBLIC_DIRECT ? 0 : 1);
   }
+});
+
+test('background wishlist checks allow the uncached fallback only for unmarked builds', async () => {
+  const editions: Record<string,string>[] = [{EXPO_PUBLIC_STORE_EDITION:'1'}, {EXPO_PUBLIC_DIRECT:'1'}];
+  for (const flags of editions) {
+    const f = expiredInstall(flags, false, 'unavailable');
+    assert.equal(await f.entitlement.canCheckWishlist(), false);
+    assert.equal(f.restores(), 0);
+  }
+  const f = expiredInstall({}, false, 'unavailable');
+  assert.equal(await f.entitlement.canCheckWishlist(), true);
+  assert.equal(f.stored.size, 1);
+  assert.equal(await expiredInstall({}).entitlement.canCheckWishlist(), false);
 });
 
 function widgetForPackage(applicationId: string) {

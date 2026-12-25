@@ -2,8 +2,7 @@
 export class AirMouseIntentStore {
   private values = new Map<string, boolean>();
   resolve(target: string, defaultOn: boolean): boolean {
-    if (!this.values.has(target)) this.values.set(target, defaultOn);
-    return this.values.get(target)!;
+    return this.values.get(target) ?? defaultOn;
   }
   set(target: string, on: boolean) { this.values.set(target, on); }
 }

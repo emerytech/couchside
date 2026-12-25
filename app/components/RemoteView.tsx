@@ -223,19 +223,51 @@ export function RemoteView({
     [],
   );
 
-  const tvJoyBusy=useRef(false),tvJoyEpoch=useRef(0),tvJoyLast=useRef(0);
-  const joystickMove=(dx:number,dy:number)=>{
-    if(nav==='box'){client.sendMouseMove(dx,dy);return;}
-    const native=remoteBackend==='webos'&&tv?.pointer_backends?.includes('webos');
-    if(tvJoyBusy.current||(!native&&Date.now()-tvJoyLast.current<180))return;
-    const direction=remoteJoystickDirection(dx,dy);if(!direction)return;
-    tvJoyBusy.current=true;tvJoyLast.current=Date.now();const id=tvJoyEpoch.current;
-    void Promise.resolve().then(async()=>{
-      if(id!==tvJoyEpoch.current)return;
-      if(native)await api.tvPointer(settings,'move',dx,dy);else await api.tvKey(settings,direction,remoteBackend);
-    }).catch(()=>{}).finally(()=>{tvJoyBusy.current=false;});
+  const tvJoyEpoch = useRef(0);
+  const tvJoyBusy = useRef(false);
+  const tvJoyLast = useRef(0);
+  const selectionWarning = useRef(false);
+  const retireJoystick = useCallback(() => {
+    tvJoyEpoch.current++;
+    tvJoyBusy.current = false;
+    tvJoyLast.current = 0;
+    selectionWarning.current = false;
+  }, []);
+  useFocusEffect(useCallback(() => {
+    const sub = AppState.addEventListener('change', state => {
+      if (state !== 'active') retireJoystick();
+    });
+    return () => { sub.remove(); retireJoystick(); };
+  }, [retireJoystick, remoteBackend, settings.host, settings.port, settings.token, nav]));
+
+  const joystickMove = (dx: number, dy: number) => {
+    if (nav === 'box') { client.sendMouseMove(dx, dy); return; }
+    if (remotes && !remoteBackend) {
+      if (!selectionWarning.current) Alert.alert('Choose a TV remote', 'Select the paired TV you want to control.');
+      selectionWarning.current = true;
+      return;
+    }
+    const native = remoteBackend === 'webos' && tv?.pointer_backends?.includes('webos');
+    if (tvJoyBusy.current || (!native && Date.now() - tvJoyLast.current < 180)) return;
+    const direction = remoteJoystickDirection(dx, dy);
+    if (!direction) return;
+    const id = tvJoyEpoch.current;
+    const current = () => id === tvJoyEpoch.current && AppState.currentState === 'active';
+    tvJoyBusy.current = true;
+    tvJoyLast.current = Date.now();
+    void Promise.resolve().then(async () => {
+      if (!current()) return;
+      if (native) await api.tvPointer(settings, 'move', dx, dy, current);
+      else await api.tvKey(settings, direction, remoteBackend, current);
+    }).catch(() => {}).finally(() => {
+      // A stalled request from the previous gesture must not unblock its successor.
+      if (id === tvJoyEpoch.current) tvJoyBusy.current = false;
+    });
   };
-  const joystickActive=(active:boolean)=>{setJoyActive(active);if(!active)tvJoyEpoch.current++;};
+  const joystickActive = (active: boolean) => {
+    setJoyActive(active);
+    if (!active) retireJoystick();
+  };
 
   // ---- senders -------------------------------------------------------------
 
@@ -638,15 +670,15 @@ export function RemoteView({
           targetKey={hostKey(settings) + ':lg'}
           available={!tvPoll.error && (!tv.pointer_stream || client.getStatus() === 'connected')}
           touchpadActive={joyActive}
-          onMove={(dx, dy, current) => {
+          onMove={(dx, dy, current, failed) => {
             if (!current()) return;
-            if (tv.pointer_stream) client.sendTvPointer('move', dx, dy);
-            else return api.tvPointer(settings, 'move', dx, dy);
+            if (tv.pointer_stream) client.sendTvPointer('move', dx, dy, failed);
+            else return api.tvPointer(settings, 'move', dx, dy, current);
           }}
-          onClick={current => {
+          onClick={(current, failed) => {
             if (!current()) return;
-            if (tv.pointer_stream) client.sendTvPointer('click');
-            else return api.tvPointer(settings, 'click');
+            if (tv.pointer_stream) client.sendTvPointer('click', 0, 0, failed);
+            else return api.tvPointer(settings, 'click', undefined, undefined, current);
           }}
           onStop={() => {
             if (tv.pointer_stream) client.sendTvPointer('stop');
@@ -893,11 +925,14 @@ export function Dpad({
         <Ionicons name="chevron-forward" size={chevron} color="#0b1220" />
       </Pressable>
       <View {...okResponder.panHandlers} accessible accessibilityRole="button" accessibilityLabel={joyEnabled?"OK. Hold and drag for joystick control":"OK"} onAccessibilityTap={onOk} style={[styles.ok, geo.ok, dim && styles.dimOk, joy && styles.okJoy]}>
-        {joy ? (
-          <Ionicons name="move" size={Math.round(size * 0.15)} color={t.onAccent} />
-        ) : (
-          <Text style={[styles.okText, { fontSize: Math.round(size * 0.1) }]}>OK</Text>
-        )}
+        {/* Keep the touch target mounted when the label changes mid-drag. */}
+        <View pointerEvents="none">
+          {joy ? (
+            <Ionicons name="move" size={Math.round(size * 0.15)} color={t.onAccent} />
+          ) : (
+            <Text style={[styles.okText, { fontSize: Math.round(size * 0.1) }]}>OK</Text>
+          )}
+        </View>
       </View>
     </View>
   );

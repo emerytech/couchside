@@ -62,7 +62,7 @@ function store() {
   return { pair, read: api.usePairRequest, take: api.takePairDestination };
 }
 
-const view = { activeId: 'a', busy: false, remoteOnly: false, hidePad: false, leaf: 'setup' };
+const view = { activeId: 'a', basic: false, busy: false, remoteOnly: false, hidePad: false, leaf: 'setup' };
 
 test('repeat scans and changed hosts never displace a visible tour or redirect on dismissal', () => {
   const { pair, read, take } = store();
@@ -94,4 +94,13 @@ test('after the tour, pairing respects the visible tabs and avoids replacing the
   assert.equal(take(pair('a'), { ...view, remoteOnly: true }), '/(tabs)/remote');
   assert.equal(take(pair('a'), { ...view, leaf: 'pad' }), null);
   assert.equal(take(pair('a'), { ...view, leaf: '(tabs)', hidePad: true }), null);
+});
+
+test('Basic re-pair on a PC without a Pad lands on Actions and never the locked Console', () => {
+  const { pair, take } = store();
+  const basic = { ...view, basic: true, hidePad: true };
+  assert.equal(take(pair('a'), basic), '/(tabs)/actions');
+  assert.equal(take(pair('a'), { ...basic, leaf: 'actions' }), null);
+  assert.equal(take(pair('a'), { ...basic, hidePad: false }), '/(tabs)/pad');
+  assert.equal(take(pair('a'), { ...basic, busy: true }), null);
 });

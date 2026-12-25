@@ -43,6 +43,7 @@ function nativeWs(): typeof import('./boxWs') {
 }
 
 export type PinnedRequestOpts = {
+  current?: () => boolean;
   method?: string;
   path: string;
   token?: string;
