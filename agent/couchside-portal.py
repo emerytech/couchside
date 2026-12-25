@@ -41,6 +41,7 @@ THE RULES THIS FILE LIVES BY (CLAUDE.md §3)
 import json
 import os
 import secrets
+import select
 import socket
 import struct
 import subprocess
@@ -396,13 +397,26 @@ VERBS = {
 }
 
 
-def dispatch(req):
+def dispatch(req, conn=None):
     if not isinstance(req, dict):
         return {"ok": False, "error": "malformed request"}
     verb = req.get("verb")
     if not isinstance(verb, str) or verb not in VERBS:
         return {"ok": False, "error": "unknown verb"}
     handler, validate = VERBS[verb]
+    if verb == "ensure" and conn is not None:
+        # Another request may be showing KDE's consent dialog. The agent
+        # closes its one-shot socket on Stop. Don't queue another prompt for
+        # a departed viewer. No more bytes are expected after the request.
+        while not _SLOCK.acquire(timeout=0.2):
+            if select.select([conn], [], [], 0)[0]:
+                return {"ok": False, "error": "request canceled"}
+        try:
+            if select.select([conn], [], [], 0)[0]:
+                return {"ok": False, "error": "request canceled"}
+            return handler()  # _ensure_session re-enters this RLock
+        finally:
+            _SLOCK.release()
     if validate is None:
         return handler()
     arg = validate(req.get("arg"))
@@ -1093,7 +1107,7 @@ def serve_one(conn):
             conn.settimeout(None)                    # long-lived signaling
             _webrtc_session(profile, conn)
             return
-        reply = dispatch(req)
+        reply = dispatch(req, conn)
         conn.sendall(json.dumps(reply).encode() + b"\n")
     except OSError:
         pass
