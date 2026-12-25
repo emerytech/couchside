@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Image, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { H264DecoderView, type H264Msg } from '@/components/H264DecoderView';
 import { useScreenStream } from '@/hooks/useScreenStream';
@@ -112,14 +112,15 @@ export function usePadStreamPreview({ settings, caps, anchor, pairing, surface, 
         style={[styles.launcher, { top: anchor.y, left: anchor.x, width: anchor.w, height: anchor.h,
           borderColor: active ? t.blue : t.cardBorder, backgroundColor: t.card }]}>
         {active
-          ? <Text style={{ color: t.blue, fontSize: 11, fontWeight: '700' }}>{format}</Text>
+          ? <Text maxFontSizeMultiplier={1.25} style={{ color: t.blue, fontSize: 11, fontWeight: '700' }}>{format}</Text>
           : <Ionicons name="desktop-outline" size={19} color={t.text} />}
         <Text maxFontSizeMultiplier={1.25} style={{ color: t.text, fontSize: 10, fontWeight: '700' }}>{active ? 'STOP' : 'SCREEN'}</Text>
       </Pressable>
       {attempt?.phase === 'confirm' && (
         <Modal transparent supportedOrientations={['landscape']} onRequestClose={stop}>
           <View style={[styles.center, { flex: 1, backgroundColor: '#0009' }]}>
-            <View style={[styles.prompt, { backgroundColor: t.card }]}>
+            <ScrollView style={[styles.prompt, { backgroundColor: t.card }]}
+              contentContainerStyle={styles.promptContent}>
               <Text style={{ color: t.text, fontSize: 18, fontWeight: '700' }}>
                 Show PC screen behind controls?
               </Text>
@@ -128,7 +129,7 @@ export function usePadStreamPreview({ settings, caps, anchor, pairing, surface, 
                   ? 'Uses your encrypted connection.'
                   : 'This pairing is unencrypted. Only use it on a trusted network.'} You may need to approve sharing on the PC.
               </Text>
-              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 12 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 12 }}>
                 <Pressable accessibilityRole="button" onPress={stop} style={styles.action}>
                   <Text style={{ color: t.text }}>Cancel</Text>
                 </Pressable>
@@ -139,7 +140,7 @@ export function usePadStreamPreview({ settings, caps, anchor, pairing, surface, 
                   <Text style={{ color: t.blue, fontWeight: '700' }}>Show screen</Text>
                 </Pressable>
               </View>
-            </View>
+            </ScrollView>
           </View>
         </Modal>
       )}
@@ -154,8 +155,8 @@ const styles = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center' },
   launcher: { position: 'absolute', zIndex: 19, alignItems: 'center', justifyContent: 'center',
     gap: 2, borderRadius: 14, borderWidth: 1 },
-  prompt: { width: 360, maxWidth: '92%', paddingHorizontal: 18, paddingTop: 18, paddingBottom: 6,
-    borderRadius: 18, gap: 12 },
+  prompt: { width: 360, maxWidth: '92%', maxHeight: '94%', flexGrow: 0, borderRadius: 18 },
+  promptContent: { paddingHorizontal: 18, paddingTop: 18, paddingBottom: 6, gap: 12 },
   action: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 },
   wait: { color: '#fff', backgroundColor: '#000C', padding: 12, borderRadius: 12, maxWidth: '55%',
     textAlign: 'center' },
