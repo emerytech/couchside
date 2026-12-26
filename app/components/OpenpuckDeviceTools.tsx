@@ -5,6 +5,7 @@ import { api, type OpenpuckLatest } from '@/lib/api';
 import { useSettings } from '@/lib/SettingsContext';
 import { useTheme } from '@/lib/theme';
 import { comparePuckFirmware, puckCheckMessage, type PuckInfo, type PuckPairPlan } from '@/lib/openpuck';
+import { AdvancedPairing } from './OpenpuckAdvancedPairing';
 import { useConfirm } from './ConfirmDialog';
 
 /** Adds device operations inside the existing Utilities card. Firmware selection,
@@ -64,7 +65,7 @@ export function OpenpuckDeviceTools({ busy, setBusy, latest, afterBootloader, ch
   const panel = (id: string, label: string, icon: React.ComponentProps<typeof Ionicons>['name'], content: ReactNode) => (
     <View style={{ borderTopWidth: 1, borderTopColor: t.cardBorder }}>
       <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded: section === id }}
-        onPress={() => setSection(section === id ? null : id)}
+        disabled={busy} onPress={() => { setPlan(null); setSection(section === id ? null : id); }}
         style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48, opacity: pressed ? .7 : 1 })}>
         <Ionicons name={icon} size={17} color={t.textFaint} />
         <Text style={{ flex: 1, color: t.text, fontSize: 13, fontWeight: '600' }}>{label}</Text>
@@ -95,11 +96,14 @@ export function OpenpuckDeviceTools({ busy, setBusy, latest, afterBootloader, ch
         {button('Find USB controller', 'prepare_pair')}
         {plan && button('Pair controller', 'pair')}
       </> : hint)}
+      {panel('advanced', 'Advanced pairing', 'options-outline',
+        <AdvancedPairing busy={busy} setBusy={setBusy} active={section === 'advanced'}
+          onChange={() => { setInfo(null); setPlan(null); setMessage('Inspect again for a new device snapshot.'); }} />)}
     </>}
     {panel('firmware', 'Firmware & updates', 'download-outline', <>
       {info && !autoflash && button('Enter bootloader for update or reinstall', 'bootloader')}
       {children}
     </>)}
-    <Text accessibilityLiveRegion="polite" style={{ color: t.textFaint, fontSize: 12, lineHeight: 17, marginTop: 8 }}>{message}</Text>
+    {section !== 'advanced' && <Text accessibilityLiveRegion="polite" style={{ color: t.textFaint, fontSize: 12, lineHeight: 17, marginTop: 8 }}>{message}</Text>}
   </View>;
 }

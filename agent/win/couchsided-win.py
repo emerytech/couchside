@@ -298,7 +298,7 @@ def mock_openpuck_latest():
 
 
 # ---- OpenPuck native transport (stdlib only; shared with Windows agent) ----
-# Uses only the vendor bulk interface, never claims the controller input slots.
+# Inspection uses vendor bulk. Pairing uses only vendor HID feature reports.
 # No client supplies a path, USB command, firmware bytes, or pairing secret.
 _OP_LOCK = threading.Lock()
 _OP_PAIR_PLANS = {}
@@ -325,10 +325,10 @@ def _op_serial(value):
     return value
 
 
-def _op_usb_inventory():
+def _op_usb_inventory(pairing=False):
     """Trusted local USB discovery; an official puck has no matching vendor pipes."""
     if sys.platform == 'win32':
-        return _op_win_inventory()
+        return _op_win_inventory(pairing)
     result = []
     for name in os.listdir(_OP_SYSUSB):
         root = os.path.join(_OP_SYSUSB, name)
@@ -339,11 +339,11 @@ def _op_usb_inventory():
             if read('idVendor').lower() != '28de':
                 continue
             pid = int(read('idProduct'), 16)
-            if pid not in (0x1304, 0x1301, 0x1302, 0x1303, 0x1205):
+            if pid not in (0x1304, 0x1301, 0x1302, 0x1303, 0x1205) and not (pairing and pid == 0x1305):
                 continue
             serial = _op_serial(read('serial'))
             item = {'serial': serial, 'pid': pid, 'root': os.path.realpath(root)}
-            if pid == 0x1304:
+            if pid == 0x1304 and not pairing:
                 with open(os.path.join(root, 'descriptors'), 'rb') as f:
                     descriptors = f.read(16384)
                 iface, endpoints, match = None, {}, None
@@ -469,6 +469,9 @@ class _OpHID:
             return
         import fcntl
         self.ioctl = fcntl.ioctl
+        if 'receiver_path' in item:
+            self.fd = os.open(item['receiver_path'], os.O_RDWR | os.O_CLOEXEC)
+            return
         # Only HID interfaces below the exact USB device discovered above.
         paths = []
         for name in os.listdir(_OP_HIDRAW):
@@ -492,27 +495,41 @@ class _OpHID:
             self.close()
         raise OSError('Cannot access USB controller. Close Steam and check USB permissions/data cable.')
 
-    def command(self, opcode, payload=b'', read=False):
+    def command(self, opcode, payload=b'', read=False, rid=1):
         if len(payload) > 61:
             raise ValueError('Oversize HID command.')
-        for _ in range(3 if read else 1):
-            buf = bytearray(bytes([1, opcode, len(payload)]) + payload + bytes(61-len(payload)))
+        def feature(buf, receive):
             if self.native:
-                self.native.feature(buf, False)
+                self.native.feature(buf, receive)
             else:
-                self.ioctl(self.fd, 0xc0404806, buf, True)
-            time.sleep(.03)
+                n = self.ioctl(self.fd, 0xc0404807 if receive else 0xc0404806, buf, True)
+                if receive and n > 0:
+                    del buf[n:]
+        relay = rid == 1 and getattr(self, 'item', {}).get('receiver_path')
+        # Re-sending SET on each RF stall resets the pending query. Poll GET
+        # until the controller answers or the bounded retry budget runs out.
+        armed = False
+        for _ in range((20 if relay else 3) if read else 1):
+            if not armed:
+                feature(bytearray(bytes([rid, opcode, len(payload)]) + payload + bytes(61-len(payload))), False)
+                armed = True
+            time.sleep(.06 if relay else .03)
             if not read:
                 return b''
-            buf = bytearray([1] + [0]*63)
-            if self.native:
-                self.native.feature(buf, True)
-            else:
-                self.ioctl(self.fd, 0xc0404807, buf, True)
-            off = 1 if buf[0] == 1 else 0
-            if buf[off] == opcode and buf[off+1] <= len(buf)-off-2:
+            buf = bytearray([rid] + [0]*63)
+            try:
+                feature(buf, True)
+            except OSError:
+                if relay:
+                    continue
+                raise
+            off = 1 if buf and buf[0] == rid else 0
+            if len(buf) >= off+2 and buf[off] == opcode and buf[off+1] <= len(buf)-off-2:
                 return bytes(buf[off+2:off+2+buf[off+1]])
-        raise OSError('Unexpected controller reply. Close Steam and reconnect the controller.')
+            if any(buf[off:]):
+                armed = False
+        raise OSError('No valid device reply. Close Steam and reconnect the device.')
+
 
     def close(self):
         if self.native:
@@ -533,7 +550,7 @@ def _op_controller_bonds(hid):
     result = []
     for i, key in enumerate((b'esb/bond\0', b'esb/bond_2\0')):
         raw = hid.command(0xed, key, True)
-        if raw and not 8 <= len(raw) <= 24:
+        if len(raw) not in (0, 24):
             raise ValueError('Unsupported controller pairing record.')
         record = raw.ljust(24, b'\0')
         result.append({'slot': i, 'used': any(record[:8]), 'record': record})
@@ -541,18 +558,323 @@ def _op_controller_bonds(hid):
 
 
 def _op_pair_plan(puck, controller, pb, cb):
-    def slot(rows, serial):
-        return next((r for r in rows if r['used'] and r['record'][8:].split(b'\0')[0] == serial.encode()),
-                    next((r for r in rows if not r['used']), None))
-    p, c = slot(pb, controller), slot(cb, puck)
-    if p is None or c is None:
-        raise ValueError('No free pairing slot. Existing pairings have not been replaced.')
+    # Both names can be edited in the panel. Match the two devices by their
+    # common bond first. Keep labels intact even when repairing a single side.
+    p, c = _op_common_pair(pb, cb)
+    if p is None:
+        def existing(rows, serial):
+            matches = [r for r in rows if r['used'] and r['record'][8:].split(b'\0')[0] == serial.encode()]
+            if len(matches) > 1:
+                raise ValueError('Ambiguous pairing names. Check Advanced pairing.')
+            return matches[0] if matches else next((r for r in rows if not r['used']), None)
+        p, c = existing(pb, controller), existing(cb, puck)
+        if p is None or c is None:
+            raise ValueError('No free pairing slot. Existing pairings have not been replaced.')
+        if p['used'] and c['used']:
+            raise ValueError('These names belong to different pairings. Review Advanced pairing.')
     key = c['record'][:8] if c['used'] else p['record'][:8] if p['used'] else secrets.token_bytes(8)
     if not any(key):
         raise ValueError('Invalid pairing key.')
     return {'puck_slot': p['slot'], 'controller_slot': c['slot'],
-            'puck_record': key + _op_serial(controller).encode().ljust(16, b'\0'),
-            'controller_record': key + _op_serial(puck).encode().ljust(16, b'\0')}
+            'puck_record': p['record'] if p['used'] else key + _op_serial(controller).encode().ljust(16, b'\0'),
+            'controller_record': c['record'] if c['used'] else key + _op_serial(puck).encode().ljust(16, b'\0')}
+
+
+def _op_common_pair(pb, cb):
+    matches = [(p, c) for p in pb for c in cb if p['used'] and c['used']
+               and any(p['record'][:8]) and p['record'][:8] == c['record'][:8]]
+    if len(matches) > 1:
+        raise ValueError('Multiple matching pairings. Review the slots in Advanced pairing.')
+    return matches[0] if matches else (None, None)
+
+
+_OP_EDIT_PLANS = {}
+_OP_BOND_NAMES = (b'esb/bond\0', b'esb/bond_2\0')
+_OP_TRANSPORT = b'user/wireless_transport\0'
+
+
+def _op_hid_id(hid, rid):
+    raw = hid.command(0xae, b'\x01', True, rid)
+    if raw[:1] != b'\x01':
+        raise ValueError('Unexpected identity reply.')
+    return _op_serial(raw[1:].split(b'\0')[0].decode('ascii'))
+
+
+def _op_receiver_paths(item):
+    # USB interface order identifies the slot. hidraw numbers can change on replug.
+    if sys.platform == 'win32':
+        return _op_win_receiver_paths(item)
+    paths, full = [], []
+    for name in os.listdir(_OP_HIDRAW):
+        root = os.path.realpath(os.path.join(_OP_HIDRAW, name, 'device'))
+        if not root.startswith(item['root'] + '/') or not re.fullmatch(r'hidraw\d+', name):
+            continue
+        try:
+            iface = os.path.dirname(root)
+            with open(os.path.join(root, 'report_descriptor'), 'rb') as f:
+                desc = f.read(8192)
+            if b'\x06\x00\xff' not in desc or b'\x85\x02' not in desc or b'\x85\x01' not in desc:
+                continue
+            with open(os.path.join(iface, 'bInterfaceNumber')) as f:
+                item_path = (int(f.read(), 16), '/dev/' + name)
+            paths.append(item_path)
+            if b'\x05\x01' in desc:
+                full.append(item_path)
+        except (OSError, ValueError):
+            continue
+    # OpenPuck has four composite slots. Ignore an extra vendor-only
+    # control interface. Valve hardware can use all vendor-only slots.
+    return sorted(full if full else paths)
+
+
+def _op_receiver(item, owned):
+    slots = {}
+    for number, path in _op_receiver_paths(item):
+        try:
+            hid = _OpHID(dict(item, receiver_path=path))
+            owned.append(hid)
+            if _op_hid_id(hid, 2) != item['serial']:
+                continue
+            raw = hid.command(0xa3, b'', True, 2)
+            if len(raw) != 24:
+                continue
+        except (ValueError, OSError):
+            continue
+        if number in slots:
+            raise ValueError('Ambiguous receiver interfaces. Connect one receiver at a time.')
+        slots[number] = hid
+    if len(slots) != 4:
+        raise ValueError('Could not verify all four receiver slots. Close Steam and check HID access.')
+    return [slots[n] for n in sorted(slots)]
+
+
+def _op_read_receiver(handles):
+    rows = []
+    for i, hid in enumerate(handles):
+        raw = hid.command(0xa3, b'', True, 2)
+        linked = hid.command(0xb4, b'', True, 2)
+        if len(raw) != 24 or len(linked) != 1:
+            raise ValueError('Incomplete receiver reply. Refresh before making changes.')
+        rows.append(dict(slot=i, record=raw, used=any(raw[:8]), active=linked == b'\x02'))
+    return rows
+
+
+def _op_read_controller(hid):
+    serial = _op_hid_id(hid, 1)
+    mode = hid.command(0xed, _OP_TRANSPORT, True)
+    if len(mode) != 1:
+        raise ValueError('Wireless transport unavailable. Connect the controller by USB.')
+    rows = _op_controller_bonds(hid)
+    for row in rows:
+        row['active'] = mode[0] == row['slot'] + 2
+    return serial, rows
+
+
+def _op_discover_pairings():
+    # Handles are scoped to one locked request. Confirmation retains snapshots,
+    # never device paths supplied by a remote client or open HID connections.
+    owned, devices, notices = [], {}, []
+    try:
+        items = _op_usb_inventory(pairing=True)
+        for item in items:
+            serial = item['serial']
+            if sum(1 for x in items if x['serial'] == serial) != 1:
+                notices.append('Duplicate USB identity. Disconnect the duplicate device.')
+                continue
+            try:
+                if item['pid'] not in (0x1304, 0x1305):
+                    hid = _OpHID(item)
+                    owned.append(hid)
+                    ident, rows = _op_read_controller(hid)
+                    if ident != serial:
+                        raise ValueError('Controller changed.')
+                    devices['u:' + serial] = (dict(kind='controller', serial=serial, slots=rows), [hid])
+                    continue
+                handles = _op_receiver(item, owned)
+                rows = _op_read_receiver(handles)
+                devices['p:' + serial] = (dict(kind='puck', serial=serial, slots=rows), handles)
+                for row, hid in zip(rows, handles):
+                    if not row['active'] or not row['used']:
+                        continue
+                    try:
+                        ident, bonds = _op_read_controller(hid)
+                        if not any(b['used'] and b['record'][:8] == row['record'][:8] for b in bonds):
+                            raise ValueError('Controller no longer linked.')
+                        name = 'r:%s:%d' % (serial, row['slot']+1)
+                        devices[name] = (dict(kind='controller', serial=ident, via=serial,
+                                              link_slot=row['slot']+1, slots=bonds), [hid])
+                    except (OSError, ValueError):
+                        notices.append('Wireless controller unavailable on %s slot %d. Use USB or update the receiver.' % (serial, row['slot']+1))
+            except (OSError, ValueError):
+                notices.append('Could not read %s. Close Steam and check USB permissions.' % serial)
+        return devices, notices, owned
+    except Exception:
+        for hid in owned:
+            hid.close()
+        raise
+
+
+def _op_public_device(ident, data, devices):
+    slots = []
+    for r in data['slots']:
+        label = r['record'][8:].split(b'\0')[0].decode('ascii', 'replace')
+        slots.append(dict(slot=r['slot']+1, used=r['used'], active=r['active'],
+                          name=re.sub(r'[^ -~]', '?', label) if r['used'] else ''))
+    result = dict(data, id=ident, slots=slots)
+    if data['kind'] == 'controller':
+        # Publish only the relationship, never the underlying pairing records.
+        keys = {r['record'][:8] for r in data['slots'] if r['used']}
+        result['paired_receivers'] = [d for d, (p, _) in devices.items() if p['kind'] == 'puck'
+                                      and any(r['used'] and r['record'][:8] in keys for r in p['slots'])]
+    return result
+
+
+def _op_validate_edit(body):
+    action = body.get('action')
+    names = {'rename': {'name'}, 'forget': set(), 'swap': set(),
+             'pair': {'controller', 'controller_slot'}, 'reboot': set()}
+    if not isinstance(action, str) or action not in names:
+        return False
+    if set(body) != {'action', 'device', 'slot', 'confirmation'} | names[action]:
+        return False
+    def valid_id(key):
+        return isinstance(key, str) and re.fullmatch(r'(?:[pu]:[A-Z0-9]{1,16}|r:[A-Z0-9]{1,16}:[1-4])', key)
+    def slot(value, n):
+        return type(value) is int and 1 <= value <= n
+    if not valid_id(body['device']) or not slot(body['slot'], 4 if body['device'].startswith('p:') else 2):
+        return False
+    if action == 'rename':
+        name = body['name']
+        return isinstance(name, str) and name == name.strip() and bool(re.fullmatch(r'[ -~]{1,15}', name))
+    if action == 'pair':
+        return (body['device'].startswith('p:') and valid_id(body['controller'])
+                and not body['controller'].startswith('p:') and slot(body['controller_slot'], 2))
+    return action == 'forget' or not body['device'].startswith('p:')
+
+
+def _op_edit_steps(before, body):
+    device, i, action = body['device'], body['slot']-1, body['action']
+    rows = before[device]['slots']
+    row = rows[i]
+    if action == 'reboot':
+        return []
+    if action == 'pair':
+        other, j = body['controller'], body['controller_slot']-1
+        ctrl = before[other]
+        if row['used'] or ctrl['slots'][j]['used']:
+            raise ValueError('Choose two empty slots. No existing pairing was replaced.')
+        if _op_common_pair(rows, ctrl['slots'])[0]:
+            raise ValueError('Already paired. Move the controller pairing instead.')
+        key = secrets.token_bytes(8)
+        if not any(key):
+            raise ValueError('Invalid pairing key.')
+        return [(device, i, key + ctrl['serial'].encode().ljust(16, b'\0')),
+                (other, j, key + before[device]['serial'].encode().ljust(16, b'\0'))]
+    if not row['used']:
+        raise ValueError('This slot is empty. Refresh the list.')
+    if action == 'rename':
+        return [(device, i, row['record'][:8] + body['name'].encode().ljust(16, b'\0'))]
+    if action == 'forget':
+        return [(device, i, bytes(24))]
+    if action == 'swap':
+        return [(device, 1-i, row['record']), (device, i, rows[1-i]['record'])]
+    raise ValueError('Unsupported pairing action.')
+
+
+def _op_backup(data):
+    folder = os.path.join(os.path.dirname(_openpuck_cache_path()), 'pairing-backups')
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    with os.fdopen(os.open(os.path.join(folder, secrets.token_hex(12)+'.json'),
+                           os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600), 'w') as f:
+        json.dump(data, f, default=lambda b: list(b))
+
+
+def _op_apply_edit(devices, before, body, mock):
+    ids = {body['device']}
+    if body['action'] == 'pair':
+        ids.add(body['controller'])
+    if any(d not in before or d not in devices or devices[d][0] != before[d] for d in ids):
+        raise ValueError('Devices or pairing slots changed. Refresh and review again.')
+    steps = _op_edit_steps(before, body)
+    if not steps:
+        if not mock:
+            d, handles = devices[body['device']]
+            handles[0].command(0x95, b'\x52\xaf\x27\xa4' if d.get('via') else b'')
+        return {'message': 'Controller restart requested. Refresh after it reconnects.'}
+    if not mock:
+        _op_backup({d: before[d] for d in ids})
+    expected = {d: [dict(r) for r in before[d]['slots']] for d in ids}
+    try:
+        for d, i, value in steps:
+            data, handles = devices[d]
+            expected[d][i].update(record=value, used=any(value[:8]))
+            if mock:
+                data['slots'][i].update(record=value, used=any(value[:8]))
+                continue
+            if data['kind'] == 'puck':
+                handles[i].command(0xa2, value, False, 2)
+                time.sleep(.08)
+                actual = _op_read_receiver(handles)
+            else:
+                hid, name = handles[0], _OP_BOND_NAMES[i]
+                hid.command(0xee, name + value)
+                time.sleep(.06)
+                hid.command(0xef, name)
+                time.sleep(.12)
+                serial, actual = _op_read_controller(hid)
+                if serial != data['serial']:
+                    raise OSError('Controller changed.')
+            if [r['record'] for r in actual] != [r['record'] for r in expected[d]]:
+                raise OSError('Slot readback did not match.')
+    except (ValueError, OSError) as e:
+        raise OSError('Change incomplete. A private backup was saved. Reconnect by USB and refresh both devices before retrying.') from e
+    return {'message': {'forget': 'Slot cleared on this device only. The other device still remembers it.',
+                        'rename': 'Pairing name saved and verified.',
+                        'swap': 'Controller slots updated. Power cycle the controller to use the new order.',
+                        'pair': 'Both records verified. Power on with Steam + A + %s to use this puck.' %
+                                ('R1' if body.get('controller_slot') == 1 else 'L1')}[body['action']]}
+
+
+_OP_DEMO_PAIRINGS = None
+
+
+def _op_advanced(op, body, mock):
+    global _OP_DEMO_PAIRINGS
+    if op == 'edit_pairing':
+        plan = _OP_EDIT_PLANS.pop(body['confirmation'], None)
+        if not plan or plan['mock'] != mock or plan['expires'] <= time.monotonic():
+            raise ValueError('This list expired. Refresh pairings and try again.')
+    owned = []
+    try:
+        if mock:
+            if _OP_DEMO_PAIRINGS is None:
+                def demo(kind, serial, names):
+                    rows = [dict(slot=i, used=bool(s), active=i == 0 and bool(s),
+                                 record=(bytes([i+1])*8 + s.encode()).ljust(24, b'\0') if s else bytes(24))
+                            for i, s in enumerate(names)]
+                    return (dict(kind=kind, serial=serial, slots=rows), [])
+                _OP_DEMO_PAIRINGS = {'p:TESTPUCK': demo('puck', 'TESTPUCK', ['Living room', '', '', '']),
+                                     'u:TESTCONTROLLER': demo('controller', 'TESTCONTROLLER', ['Couchside', 'Valve puck'])}
+            devices, notices = _OP_DEMO_PAIRINGS, []
+        else:
+            devices, notices, owned = _op_discover_pairings()
+        if op == 'edit_pairing':
+            return _op_apply_edit(devices, plan['before'], body, mock)
+        token = secrets.token_urlsafe(24)
+        for old in list(_OP_EDIT_PLANS):
+            if _OP_EDIT_PLANS[old]['expires'] <= time.monotonic():
+                del _OP_EDIT_PLANS[old]
+        if len(_OP_EDIT_PLANS) >= 8:
+            del _OP_EDIT_PLANS[next(iter(_OP_EDIT_PLANS))]
+        import copy
+        _OP_EDIT_PLANS[token] = dict(expires=time.monotonic()+120, mock=mock,
+                                     before={d: copy.deepcopy(data) for d, (data, _) in devices.items()})
+        return {'devices': [_op_public_device(d, data, devices) for d, (data, _) in devices.items()],
+                'notices': notices, 'confirmation': token, 'expires_in': 120}
+    finally:
+        for hid in owned:
+            hid.close()
+
 
 
 def _op_inspect():
@@ -627,12 +949,7 @@ def _op_pair(token):
             raise ValueError('Pairing records changed. Find the USB controller again.')
         wireless = hid.command(0xed, b'user/wireless_transport\0', True)
         # Private, agent-local backup; secrets never enter a response or log.
-        folder = os.path.join(os.path.dirname(_openpuck_cache_path()), 'pairing-backups')
-        os.makedirs(folder, mode=0o700, exist_ok=True)
-        backup = dict(plan, wireless=wireless)
-        with os.fdopen(os.open(os.path.join(folder, secrets.token_hex(12)+'.json'),
-                               os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600), 'w') as f:
-            json.dump(backup, f, default=lambda b: list(b))
+        _op_backup(dict(plan, wireless=wireless))
         wrote = True
         usb.transfer(bytes([0x0d, plan['puck_slot'], 1]) + plan['puck_record'])
         after = _op_bonds(usb.request([9], 0xa7))
@@ -668,8 +985,10 @@ def _op_pair(token):
 
 def _op_action(op, body, mock=False):
     """All requests stay under normal bearer auth. Unknown fields fail before USB."""
-    fields = {'inspect': set(), 'test': {'serial'}, 'prepare_pair': {'serial'},
+    fields = {'pairings': set(), 'inspect': set(), 'test': {'serial'}, 'prepare_pair': {'serial'},
               'pair': {'confirmation'}, 'bootloader': {'serial'}}
+    if op == 'edit_pairing' and isinstance(body, dict) and _op_validate_edit(body):
+        fields[op] = set(body)
     if op not in fields or not isinstance(body, dict) or set(body) != fields[op]:
         return 400, {'ok': False, 'error': 'Unknown OpenPuck action or fields.'}
     if 'serial' in body:
@@ -682,6 +1001,8 @@ def _op_action(op, body, mock=False):
     if not _OP_LOCK.acquire(blocking=False):
         return 409, {'ok': False, 'error': 'Another OpenPuck operation is running.'}
     try:
+        if op in ('pairings', 'edit_pairing'):
+            return 200, dict(_op_advanced(op, body, mock), ok=True)
         if mock:
             return 200, dict(_op_mock(op, body), ok=True)
         if op == 'inspect':
@@ -885,7 +1206,37 @@ def _op_win_api():
     return c, w, kernel, hid, winusb, paths
 
 
-def _op_win_inventory():
+def _op_win_receiver_paths(item):
+    # Each MI may expose keyboard, mouse and vendor collections. Only use
+    # the vendor collection with 64-byte feature reports on that interface.
+    c, w, kernel, hid, _, _ = _op_win_api()
+    hid.HidD_GetPreparsedData.argtypes = [c.c_void_p, c.POINTER(c.c_void_p)]
+    hid.HidD_FreePreparsedData.argtypes = [c.c_void_p]
+    hid.HidP_GetCaps.argtypes = [c.c_void_p, c.c_void_p]
+    found = []
+    for path in item['paths']:
+        match = re.search(r'&mi_([0-9a-f]{2})', path, re.I)
+        if not match:
+            continue
+        handle = kernel.CreateFileW(path, 0, 3, None, 3, 0, None)
+        if handle == c.c_void_p(-1).value:
+            continue
+        pp = c.c_void_p()
+        try:
+            caps = (c.c_ushort * 32)()
+            if (hid.HidD_GetPreparsedData(handle, c.byref(pp))
+                    and hid.HidP_GetCaps(pp, caps) == 0x110000
+                    and caps[1] == 0xff00 and caps[4] == 64):
+                found.append((int(match[1], 16), path))
+        finally:
+            if pp:
+                hid.HidD_FreePreparsedData(pp)
+            kernel.CloseHandle(handle)
+    return sorted(found)
+
+
+
+def _op_win_inventory(pairing=False):
     import winreg
     c, w, kernel, hid, winusb, paths = _op_win_api()
     result, guids = [], set()
@@ -908,7 +1259,7 @@ def _op_win_inventory():
                             pass
     except OSError:
         pass
-    for guid in guids:
+    for guid in (() if pairing else guids):
         for path in paths(guid):
             if 'vid_28de&pid_1304' not in path.lower():
                 continue
@@ -919,7 +1270,8 @@ def _op_win_inventory():
             except (OSError, ValueError):
                 continue
     for path in paths('4d1e55b2-f16f-11cf-88cb-001111000030'):
-        m = re.search(r'vid_28de&pid_(1301|1302|1303|1205)', path, re.I)
+        pattern = r'vid_28de&pid_(1301|1302|1303|1205|1304|1305)' if pairing else r'vid_28de&pid_(1301|1302|1303|1205)'
+        m = re.search(pattern, path, re.I)
         if not m:
             continue
         handle = kernel.CreateFileW(path, 0, 3, None, 3, 0, None)
@@ -1015,6 +1367,12 @@ class _OpWinHID:
     def __init__(self, item):
         self.c, self.w, self.kernel, self.hid, _, _ = _op_win_api()
         self.handle = None
+        if 'receiver_path' in item:
+            handle = self.kernel.CreateFileW(item['receiver_path'], 0xc0000000, 3, None, 3, 0, None)
+            if handle == self.c.c_void_p(-1).value:
+                raise OSError('Cannot access the receiver HID interface.')
+            self.handle = handle
+            return
         # Verify each vendor collection with the same serial command used for pairing.
         for path in item.get('paths', [item['path']]):
             handle = self.kernel.CreateFileW(path, 0xc0000000, 3, None, 3, 0, None)

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { comparePuckFirmware, puckCheckMessage } from '../openpuck.ts';
+import { comparePuckFirmware, puckCheckMessage, pairingNameValid, pairingDeviceLabel, pairingSlotLabel } from '../openpuck.ts';
 test('installed device build determines update need, not the agent pin', () => {
   assert.equal(comparePuckFirmware('0.9.39', '0.9.40'), 'older');
   assert.equal(comparePuckFirmware('0.9.40', '0.9.40'), 'current');
@@ -12,4 +12,15 @@ test('USB pass does not imply wireless or full controller validation', () => {
   assert.match(puckCheckMessage({ ok: true, usb_ok: true, wireless_ok: false, responses: 20 }), /Wireless input not confirmed/);
   assert.match(puckCheckMessage({ ok: true, usb_ok: true, wireless_ok: true, responses: 20 }), /does not verify every button/);
   assert.doesNotMatch(puckCheckMessage({ ok: false, error: 'Disconnected' }), /passed|confirmed/);
+});
+
+test('pairing labels distinguish controller routes and preserve slot shortcuts', () => {
+  const pad = { kind: 'controller' as const, id: 'u:PAD', serial: 'PAD', slots: [] };
+  assert.equal(pairingDeviceLabel(pad), 'USB controller PAD');
+  assert.equal(pairingDeviceLabel({ ...pad, via: 'RECEIVER' }), 'Wireless controller PAD');
+  assert.equal(pairingSlotLabel(pad, 1), 'Slot 1 · R1');
+  assert.equal(pairingSlotLabel(pad, 2), 'Slot 2 · L1');
+  assert.equal(pairingSlotLabel({ ...pad, kind: 'puck' }, 4), 'Slot 4');
+  for (const name of ['Den', 'Living room', 'x'.repeat(15)]) assert.ok(pairingNameValid(name));
+  for (const name of ['', ' Sofa', 'Sofa ', 'x'.repeat(16), 'A\0B', '📺']) assert.ok(!pairingNameValid(name));
 });

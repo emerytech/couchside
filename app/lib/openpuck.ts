@@ -10,6 +10,7 @@ export type PuckPairPlan = {
 };
 export type PuckResult = Partial<PuckInfo & PuckPairPlan> & {
   ok: boolean; error?: string; message?: string;
+  devices?: PairingDevice[]; notices?: string[];
   responses?: number; active_samples?: number; usb_ok?: boolean; wireless_ok?: boolean;
 };
 export function comparePuckFirmware(installed: string, latest: string, dirty = false) {
@@ -25,4 +26,25 @@ export function comparePuckFirmware(installed: string, latest: string, dirty = f
 export function puckCheckMessage(r: PuckResult) {
   if (!r.ok) return r.error || 'Check interrupted. No pass recorded.';
   return `${r.usb_ok ? 'USB replies passed' : 'USB check incomplete'} (${r.responses ?? 0}). ${r.wireless_ok ? 'Wireless input stream confirmed.' : 'Wireless input not confirmed. Turn on a paired controller and retry.'} This does not verify every button, axis, or game.`;
+}
+
+export type PairingSlot = { slot: number; used: boolean; name: string; active: boolean };
+export type PairingDevice = {
+  id: string; serial: string; kind: 'puck' | 'controller'; via?: string; link_slot?: number;
+  slots: PairingSlot[]; paired_receivers?: string[];
+};
+export type PairingEdit = { device: string; slot: number } & (
+  | { action: 'rename'; name: string }
+  | { action: 'swap' | 'reboot' | 'forget' }
+  | { action: 'pair'; controller: string; controller_slot: number }
+);
+export function pairingNameValid(value: string) {
+  return value.trim() === value && /^[ -~]{1,15}$/.test(value);
+}
+export function pairingDeviceLabel(d: PairingDevice) {
+  return (d.kind === 'puck' ? 'Receiver ' : d.via ? 'Wireless controller ' : 'USB controller ') + d.serial;
+}
+export function pairingSlotLabel(d: PairingDevice, slot: number) {
+  if (d.kind === 'puck') return 'Slot ' + slot;
+  return slot === 1 ? 'Slot 1 · R1' : 'Slot 2 · L1';
 }

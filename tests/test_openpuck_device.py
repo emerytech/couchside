@@ -136,6 +136,14 @@ def test_http_auth():
             with patch.object(m, '_op_usb_inventory', side_effect=AssertionError('mock touched USB')):
                 for token in (None, 'wrong'):
                     assert req('inspect', {}, token)[0] == 401
+                    assert req('pairings', {}, token)[0] == 401
+                    assert req('edit_pairing', {}, token)[0] == 401
+                snapshot = req('pairings', {}, Handler.token)[1]
+                assert snapshot['ok'] and 'record' not in json.dumps(snapshot)
+                change = dict(confirmation=snapshot['confirmation'], action='rename',
+                              device='p:TESTPUCK', slot=1, name='Living room TV')
+                assert req('edit_pairing', change, Handler.token)[1]['ok']
+                assert not req('edit_pairing', change, Handler.token)[1]['ok']
                 assert req('inspect', {}, Handler.token)[1]['serial'] == 'TESTPUCK'
                 assert req('inspect', {'path': 'bad'}, Handler.token)[0] == 400
                 assert req('wipe', {}, Handler.token)[0] == 400
@@ -204,7 +212,129 @@ def test_pair_commit_and_partial_failure():
                 assert state['writes'][-1][0] == 0x0d  # no commit after failed controller write
 
 
+
+def test_advanced_pairings():
+    for m in (linux, windows):
+        empty = bytes(24)
+        def bond(n, label):
+            return bytes([n])*8 + label.ljust(16, b'\0')
+        receiver = [empty, empty, bond(9, b'Living room'), empty]
+        wired = [bond(7, b'Valve'), empty]
+        radio = [bond(9, b'Couchside'), empty]
+        writes, opened = [], []
+        class HID:
+            fail = False
+            def __init__(self, item):
+                self.slot = item.get('receiver_path')
+                self.rows = wired if self.slot is None else radio
+                opened.append(self)
+            def close(self):
+                opened.remove(self)
+            def command(self, op, data=b'', read=False, rid=1):
+                if not read:
+                    writes.append((op, rid, self.slot))
+                if rid == 2:
+                    if op == 0xae: return b'\x01PUCK'
+                    if op == 0xb4: return b'\x02' if self.slot == 2 else b'\x01'
+                    if op == 0xa3: return receiver[self.slot]
+                    assert op == 0xa2
+                    if not HID.fail: receiver[self.slot] = data
+                    return b''
+                if op == 0xae: return b'\x01' + (b'PAD' if self.slot is None else b'AIRPAD')
+                if op == 0x95:
+                    assert data == (b'' if self.slot is None else b'\x52\xaf\x27\xa4')
+                    return b''
+                if data == m._OP_TRANSPORT: return b'\x02'
+                key = data.split(b'\0')[0] + b'\0'
+                i = m._OP_BOND_NAMES.index(key)
+                if op == 0xed: return self.rows[i]
+                if op == 0xee: self.pending = data[len(key):]
+                elif op == 0xef: self.rows[i] = self.pending
+                else: raise AssertionError(op)
+                return b''
+        items = [{'pid': 0x1305, 'serial': 'PUCK'}, {'pid': 0x1302, 'serial': 'PAD'}]
+        with tempfile.TemporaryDirectory() as folder, patch.object(m, '_OpHID', HID), \
+                patch.object(m, '_op_usb_inventory', return_value=items), patch.object(m.time, 'sleep'), \
+                patch.object(m, '_op_receiver_paths', return_value=[(i, i) for i in [2, 0, 3, 1]]), \
+                patch.object(m, '_openpuck_cache_path', return_value=str(Path(folder)/'firmware.uf2')):
+            def snapshot():
+                code, r = m._op_action('pairings', {})
+                assert code == 200 and r['ok'] and not opened
+                assert 'record' not in json.dumps(r) and 'key' not in json.dumps(r)
+                return r
+            def edit(action, device, slot, token=None, **fields):
+                code, r = m._op_action('edit_pairing', dict(action=action, device=device, slot=slot,
+                                        confirmation=token or snapshot()['confirmation'], **fields))
+                assert code == 200 and not opened
+                return r
+            s = snapshot()
+            assert [d['id'] for d in s['devices']] == ['p:PUCK', 'r:PUCK:3', 'u:PAD']
+            assert s['devices'][1]['slots'][0]['name'] == 'Couchside'
+            assert s['devices'][1]['paired_receivers'] == ['p:PUCK']
+            assert s['devices'][2]['paired_receivers'] == []
+            token = s['confirmation']
+            request = dict(action='rename', device='p:PUCK', slot=3, name='TV', confirmation=token)
+            for extra in [dict(slot=True), dict(slot=0), dict(slot=5), dict(action='swap'), dict(device=[]),
+                          dict(name='  '), dict(name='a'*16), dict(name='bad\n'), dict(path='usb'), dict(confirmation=[])]:
+                assert m._op_action('edit_pairing', dict(request, **extra))[0] == 400
+            receiver[0] = bond(1, b'New')
+            assert 'changed' in edit('forget', 'p:PUCK', 3, token)['error']
+            assert 'expired' in edit('forget', 'p:PUCK', 3, token)['error']
+            token = snapshot()['confirmation']
+            m._OP_EDIT_PLANS[token]['expires'] = 0
+            assert 'expired' in edit('forget', 'p:PUCK', 3, token)['error']
+            assert not edit('pair', 'p:PUCK', 1, controller='u:PAD', controller_slot=2)['ok']
+            assert not edit('pair', 'p:PUCK', 2, controller='r:PUCK:3', controller_slot=2)['ok']
+            assert not writes
+            assert edit('rename', 'p:PUCK', 3, name='Den')['ok']
+            assert receiver[2] == bond(9, b'Den')
+            assert edit('rename', 'r:PUCK:3', 1, name='TV')['ok']
+            assert radio[0] == bond(9, b'TV')
+            assert edit('reboot', 'r:PUCK:3', 1)['ok']
+            assert edit('swap', 'r:PUCK:3', 1)['ok']
+            assert radio == [empty, bond(9, b'TV')]
+            assert edit('pair', 'p:PUCK', 4, controller='u:PAD', controller_slot=2)['ok']
+            assert wired[0] == bond(7, b'Valve') and wired[1][:8] == receiver[3][:8] != bytes(8)
+            assert edit('swap', 'u:PAD', 1)['ok']
+            assert wired[1] == bond(7, b'Valve')
+            assert edit('forget', 'u:PAD', 1)['ok']
+            assert wired[0] == empty and receiver[3] != empty
+            assert edit('forget', 'p:PUCK', 4)['ok']
+            assert receiver[3] == empty
+            HID.fail = True
+            previous = len(writes)
+            assert 'incomplete' in edit('pair', 'p:PUCK', 4, controller='u:PAD', controller_slot=1)['error']
+            assert writes[previous:] == [(0xa2, 2, 3)] and wired[0] == empty
+            assert all(f.stat().st_mode & 0o777 == 0o600 for f in (Path(folder)/'pairing-backups').glob('*.json'))
+            pb = [dict(slot=2, used=True, record=receiver[2])]
+            cb = [dict(slot=1, used=True, record=radio[1])]
+            plan = m._op_pair_plan('PUCK', 'AIRPAD', pb, cb)
+            assert plan['puck_record'] == receiver[2] and plan['controller_record'] == radio[1]
+            radio[1] = bond(8, b'Other')
+            s = snapshot()
+            assert len(s['devices']) == 2 and s['notices']
+            with patch.object(m, '_op_receiver_paths', return_value=[(0, 0)]):
+                assert [d['id'] for d in snapshot()['devices']] == ['u:PAD']
+
+
+def test_radio_query_retries_get_only():
+    for m in (linux, windows):
+        calls = []
+        class Native:
+            def feature(self, buf, receive):
+                calls.append(receive)
+                if receive:
+                    if len(calls) == 2: raise OSError('RF not ready')
+                    if len(calls) == 4: buf[:4] = b'\x01\xed\x01\x03'
+        hid = m._OpHID.__new__(m._OpHID)
+        hid.native, hid.item = Native(), {'receiver_path': 'relay'}
+        with patch.object(m.time, 'sleep'):
+            assert hid.command(0xed, m._OP_TRANSPORT, True) == b'\x03'
+        assert calls == [False, True, True, True]
+
+
 if __name__ == '__main__':
     for fn in (test_shared_implementation, test_status_and_pairing, test_all_blocks_verified, test_write_reboot_error_requires_complete_transfer,
-               test_rejections_and_locks, test_diagnostics_no_false_pass, test_pair_commit_and_partial_failure, test_http_auth):
+               test_rejections_and_locks, test_diagnostics_no_false_pass, test_pair_commit_and_partial_failure, test_http_auth,
+               test_advanced_pairings, test_radio_query_retries_get_only):
         fn(); print('PASS', fn.__name__)
