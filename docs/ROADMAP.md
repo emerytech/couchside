@@ -16,6 +16,11 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 
 ## 🔨 In Progress
 
+### Experimental landscape Pad video
+- **priority:** P2 · **risk:** medium · **affects:** mobile Pad and Linux agent · **depends_on:** a live gamepad connection and Desktop Mode screen sharing.
+- Tap Screen and confirm to show video behind the existing controls. Pinned pairings use MJPEG. Older, unencrypted LAN pairings can use H.264 when the host supports it. Phones without WebCodecs switch to MJPEG. Exit, connection loss and changing PCs stop the phone preview. An open KDE prompt can remain, and the existing portal keeps its idle encoder warm for 15 minutes.
+- The prototype covers video only. Keep it off the release path until we check latency, image quality, input and repeated starts on physical phones with a Steam Machine. Game Mode capture and audio remain out of scope.
+
 ### Couchside-Ports — installable game-port catalog (2026-11-01)
 - **priority:** P2 · **risk:** medium (runs an installer on the box) · **affects:** agent + app + install.sh · **depends_on:** per-port GitHub release (engine AppImage + bootstrap/setup/uninstall).
 - A catalog of native game ports the app lists and installs onto a paired SteamOS/Bazzite box on demand. First + template entry = `couchside-bbport` (native Bloodborne; engine-only; player supplies their own 1.09 dump). Add a port = entry in `ports/index.json` + mirror into the agent's frozen `_PORTS` + cut the port's own release + ship an agent update.

@@ -16,7 +16,7 @@ import { GAME_PADS, type GamePadId } from '@/lib/gamePadCatalog';
  * Nothing in this file may size a control off the window width, read insets, or
  * use a percentage string. It gets a computed layout and draws it.
  */
-import { createContext, useContext, useLayoutEffect, useCallback, useMemo, useRef, useState } from 'react';
+import { type ReactElement, createContext, useContext, useLayoutEffect, useCallback, useMemo, useRef, useState } from 'react';
 import { Animated, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { GestureResponderEvent, PanResponderGestureState } from 'react-native';
 
@@ -56,6 +56,8 @@ const FACE_IDS = ['a', 'b', 'x', 'y'] as const;
 type FaceId = (typeof FACE_IDS)[number];
 
 export type LandscapePadProps = {
+  /** Optional read-only video replaces only the artwork. */
+  preview?: ReactElement | null;
   layout: Extract<PadLayout, { ok: true }>;
   /**
    * Momentary buttons. Typed to the protocol's frozen key union rather than
@@ -168,7 +170,7 @@ export function PadKey({
 // ---------- Analog stick: fixed container, floating origin ----------
 
 export function FloatingStick({
-  node, u, onMove, onRelease, onClick, label, zoneOutline,
+  node, u, onMove, onRelease, onClick, label, zoneOutline, overVideo,
 }: {
   node: PadNode; u: number;
   onMove: (x: number, y: number) => void;
@@ -181,6 +183,7 @@ export function FloatingStick({
       standard-size resting ring at the node centre, instead of rounding the
       whole node into a giant ellipse. */
   zoneOutline?: boolean;
+  overVideo?: boolean;
 }) {
   const t = useControllerTheme();
   const touch = usePadTouchVisual();
@@ -240,6 +243,9 @@ export function FloatingStick({
   const finger = touch?.visual.sticks[node.id];
   const drawOrigin = touch ? (finger ? { x: finger.x - node.hit.x, y: finger.y - node.hit.y } : null) : origin;
   const drawNub = finger ? stickNubOffset(finger.dx, finger.dy, u) : { x: 0, y: 0 };
+  const restingRing = overVideo
+    ? { borderColor: '#FFFFFFB3', backgroundColor: '#0004' }
+    : { borderColor: t.cardBorder, opacity: 0.5 };
   const ringR = STICK.ringR * u;
   const nubR = STICK.nubR * u;
 
@@ -269,8 +275,7 @@ export function FloatingStick({
                 height: ringR * 2,
                 borderRadius: ringR,
                 borderWidth: 1,
-                borderColor: t.cardBorder,
-                opacity: 0.5,
+                ...restingRing,
               }}
             />
           </>
@@ -282,8 +287,7 @@ export function FloatingStick({
             {
               borderRadius: node.rect.w / 2,
               borderWidth: 1,
-              borderColor: t.cardBorder,
-              opacity: 0.5,
+              ...restingRing,
             },
           ]}
         />
@@ -684,7 +688,7 @@ export function ChromeButton({
 }
 
 export function LandscapePad({
-  layout, btn, trig, stickMove, stickRelease, qam, locked, onToggleLock, onExit, onMode, onVariant, onSettings,
+  preview, layout, btn, trig, stickMove, stickRelease, qam, locked, onToggleLock, onExit, onMode, onVariant, onSettings,
 }: LandscapePadProps) {
   const t = useControllerTheme();
   const { byId, u } = layout;
@@ -704,8 +708,8 @@ export function LandscapePad({
   return (
     <View style={StyleSheet.absoluteFill}>
       {/* Styled backdrop, when the running game has one. Non-interactive. */}
-      <GameBackdrop backdrop={t.backdrop} landscape={layout.play.w > layout.play.h} />
-      <Surface controls={controls} excluded={exclusions} btn={btn} trig={trig} stickMove={stickMove} stickRelease={stickRelease} style={StyleSheet.absoluteFill}>
+      {preview ?? <GameBackdrop backdrop={t.backdrop} landscape={layout.play.w > layout.play.h} />}
+      <Surface controls={controls} excluded={exclusions} btn={btn} trig={trig} stickMove={stickMove} stickRelease={stickRelease} style={preview ? styles.previewControls : StyleSheet.absoluteFill}>
       {/* Row 1 — shoulders. */}
       <PadKey node={byId.lt} label="LT" u={u} {...trig('lt')} />
       <PadKey node={byId.lb} label="LB" u={u} {...btn('lb')} />
@@ -720,7 +724,7 @@ export function LandscapePad({
 
       {/* Thumb clusters. */}
       <Dpad node={byId.dpad} u={u} btn={btn} />
-      <FloatingStick
+      <FloatingStick overVideo={!!preview}
         node={byId.lstick} u={u} label="Left stick"
         onMove={stickMove('l')} onRelease={stickRelease('l')}
         onClick={() => {
@@ -730,7 +734,7 @@ export function LandscapePad({
           setTimeout(() => btn('l3').onUp(), 60);
         }}
       />
-      <FloatingStick
+      <FloatingStick overVideo={!!preview}
         node={byId.rstick} u={u} label="Right stick"
         onMove={stickMove('r')} onRelease={stickRelease('r')}
         onClick={() => {
@@ -861,7 +865,7 @@ const NO_TRIGGER = () => ({ onDown: NOOP, onUp: NOOP });
 
 /** Optional game-focused PAD surface, using the same controls and theme resolver. */
 export function StardewPad({
-  variant = 'stardew', background = 'farm', layout, btn, trig, stickMove, stickRelease, locked, onToggleLock, onExit, onMode, onSettings,
+  preview, variant = 'stardew', background = 'farm', layout, btn, trig, stickMove, stickRelease, locked, onToggleLock, onExit, onMode, onSettings,
 }: Omit<LandscapePadProps, 'onVariant' | 'qam'> & { background?: 'farm' | 'ruins' | 'themed' | 'current'; variant?: 'stardew' | 'vampire' }) {
   const t = useControllerTheme();
   const { byId, u } = layout;
@@ -871,9 +875,9 @@ export function StardewPad({
   const Surface = Platform.OS === 'web' ? View : PadTouchSurface;
   return (
     <View style={StyleSheet.absoluteFill} testID={`${variant}-pad`}>
-      <GameBackdrop backdrop={background === 'current' ? t.backdrop : variant === 'vampire' ? VAMPIRE_BACKDROP : STARDEW_BACKDROP} landscape fitContainer />
-      <Surface controls={controls} excluded={exclusions} btn={btn} trig={trig} stickMove={stickMove} stickRelease={stickRelease} style={StyleSheet.absoluteFill}>
-      <FloatingStick node={byId.move} u={u} label="Move" zoneOutline
+      {preview ?? <GameBackdrop backdrop={background === 'current' ? t.backdrop : variant === 'vampire' ? VAMPIRE_BACKDROP : STARDEW_BACKDROP} landscape fitContainer />}
+      <Surface controls={controls} excluded={exclusions} btn={btn} trig={trig} stickMove={stickMove} stickRelease={stickRelease} style={preview ? styles.previewControls : StyleSheet.absoluteFill}>
+      <FloatingStick overVideo={!!preview} node={byId.move} u={u} label="Move" zoneOutline
         onMove={stickMove('l')} onRelease={stickRelease('l')} onClick={NOOP} />
       {(variant === 'vampire' ? VAMPIRE_ACTIONS : STARDEW_ACTIONS).map((action) => (
         <PadKey key={action.key} node={byId[action.key]} label={action.glyph} actionLabel={action.label}
@@ -897,7 +901,7 @@ export function StardewPad({
 }
 
 /** Catalog presets reuse the same native multi-touch surface and release gate. */
-export function CatalogPad({ presetId, background, layout, btn, trig, stickMove, stickRelease, locked, onToggleLock, onExit, onMode, onSettings,
+export function CatalogPad({ preview, presetId, background, layout, btn, trig, stickMove, stickRelease, locked, onToggleLock, onExit, onMode, onSettings,
 }: Omit<LandscapePadProps, 'onVariant' | 'qam'> & { presetId: GamePadId; background?: string }) {
   const t = useControllerTheme();
   const def = GAME_PADS[presetId];
@@ -906,10 +910,10 @@ export function CatalogPad({ presetId, background, layout, btn, trig, stickMove,
   const exclusions = useMemo(() => layout.nodes.filter(n => n.layer === 9).map(n => n.hit), [layout]);
   const Surface = Platform.OS === 'web' ? View : PadTouchSurface;
   return <View style={StyleSheet.absoluteFill} testID={`${presetId}-pad`}>
-    <GameBackdrop backdrop={background === 'current' ? t.backdrop : { key: `${presetId}-pad`, glow: def.glow }} landscape fitContainer />
-    <Surface controls={controls} excluded={exclusions} btn={btn} trig={trig} stickMove={stickMove} stickRelease={stickRelease} style={StyleSheet.absoluteFill}>
-      <FloatingStick node={byId.move} u={u} label={def.layout === 'one' && presetId !== 'brotato' ? 'Navigate' : 'Move'} zoneOutline onMove={stickMove('l')} onRelease={stickRelease('l')} onClick={NOOP} />
-      {def.layout === 'twin' && <FloatingStick node={byId.rstick} u={u} label={presetId === 'isaac' ? 'Fire' : presetId === 'dredge' ? 'Camera' : presetId === 'dave' ? 'Look / Aim' : 'Aim'} zoneOutline onMove={stickMove('r')} onRelease={stickRelease('r')} onClick={NOOP} />}
+    {preview ?? <GameBackdrop backdrop={background === 'current' ? t.backdrop : { key: `${presetId}-pad`, glow: def.glow }} landscape fitContainer />}
+    <Surface controls={controls} excluded={exclusions} btn={btn} trig={trig} stickMove={stickMove} stickRelease={stickRelease} style={preview ? styles.previewControls : StyleSheet.absoluteFill}>
+      <FloatingStick overVideo={!!preview} node={byId.move} u={u} label={def.layout === 'one' && presetId !== 'brotato' ? 'Navigate' : 'Move'} zoneOutline onMove={stickMove('l')} onRelease={stickRelease('l')} onClick={NOOP} />
+      {def.layout === 'twin' && <FloatingStick overVideo={!!preview} node={byId.rstick} u={u} label={presetId === 'isaac' ? 'Fire' : presetId === 'dredge' ? 'Camera' : presetId === 'dave' ? 'Look / Aim' : 'Aim'} zoneOutline onMove={stickMove('r')} onRelease={stickRelease('r')} onClick={NOOP} />}
       {def.actions.map(a => <PadKey key={a.key} node={byId[a.key]} label={a.glyph} actionLabel={a.label} u={u} fontSize={3 * u}
         {...(a.kind === 'trigger' ? trig(a.key) : btn(a.key))} />)}
     </Surface>
@@ -969,5 +973,9 @@ export function LandscapePadTooSmall({
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  previewControls: { ...StyleSheet.absoluteFill, opacity: 0.76 },
+});
 
 export type { Palette };
