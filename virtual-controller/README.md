@@ -1,4 +1,4 @@
-# Couchside Virtual Controller for SteamOS · Preview
+# Couchside Virtual Controller (Beta) for SteamOS
 
 Use a SteamOS handheld as a Steam Controller 2 on a Steam Machine over the LAN or a direct Bluetooth connection. This optional SteamOS add-on runs alongside Couchside. Couchside discovers the handheld shortcut on its existing Launch tab. There is no Decky dependency or video stream.
 
@@ -46,7 +46,7 @@ Install the current Couchside Linux service on both devices under the `deck` acc
 If a phone update only refreshed the agent and your terminal doesn't recognize the new command, run the following on the handheld with the Steam Machine's address. This uses the release installer to set up only the controller.
 
 ```sh
-curl -fsSL https://couchside.tv/install.sh | bash -s -- --virtual-controller=steam-machine.local
+curl -fsSL https://github.com/emerytech/couchside/releases/latest/download/install.sh | bash -s -- --virtual-controller=steam-machine.local
 ```
 
 You can also run `python3 install.py --local-handheld steam-machine.local` from the verified source archive. For a setup computer with two trusted SSH aliases, run `python3 install.py handheld steam-machine --host steam-machine.local` and follow its printed activation step.

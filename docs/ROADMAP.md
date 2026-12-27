@@ -16,7 +16,7 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 
 ## 🔨 In Progress
 
-### SteamOS Virtual Controller preview
+### SteamOS Virtual Controller (Beta)
 - P2, medium risk. The opt-in add-on uses the installed Couchside command and a signed source archive. The phone uses the existing non-Steam shortcut in Launch.
 - Legion Go 2 capture and Steam Machine recognition have been exercised. Repeat the full setup, recovery and removal flow on hardware before promoting to stable. Original Go, Go S, Ally, Ally X and both Steam Deck models still need physical checks.
 

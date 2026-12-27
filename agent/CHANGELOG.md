@@ -20,7 +20,9 @@ deciding whether to press "Update now" on a machine across the room.
 
 ## 2.9.143
 
-- **Virtual Controller preview for SteamOS** lets you play on a Steam Machine using your handheld over Wi-Fi or paired Bluetooth. Install Couchside on both devices, then run `couchside virtual-controller HOST` in Desktop Mode on the handheld with your Steam Machine's address. Setup needs SSH and approval for virtual input. Open **Couchside Virtual Controller** from Steam or the handheld's Launch tab. Tested on Legion Go 2. Other handheld profiles are experimental.
+- **Virtual Controller (Beta) for SteamOS** lets you play on a Steam Machine with your handheld over Wi-Fi or paired Bluetooth. No Decky Loader or phone update is required. Tested on Legion Go 2. Other handheld profiles are experimental.
+- To opt in, install Couchside on both devices and run `couchside virtual-controller steam-machine.local` on the handheld in Desktop Mode. Substitute your Steam Machine's address. Setup uses SSH and asks before enabling virtual input. Open **Couchside Virtual Controller** in Steam or the handheld's Launch tab. Tap **Disconnect** to return to local controls. [Setup and removal guide](https://github.com/emerytech/couchside/blob/agent-v2.9.143/virtual-controller/README.md)
+- Pairing codes from the Linux installer now use the running service’s connection details. The installer withholds the code if it can’t verify the service.
 - Open **Actions → OpenPuck receiver** in the updated Couchside app to check your receiver firmware, inspect battery and signal, or run a ten-second wireless connection test.
 - **Advanced pairing** shows the slots on each receiver and controller. Rename a pairing, move it between controller slots, or connect two empty slots while keeping your original pairing. Close Steam before editing. Wireless access depends on receiver firmware.
 - Reinstall or update a compatible OpenPuck from the app. Couchside checks the firmware file and confirms that the receiver reconnects after flashing. Official Valve receivers support pairing tools only.

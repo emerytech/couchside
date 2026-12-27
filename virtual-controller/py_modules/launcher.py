@@ -74,7 +74,9 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
     dot(117, 40, 4, GREEN)
     w = text(136, 58, "Couch", 28, bold=True, mono=True)
     w += text(136+w, 58, "side", 28, GREEN, bold=True, mono=True)
-    text(148+w, 58, TITLE.removeprefix("Couchside "), 28, bold=True, mono=True)
+    text(148+w, 58, TITLE.removeprefix("Couchside "), 24, bold=True, mono=True, limit=446-w)
+    rect(606, 42, 64, 32, 9, CARD)
+    text(638, 58, "BETA", 16, GREEN, center=True, bold=True)
     button(CLOSE, "Close", CARD, INK)
     rect(64, 116, 1152, 2, 1, BORDER)
     if not handheld_name:

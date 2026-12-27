@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Set up Couchside Virtual Controller on a handheld and Steam Machine."""
+"""Set up Couchside Virtual Controller (Beta) on a handheld and Steam Machine."""
 import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -238,7 +238,7 @@ cat > .local/share/applications/couchside-virtual-controller.desktop <<EOF
 [Desktop Entry]
 Type=Application
 Name=Couchside Virtual Controller
-Comment=Use this handheld as a Steam Controller over Wi-Fi or Bluetooth
+Comment=Use this handheld as a Steam Controller over Wi-Fi or Bluetooth (Beta)
 Exec="$HOME/{BASE}/Wi-Fi Pad"
 Terminal=false
 Categories=Game;Utility;

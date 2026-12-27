@@ -13,9 +13,9 @@ The phone app and the service on your gaming box have separate version numbers. 
 | iOS app | 2.9.78 | 261 | [Store review and rollout status](https://couchside.tv/updates/) |
 | Google Play app | 2.9.78 | 126 | [Store review and rollout status](https://couchside.tv/updates/) |
 | Android Direct app | 2.9.78 | 41 | [Download APK](https://couchside.tv/direct/) |
-| Linux service (gaming box) | 2.9.134 | — | [Service release](https://github.com/emerytech/couchside/releases/latest) |
+| Linux service (gaming box) | 2.9.143 | — | [Service release](https://github.com/emerytech/couchside/releases/latest) |
 
-Store availability depends on review and rollout. See [release notes](https://couchside.tv/updates/) for details. The latest signed service release is tagged `v2.9.78`; its title and `agent-version.txt` identify service version `2.9.134`. The installers and updater use the stable latest-release URL. Historical releases remain available, and Direct downloads retain their stable `couchside-direct` tag.
+Store availability depends on review and rollout. See [release notes](https://couchside.tv/updates/) for details. The [signed service version](https://github.com/emerytech/couchside/releases/latest/download/agent-version.txt) is independent of the phone version. The installers and updater use the stable latest-release URL. Historical releases remain available, and Direct downloads retain their stable `couchside-direct` tag.
 
 ## See it in action
 
@@ -120,13 +120,13 @@ The installer copies the service to `~/.local/opt/couchside/`, generates a token
 
 Running **Bazzite**? The same steps are in the official [Bazzite documentation](https://docs.bazzite.gg/Advanced/couchside/). On **Windows**, download [`CouchsideSetup.exe`](https://couchside.tv/windows) instead and double-click it.
 
-## Virtual Controller preview for SteamOS
+## Virtual Controller (Beta) for SteamOS
 
 Use a handheld as a virtual Steam Controller on a Steam Machine over Wi-Fi or paired Bluetooth. The **Legion Go 2** has been tested on hardware. Legion Go, Go S, ROG Ally, Ally X and Steam Deck LCD/OLED support is experimental. You can use it without Decky Loader or a physical receiver.
 
-Install Couchside on both devices. In Desktop Mode on the handheld, run `couchside virtual-controller steam-machine.local` with the Steam Machine's hostname or LAN IPv4 address. Setup needs SSH to the Steam Machine and explicit approval to grant the `deck` account access to `/dev/uhid` for virtual input. A normal Couchside update leaves the preview off unless you previously enabled it.
+Install Couchside on both devices. In Desktop Mode on the handheld, run `couchside virtual-controller steam-machine.local` with the Steam Machine's hostname or LAN IPv4 address. Setup needs SSH to the Steam Machine and explicit approval to grant the `deck` account access to `/dev/uhid` for virtual input. Normal Couchside updates leave this opt-in beta alone.
 
-Open **Library → Non-Steam → Couchside Virtual Controller** on the handheld or select it in the phone's **Launch** tab. Tap **Disconnect** to get local controls back. Read the [setup, permissions and removal guide](virtual-controller/README.md) before enabling the preview.
+Open **Library → Non-Steam → Couchside Virtual Controller** on the handheld or select it in the phone's **Launch** tab. Tap **Disconnect** to get local controls back. Read the [setup, permissions and removal guide](virtual-controller/README.md) before enabling the beta.
 
 ## Get the app
 

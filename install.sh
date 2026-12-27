@@ -352,7 +352,7 @@ Usage: install.sh [--no-sudoers] [--no-decky|--decky] [--screensaver] [--no-scre
   --player          install the Couchside Player add-on (EXPERIMENTAL)
   --no-player       skip the Couchside Player add-on
   --virtual-controller=HOST
-                    set up the SteamOS preview from a handheld over SSH to
+                    set up the SteamOS beta from a handheld over SSH to
                     the Steam Machine. Run separately after installing Couchside.
   --no-open         don't auto-open the on-screen pairing tutorial on a fresh
                     install (it only ever opens on a first install anyway)
@@ -390,7 +390,7 @@ virtual_controller_setup() (
     local tmp asset=Couchside-Virtual-Controller.tar.gz
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
-    echo "Checking the signed Couchside Virtual Controller preview..."
+    echo "Checking the signed Couchside Virtual Controller (Beta)..."
     curl -fsSL --max-time 45 "$AGENT_BASE/SHA256SUMS" -o "$tmp/SHA256SUMS"
     curl -fsSL --max-time 45 "$AGENT_BASE/SHA256SUMS.sig" -o "$tmp/SHA256SUMS.sig"
     if ! verify_release_sig "$tmp/SHA256SUMS" "$tmp/SHA256SUMS.sig"; then
@@ -3048,7 +3048,7 @@ else:
 couchside — manage the Couchside agent on this box
   couchside update          show the release notes, then update on confirm
   couchside update -y       update without the prompt
-  couchside virtual-controller HOST   set up the SteamOS preview from the handheld
+  couchside virtual-controller HOST   set up the SteamOS beta from the handheld
   couchside allow-updates on|off   let (or stop) the phone app trigger updates
   couchside allow-system-updates on|off   let the app run system package updates (root, via fixed wrappers)
   couchside allow-decky on|off|status     let the app install/manage Decky Loader + plugins (root; shows what it grants first)
