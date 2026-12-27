@@ -15,7 +15,8 @@ export function WelcomeGuide({ onStart, onExplore }: { onStart: () => void; onEx
   const reduced = useReducedMotion();
   return (
     <ScrollView style={styles.screen} contentContainerStyle={[styles.scroll,
-      { paddingTop: insets.top + 20, paddingBottom: insets.bottom + 16 }]}
+      { paddingTop: insets.top + 20, paddingBottom: insets.bottom + 16,
+        paddingLeft: insets.left + 27, paddingRight: insets.right + 27 }]}
       alwaysBounceVertical={false}>
       <View style={styles.content}>
         <View style={styles.brand}>
@@ -54,7 +55,7 @@ export function WelcomeGuide({ onStart, onExplore }: { onStart: () => void; onEx
 
 const makeStyles = (t: Palette) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg },
-  scroll: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 27 },
+  scroll: { flexGrow: 1, justifyContent: 'center' },
   content: { width: '100%', maxWidth: 390, alignSelf: 'center' },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 9 },
   smallLogo: { width: 30, height: 30, borderRadius: 7 },

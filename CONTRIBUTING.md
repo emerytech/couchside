@@ -102,6 +102,28 @@ release. Record the exact app and agent builds used. Keep publication, signed
 artifacts and release notes as an explicit release step; a local test pass does
 not mean that customers have received the change.
 
+## iOS release builds
+
+`app/.xcode-version` pins Xcode and the iOS SDK for the next release. Check
+the selected toolchain from `app/` before an archive or simulator QA run:
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer npm run check:ios
+```
+
+For a local store build, set `EXPO_PUBLIC_STORE_EDITION=1` before Expo
+prebuild and keep it set for the build. Regenerate the native project when
+switching profiles. The generated Release target checks the compiler and
+SDK again. The simulator runtime and minimum supported iOS version are
+independent of the SDK.
+
+Before queuing a cloud build, check [EAS iOS images](https://docs.expo.dev/build-reference/infrastructure/).
+The `latest` alias can lag or advance beyond the required version. Until
+a matching image is available, use a Mac with the pinned tools for QA.
+When Expo lists a matching image, set its exact name in the iOS profiles
+in `app/eas.json` (`release-candidate` inherits `production`). The EAS
+pre-install hook stops the job on a mismatch.
+
 ## Native file-upload checks
 
 The native uploader has small transport cores that compile independently of Expo.

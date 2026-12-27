@@ -41,7 +41,8 @@ function RemoteScreen() {
   const { tvs, active, ready } = useTvs();
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top + 6 }]}>
+    <View style={[styles.root, { paddingTop: insets.top + 6,
+      paddingLeft: 14 + insets.left, paddingRight: 14 + insets.right }]}>
       <TvPicker tvs={tvs} active={active} />
       <View style={styles.body}>
         {/* `ready` distinguishes "no TVs" from "the store has not loaded yet".
@@ -145,7 +146,7 @@ function NoTv() {
 }
 
 const makeStyles = (t: Palette) => StyleSheet.create({
-  root: { flex: 1, backgroundColor: t.bg, paddingHorizontal: 14 },
+  root: { flex: 1, backgroundColor: t.bg },
   body: { flex: 1, paddingTop: 10 },
   pressed: { opacity: 0.6 },
   pill: {

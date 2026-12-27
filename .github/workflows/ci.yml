@@ -1285,15 +1285,22 @@ jobs:
         run: |
           node --test tests/test_hermes_memory_check.cjs
           node app/scripts/check-hermes-memory.cjs
+      - name: Verify the iOS release toolchain checks
+        run: node --test tests/test_ios_toolchain.cjs
       - name: Typecheck the app
         run: npx --prefix app tsc --noEmit -p app
-      - name: Verify iOS scene startup in the generated native project
+      - name: Verify iOS scene startup and toolchain check in the generated native project
         working-directory: app
+        env:
+          EAS_BUILD_PROFILE: release-candidate
+          EXPO_PUBLIC_STORE_EDITION: "1"
         run: |
           npx expo prebuild --platform ios --no-install
           python3 - <<'PYTHON'
           import plistlib
           from pathlib import Path
+          project = Path("ios/Couchside.xcodeproj/project.pbxproj").read_text()
+          assert any("shellScript =" in line and "check-ios-toolchain.sh" in line for line in project.splitlines())
           app = Path("ios/Couchside")
           info = plistlib.loads((app / "Info.plist").read_bytes())
           scene = info["UIApplicationSceneManifest"]["UISceneConfigurations"]["UIWindowSceneSessionRoleApplication"][0]

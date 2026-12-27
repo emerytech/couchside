@@ -24,6 +24,7 @@
         "EXPO_PUBLIC_BETA_UNLOCK": "1"
       },
       "ios": {
+        "image": "latest",
         "simulator": false
       }
     },
@@ -46,10 +47,12 @@
     },
     "production": {
       "env": { "EXPO_PUBLIC_STORE_EDITION": "1" },
+      "ios": { "image": "latest" },
       "autoIncrement": true
     },
     "tf-local": {
       "ios": {
+        "image": "latest",
         "simulator": false
       }
     },
@@ -63,6 +66,7 @@
       "autoIncrement": true,
       "distribution": "internal",
       "ios": {
+        "image": "latest",
         "simulator": true
       }
     },
