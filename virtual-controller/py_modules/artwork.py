@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Fill empty Steam artwork slots for an already registered controller shortcut."""
+"""Install and refresh stock art for a registered controller shortcut."""
+import hashlib
 import os
 from pathlib import Path
 import secrets
@@ -11,6 +12,13 @@ BASE = Path(".local/opt/couchside/wifi-pad")
 DESKTOP = Path(".local/share/applications/couchside-virtual-controller.desktop")
 SLOTS = {"portrait": "p", "landscape": "", "hero": "_hero",
          "logo": "_logo", "icon": "_icon"}
+# Only the exact previous Couchside image in its original slot is replaceable.
+PREVIOUS = {
+    "portrait": "a51450db916794db1f22d58946aa5db27a0d8840e0cc3cab244fd1b2eae0d952",
+    "landscape": "bae741de0f6e615952c212386f5ccbae8a6f6bc3b501ddc051360f50320bd93b",
+    "hero": "a0af4e6d498ab6bb576e23b0212b56dee5cb8ab7b40b3cb3572867d1cad3f1ca",
+    "icon": "ff4a53b70c43c1f7d3ad91db6cb6a4a54aa558c8026c6fcbcf25954594618d7e",
+}
 
 
 def _ids(data, home):
@@ -59,46 +67,105 @@ def _ids(data, home):
     return set()  # Steam may be in the middle of rewriting the file.
 
 
-def _read(path, limit):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+def _read(path, limit, directory=None):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags, dir_fd=directory), "rb") as f:
         meta = os.fstat(f.fileno())
         if not stat.S_ISREG(meta.st_mode) or meta.st_size > limit:
+            return b""
+        if directory is not None and (meta.st_uid != os.getuid() or meta.st_nlink != 1):
             return b""
         data = f.read(limit + 1)
         return data if len(data) <= limit else b""
 
 
-def _publish(directory, name, data):
-    # Keep every step relative to the same open directory. Link a complete
-    # file into place only if neither Steam nor the user has created it.
+def _matches(directory, name, digest):
+    try:
+        data = _read(name, 1 << 20, directory)
+        return bool(data) and hashlib.sha256(data).hexdigest() == digest
+    except OSError:
+        return False
+
+
+def _exchange(directory, first, second):
+    """Swap both files atomically so we can inspect the displaced file."""
+    try:
+        import ctypes
+    except ImportError as exc:
+        raise OSError("Artwork exchange unavailable") from exc
+    # Linux RENAME_EXCHANGE and macOS RENAME_SWAP both use flag 2.
+    symbol = "renameatx_np" if sys.platform == "darwin" else "renameat2"
+    swap = getattr(ctypes.CDLL(None), symbol, None)
+    if not swap or swap(directory, os.fsencode(first), directory, os.fsencode(second), 2):
+        raise OSError("Artwork exchange unavailable")
+
+
+def _slots(fd):
+    # A custom extension or duplicate file occupies the entire slot.
+    # Steam's appid.json is metadata, not the wide capsule.
+    slots = {}
+    for name in os.listdir(fd):
+        stem, extension = os.path.splitext(name.lower())
+        if extension != ".json":
+            slots.setdefault(stem, []).append(name)
+    return slots
+
+
+def _publish(directory, name, data, previous=None):
+    # Every operation is relative to the same open Steam grid directory.
     tmp = ".couchside-" + secrets.token_hex(12)
     out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    cleanup = True
     try:
         with os.fdopen(out, "wb") as stream:
             stream.write(data)
-        os.link(tmp, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+            staged = os.fstat(stream.fileno())
+        expected = [name] if previous else []
+        if _slots(directory).get(os.path.splitext(name)[0], []) != expected:
+            return
+        if not previous:
+            os.link(tmp, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        elif _matches(directory, name, previous):
+            _exchange(directory, tmp, name)
+            # Another writer may have replaced the old art right before
+            # the exchange. Restore their file if ours still occupies the
+            # slot. If a second writer raced us, keep both user files.
+            cleanup = False
+            if _matches(directory, tmp, previous):
+                cleanup = True
+                return
+            current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            digest = hashlib.sha256(data).hexdigest()
+            if os.path.samestat(staged, current) and _matches(directory, name, digest):
+                _exchange(directory, tmp, name)
+                restored = os.stat(tmp, dir_fd=directory, follow_symlinks=False)
+                cleanup = os.path.samestat(staged, restored) and _matches(directory, tmp, digest)
     finally:
-        os.unlink(tmp, dir_fd=directory)
+        if cleanup:
+            os.unlink(tmp, dir_fd=directory)
 
 
 def _install(base, grid, appids):
     grid.mkdir(mode=0o700, exist_ok=True)
     fd = os.open(grid, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        # A user's JPEG/WebP/etc. occupies its slot just as a PNG does.
-        # Steam's appid.json file stores metadata, not the wide capsule.
-        occupied = {os.path.splitext(name)[0].lower() for name in os.listdir(fd)
-                    if not name.lower().endswith(".json")}
+        occupied = _slots(fd)
         for appid in appids:
             for asset, suffix in SLOTS.items():
                 stem = f"{appid}{suffix}"
-                if stem in occupied:
+                name = stem + ".png"
+                previous = PREVIOUS.get(asset)
+                if stem in occupied and (occupied[stem] != [name] or not previous
+                                         or not _matches(fd, name, previous)):
                     continue
                 try:
                     data = _read(base/f"controller-{asset}.png", 1 << 20)
                     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
                         continue
-                    _publish(fd, stem + ".png", data)
+                    if stem not in occupied:
+                        _publish(fd, name, data)
+                    elif hashlib.sha256(data).hexdigest() != previous:
+                        _publish(fd, name, data, previous)
                 except OSError:
                     continue
     finally:

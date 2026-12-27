@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Steam library artwork in isolated homes. No real Steam session or VDF edits."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -111,6 +112,70 @@ class ArtworkTests(unittest.TestCase):
         self.assertTrue((self.grid/f"{APP_ID}.png").is_file())
         self.assertEqual((self.grid/f"{APP_ID}p.png").read_bytes(), b"user choice")
         self.assertEqual(len(list(self.grid.iterdir())), 6)
+
+    def legacy_grid(self):
+        self.vdf.write_bytes(vdf(record(self.exe)))
+        self.grid.mkdir()
+        old = {}
+        hashes = {}
+        for slot, suffix in artwork.SLOTS.items():
+            path = self.grid/f"{APP_ID}{suffix}.png"
+            data = b"\x89PNG\r\n\x1a\nold " + slot.encode()
+            path.write_bytes(data)
+            old[slot] = path
+            if slot != "logo":
+                hashes[slot] = hashlib.sha256(data).hexdigest()
+        self.enterContext(patch.dict(artwork.PREVIOUS, hashes))
+        return old
+
+    def test_migrate_only_stock_art_and_leave_current_images_untouched(self):
+        old = self.legacy_grid()
+        logo = old["logo"].read_bytes()
+        original = self.vdf.read_bytes()
+        artwork.refresh(self.home)
+        for slot, path in old.items():
+            expected = logo if slot == "logo" else (self.app.base/f"controller-{slot}.png").read_bytes()
+            self.assertEqual(path.read_bytes(), expected)
+        with patch.object(artwork, "_publish") as publish:
+            artwork.refresh(self.home)
+            publish.assert_not_called()
+        self.assertEqual(self.vdf.read_bytes(), original)
+        self.assertEqual(set(self.grid.iterdir()), set(old.values()))
+
+    def test_preserve_custom_duplicates_misplaced_stock_and_linked_images(self):
+        old = self.legacy_grid()
+        old["portrait"].write_bytes(old["icon"].read_bytes())
+        old["landscape"].with_suffix(".JPG").write_bytes(b"my wide capsule")
+        old["hero"].rename(self.home/"photo")
+        old["hero"].symlink_to(self.home/"photo")
+        os.link(old["icon"], self.home/"shared")
+        before = {p:p.read_bytes() for p in self.grid.iterdir()}
+        artwork.refresh(self.home)
+        self.assertEqual({p:p.read_bytes() for p in self.grid.iterdir()}, before)
+        self.assertTrue(old["hero"].is_symlink())
+        self.assertTrue(old["icon"].samefile(self.home/"shared"))
+
+    def test_user_replacement_during_atomic_migration_survives(self):
+        old = self.legacy_grid()
+        exchange = artwork._exchange
+        replacement = self.home/"custom"
+        replacement.write_bytes(b"my controller")
+        def race(fd, first, second):
+            if second == old["portrait"].name and replacement.exists():
+                replacement.replace(old["portrait"])
+            return exchange(fd, first, second)
+        with patch.object(artwork, "_exchange", side_effect=race):
+            artwork.refresh(self.home)
+        self.assertEqual(old["portrait"].read_bytes(), b"my controller")
+        self.assertEqual(old["icon"].read_bytes(), self.icon.read_bytes())
+        self.assertEqual(set(self.grid.iterdir()), set(old.values()))
+
+    def test_unavailable_atomic_swap_leaves_previous_files(self):
+        old = self.legacy_grid()
+        before = {p:p.read_bytes() for p in old.values()}
+        with patch.object(artwork, "_exchange", side_effect=OSError):
+            artwork.refresh(self.home)
+        self.assertEqual({p:p.read_bytes() for p in self.grid.iterdir()}, before)
 
     def test_invalid_paths_and_missing_art_are_nonfatal(self):
         outside = self.home/"outside"

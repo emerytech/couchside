@@ -10,13 +10,12 @@ import io
 import math
 import sys
 
-import cairocffi as cairo
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "virtual-controller"
 sys.path.insert(0, str(MODULE))
-from py_modules.launcher import _Canvas, _gamepad, NAVY, GREEN, INK
+from py_modules.launcher import _Canvas, _steam_controller, _steam_shell, cairo, NAVY, GREEN, INK
 
 # A compact, clipped-corner display alphabet. Each counter is a second contour.
 LETTERS = {
@@ -88,12 +87,12 @@ def signal_field(d, x, y, scale=1):
         d.finish(color)
     d.circle(0, 0, 318, "102837", "184957", 2)
     d.circle(0, 0, 286, "103f43")
-    d.circle(0, 0, 259, "176058")
+    d.circle(0, 0, 259, d.gradient((0, -260, 0, 260), "4ae1ac", "24ae8a", "146d65"))
     for r, start, end, weight, color in [
             (343, .17, 1.1, 3, "22636b"), (337, -2.94, -.98, 2, "246069"),
             (298, -2.87, -1.83, 6, GREEN), (297, .15, 1.72, 7, "259b7a"),
-            (280, 1.42, 3.0, 2, "49dcaa"), (244, -2.45, 1.45, 4, "248d73"),
-            (215, -.35, 2.82, 3, "34b990")]:
+            (280, 1.42, 3.0, 2, "49dcaa"), (244, -2.45, 1.45, 4, "88f9cd"),
+            (215, -.35, 2.82, 3, "46d5ac")]:
         c.new_path()
         c.arc(0, 0, r, start, end)
         d.finish(None, color, weight)
@@ -116,10 +115,49 @@ def illustration(d, x, y, width):
     c = d.c
     c.save()
     c.translate(x, y)
-    c.rotate(-.20)
-    c.scale(width/660, width/660)
-    c.translate(-330, -207)
-    _gamepad(d, {}, poster=True)
+    c.rotate(-.17)
+    c.scale(width/960, width/960)
+    c.translate(-480, -345)
+    # Use the exact front panel from the live display. Its alpha doubles as
+    # the stencil for the cast shadow and rim light on the dark grips.
+    c.push_group()
+    _steam_controller(d, {"phase": "live"})
+    pad = c.pop_group()
+    for dx, dy, color in [(3, 21, "071826"), (0, 9, "1c997d"), (-5, -5, "a6ffda"),
+                          (5, -5, "64edbf"), (-5, 4, "4ae2ad"), (5, 4, "4ae2ad")]:
+        c.save()
+        c.translate(dx, dy)
+        d.ink(color)
+        c.mask(pad)
+        c.restore()
+    c.set_source(pad)
+    c.paint()
+    c.restore()
+
+
+def icon(d):
+    # Keep the silhouette and control positions, with bolder details that
+    # stay distinct at Steam's sidebar size.
+    c = d.c
+    c.save()
+    d.box(0, 0, 512, 512, 110, d.gradient((52, 0, 418, 510), "94ffda", GREEN, "128572"))
+    c.translate(256, 264)
+    c.scale(.50, .50)
+    c.translate(-480, -345)
+    _steam_shell(d, {})
+    d.box(177, 83, 54, 144, 10, INK)
+    d.box(132, 128, 144, 54, 10, INK)
+    for x, y in ((756, 97), (814, 155), (698, 155), (756, 213)):
+        d.circle(x, y, 28, INK)
+    for side in (-1, 1):
+        d.circle(480+side*125, 207, 55, NAVY, "c3d6e1", 19)
+        c.save()
+        c.translate(480+side*174, 395)
+        c.rotate(-side*.154)
+        d.box(-91, -91, 182, 182, 34, d.gradient((0, -94, 0, 94), "547084", "344553"),
+              "81efca", 14)
+        c.restore()
+    d.mark(424, 111, 112)
     c.restore()
 
 
@@ -135,33 +173,23 @@ def render(d, name):
         title(d, 20, 10, 700)
         return
     if name == "icon":
-        # A simplified control silhouette for the 32 px Steam sidebar.
-        d.box(0, 0, 512, 512, 110, NAVY)
-        d.path([(256, 162), (149, 162), (89, 162, 64, 248, 51, 353),
-                (44, 419, 94, 442, 140, 387), (184, 336), (328, 336),
-                (372, 387), (418, 442, 468, 419, 461, 353),
-                (448, 248, 423, 162, 363, 162)], GREEN)
-        d.box(144, 198, 31, 103, 6, NAVY)
-        d.box(108, 234, 103, 31, 6, NAVY)
-        for x, y in ((350, 213), (387, 250), (313, 250), (350, 287)):
-            d.circle(x, y, 16, NAVY)
-        d.mark(198, 93, 116)
+        icon(d)
         return
     d.ink(NAVY)
     c.paint()
     if name == "portrait":
         signal_field(d, 303, 602, .86)
-        illustration(d, 277, 583, 532)
+        illustration(d, 287, 583, 539)
         lockup(d, 185, 67, 230)
         lettering(d, "VIRTUAL", 110, 126, 380, 77, INK)
         lettering(d, "CONTROLLER", 35, 217, 530, 77, GREEN)
     elif name == "landscape":
         signal_field(d, 719, 217, .79)
-        illustration(d, 685, 215, 391)
+        illustration(d, 690, 213, 413)
         title(d, 38, 109, 433)
     else:
         signal_field(d, 1395, 310, 1.43)
-        illustration(d, 1380, 310, 742)
+        illustration(d, 1380, 295, 701)
 
 
 if __name__ == "__main__":

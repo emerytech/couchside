@@ -27,7 +27,7 @@ Use a phone build with **Actions → Virtual Controller (Beta)** and Couchside L
 3. Review the controller type. Tap **Enable controller** and confirm. Each device downloads and verifies the signed add-on the first time, so both need internet access during setup. Your phone exchanges public certificates and local connection details between the two devices. Private keys stay on the device that created them. The Steam Machine starts the receiver now and at login.
 4. Tap **Open on handheld**. If Steam asks to add the shortcut, confirm on the handheld and retry Open. Tap **Connect** on the handheld to send controls. For later sessions you can start the shortcut directly from Steam without the phone.
 
-Once Steam saves the shortcut, Couchside fills in missing library artwork at setup or launch. It keeps your custom artwork and existing shortcut. If a tile is still blank after the first launch, close Virtual Controller and reopen the Steam library. Steam may cache the old artwork until its next restart.
+Once Steam saves the shortcut, Couchside fills empty artwork slots at setup or launch. It also updates the original Couchside covers, banner and icon to match the Steam Controller design. Your custom artwork and existing shortcut stay in place. If the old artwork still appears, reopen the Steam library. Steam may cache it until its next restart.
 
 | Receiver access | What Steam sees |
 |---|---|
