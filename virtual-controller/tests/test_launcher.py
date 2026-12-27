@@ -14,7 +14,8 @@ def pad_point(side, x=0, y=0):
     """Forward transform for a point in the controller illustration."""
     cx, angle = (306, .154) if side == "l" else (654, -.154)
     co, si = math.cos(angle), math.sin(angle)
-    return (889 + .57*(cx-480 + co*x - si*y), 144 + .57*(390 + si*x + co*y))
+    return (launcher._STEAM_X + launcher._STEAM_SCALE*(cx-480 + co*x - si*y),
+            launcher._STEAM_Y + launcher._STEAM_SCALE*(390 + si*x + co*y))
 
 
 class TouchPadTests(unittest.TestCase):
@@ -72,6 +73,117 @@ class TouchPadTests(unittest.TestCase):
         self.pads.gesture(2, "begin", *pad_point("l"))
         self.assertEqual(self.pads.apply(data)[18:22], data[18:22])
         self.assertEqual(struct.unpack_from("<I", self.pads.apply(data))[0], 0x02000000)
+
+    def test_thumb_pads_follow_screen_edges_including_letterbox_space(self):
+        for width, height in ((1280, 720), (1920, 1200), (2560, 1080)):
+            with self.subTest(width=width, height=height):
+                scale, left, top = launcher._layout(width, height)
+                corners = launcher._corner_pads(width, height)
+                dx, dy, dw, dh = launcher.DISCONNECT
+                for side in ("l", "r"):
+                    x, y, w, h = corners[side]
+                    self.assertEqual((w, h), (288, 288))
+                    edge = left+x*scale if side == "l" else width-left-(x+w)*scale
+                    self.assertAlmostEqual(edge, 16*scale)
+                    self.assertAlmostEqual(height-top-(y+h)*scale, 16*scale)
+                    self.assertTrue(x+w < dx or x > dx+dw or y+h < dy or y > dy+dh)
+
+    def test_corner_gestures_lock_to_original_surface_and_respect_physical_pad(self):
+        corners = launcher._corner_pads(1280, 720)
+        self.pads.gesture(1, "begin", 88, 632, corners)
+        self.pads.gesture(2, "begin", 1192, 488, corners)
+        # A third finger on the diagram must not steal the left pad.
+        self.pads.gesture(3, "begin", *pad_point("l"), corners)
+        both = self.pads.apply(bytes(38))
+        self.assertEqual(struct.unpack_from("<I", both)[0], 0x02200000)
+        self.assertEqual(struct.unpack_from("<4hHH", both, 14),
+                         (-16384, -16384, 16384, 16384, 8192, 8192))
+        physical = struct.pack("<I14xhh2xH12x", 0x00200001, 333, -444, 1234)
+        merged = self.pads.apply(physical)
+        self.assertEqual(struct.unpack_from("<I", merged)[0], 0x02200001)
+        self.assertEqual(struct.unpack_from("<4hHH", merged, 14),
+                         (-16384, -16384, 333, -444, 8192, 1234))
+        self.pads.gesture(2, "cancel", 1192, 488, corners)
+        self.pads.gesture(1, "update", 1120, 560, corners)
+        moved = self.pads.apply(bytes(38))
+        self.assertEqual(struct.unpack_from("<I", moved)[0], 0x02000000)
+        self.assertEqual(struct.unpack_from("<4hHH", moved, 14), (32767, 0, 0, 0, 8192, 0))
+        self.pads.gesture(1, "end", 88, 632, corners)
+        self.assertEqual(self.pads.apply(bytes(38)), bytes(38))
+
+    def test_corner_tap_slop_uses_screen_units_and_drag_cannot_click(self):
+        corners = launcher._corner_pads(1280, 720)
+        self.pads.gesture(1, "begin", 160, 560, corners)
+        self.pads.gesture(1, "end", 166, 560, corners)
+        self.assertEqual(struct.unpack_from("<I", self.pads.apply(bytes(38)))[0], 0x06000000)
+        self.clock.return_value += .070
+        self.pads.gesture(2, "begin", 1120, 560, corners)
+        self.pads.gesture(2, "update", 1106, 560, corners)
+        self.pads.gesture(2, "end", 1120, 560, corners)
+        self.assertEqual(self.pads.apply(bytes(38)), bytes(38))
+
+
+class KeyboardTests(unittest.TestCase):
+    def setUp(self):
+        self.pads = launcher.TouchPads()
+        self.tools = launcher._SecondScreen(self.pads)
+        self.tools.show(1)
+        self.clock = self.enterContext(patch.object(launcher.time, "monotonic", return_value=5.))
+
+    def tap(self, label):
+        bounds = next(b for b, text, *_ in self.tools.controls() if text == label)
+        x, y, w, h = bounds
+        self.tools.press(x+w/2, y+h/2)
+
+    def test_complete_keyboard_and_one_shot_shift(self):
+        codes = set()
+        for shift in (True, False):
+            for (x, y, w, h), label, code in launcher._typing_keys(shift):
+                self.assertTrue(60 <= x and x+w <= 1221 and 210 <= y and y+h <= 700)
+                if label != "Shift":
+                    codes.add(code)
+        self.assertEqual(codes, set(range(27,127)) | {8,9,13})
+        for label in ("Shift", "T", "e", "s", "t"):
+            self.tap(label)
+        self.assertEqual([self.pads.take_key() for _ in range(5)], [84,101,115,116,0])
+        self.tap("Enter")
+        self.clock.return_value += .081
+        self.assertEqual(self.pads.take_key(), 0)
+
+    def test_shortcut_rebind_is_local_and_no_taps_survive_page_change(self):
+        self.tools.show(2)
+        self.tap("Map")
+        self.assertEqual(self.pads.take_key(), ord("m"))
+        for label in ("Edit keys", "Map", "p", "Done"):
+            self.tap(label)
+        self.assertEqual(self.pads.take_key(), 0)
+        self.tap("Map")
+        self.assertEqual(self.pads.take_key(), ord("p"))
+        self.tap("Shooter")
+        self.tap("Map")
+        self.assertEqual(self.pads.take_key(), ord("m"))
+        self.tap("Hotbar")
+        self.tap("Slot 10")
+        self.assertEqual(self.pads.take_key(), ord("0"))
+        self.tap("Slot 1")
+        self.tools.show(0)
+        self.assertEqual(self.pads.take_key(), 0)
+
+    @unittest.skipIf(launcher.cairo is None, "Real Cairo surface required")
+    def test_overlay_pages_render_at_both_aspect_ratios(self):
+        cairo = launcher.cairo
+        for h in (720, 800):
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1280, h)
+            context = cairo.Context(surface)
+            frames = set()
+            for page in (0,1,2):
+                self.tools.show(page)
+                launcher._draw(context, 1280, h, "box",
+                               dict(phase="live", keyboard_available=True, second_screen=self.tools),
+                               handheld_name="Legion Go 2")
+                surface.flush()
+                frames.add(bytes(surface.get_data()))
+            self.assertEqual(len(frames), 3)
 
 
 class DiagramTests(unittest.TestCase):
@@ -149,6 +261,7 @@ class LauncherTests(unittest.TestCase):
         self.enterContext(patch.dict(sys.modules, {"gi": Mock(), "gi.repository": repository}))
         self.art = self.enterContext(patch("py_modules.artwork.refresh"))
         self.draw = self.enterContext(patch.object(launcher, "_draw"))
+        self.panel = self.enterContext(patch("py_modules.legion.ThumbScreen.open", return_value=None))
 
         def immediate(target, args, daemon):
             return SimpleNamespace(start=lambda: target(*args))
@@ -180,6 +293,8 @@ class LauncherTests(unittest.TestCase):
             update(dict(phase="live", route="Ethernet"))
             self.assertEqual(self.snapshot()["route"], "Ethernet")
             tap(launcher.ACTION)
+            self.assertFalse(stop.is_set())  # old Connect area is no longer a button
+            tap(launcher.DISCONNECT)
             self.assertTrue(stop.is_set())
         self.gtk.main.side_effect = lambda: tap(launcher.ACTION)
         start = Mock(side_effect=session)
@@ -234,6 +349,66 @@ class LauncherTests(unittest.TestCase):
         launcher.run("box", session, handheld_name="Legion Go 2", output="standard")
         self.assertEqual(observed, [0]*8)
 
+    def test_scaled_gtk_corners_drag_over_disconnect_and_wake_without_click(self):
+        self.canvas.get_allocated_width.return_value = 1920
+        self.canvas.get_allocated_height.return_value = 1200
+        t = self.keys.EventType
+        def touch(sequence, kind, x, y):
+            event = SimpleNamespace(type=kind, x=x, y=y, get_event_sequence=lambda: sequence)
+            self.handlers["touch-event"](self.canvas, event)
+        left, right = (240, 960), (1680, 960)
+        def session(stop, update, transport, pads):
+            touch(1, t.TOUCH_BEGIN, *left)
+            self.assertFalse(pads.active())
+            update(dict(phase="live"))
+            touch(2, t.TOUCH_BEGIN, *left)
+            touch(3, t.TOUCH_BEGIN, *right)
+            data = pads.apply(bytes(38))
+            self.assertEqual(struct.unpack_from("<I", data)[0], 0x02200000)
+            self.assertEqual(struct.unpack_from("<4hHH", data, 14), (0, 0, 0, 0, 8192, 8192))
+            touch(3, t.TOUCH_CANCEL, *right)
+            x, y, w, h = launcher.DISCONNECT
+            target = (1.5*(x+w/2), 60+1.5*(y+h/2))
+            touch(2, t.TOUCH_UPDATE, *target)
+            touch(2, t.TOUCH_END, *target)
+            self.assertFalse(stop.is_set())
+            self.assertFalse(pads.active())
+            # A tap in the old Disconnect rectangle now belongs to the left pad.
+            touch(4, t.TOUCH_BEGIN, 210, 780)
+            self.assertFalse(stop.is_set())
+            self.assertTrue(pads.active())
+            touch(4, t.TOUCH_CANCEL, 210, 780)
+            touch(5, t.TOUCH_BEGIN, 1500, 145)
+            touch(5, t.TOUCH_END, 1500, 145)
+            touch(6, t.TOUCH_BEGIN, *right)
+            touch(6, t.TOUCH_END, *right)
+            self.assertEqual(pads.apply(bytes(38)), bytes(38))
+            touch(7, t.TOUCH_BEGIN, *right)
+            touch(7, t.TOUCH_END, *right)
+            self.assertEqual(struct.unpack_from("<I", pads.apply(bytes(38)))[0], 0x00600000)
+            update(dict(phase="switching"))
+            touch(8, t.TOUCH_BEGIN, *right)
+            self.assertFalse(pads.active())
+            update(dict(phase="live"))
+            touch(9, t.TOUCH_BEGIN, *target)
+            self.assertTrue(stop.is_set())
+        self.gtk.main.side_effect = lambda: self.key(self.keys.KEY_Return)
+        launcher.run("box", session, handheld_name="Legion Go 2")
+        self.assertEqual(self.snapshot(), {})
+
+    def test_standard_gamepad_keeps_original_disconnect_and_ignores_corners(self):
+        def session(stop, update, transport, pads):
+            update(dict(phase="live"))
+            for point in ((150, 550), (1110, 550)):
+                self.click(point)
+                self.assertFalse(pads.active())
+                self.assertFalse(stop.is_set())
+            self.click(launcher.ACTION)
+            self.assertTrue(stop.is_set())
+        self.gtk.main.side_effect = lambda: self.click(launcher.ACTION)
+        launcher.run("box", session, handheld_name="Legion Go 2", output="standard")
+        self.assertEqual(self.snapshot(), {})
+
     def test_auto_sleep_blacks_window_and_swallows_wake_tap(self):
         now = [100.]
         events = []
@@ -253,20 +428,20 @@ class LauncherTests(unittest.TestCase):
             update(dict(phase="live", buttons=1))
             refresh()
             events.append(self.canvas.queue_draw.call_count)
-            self.click(launcher.ACTION)
+            self.click(launcher.DISCONNECT)
             events.append(stop.is_set())
             events.append(self.snapshot()["buttons"])
             self.click(launcher.RUMBLE)
-            events.append(pads.rumble_enabled)
+            events.append(pads.rumble_percent)
             self.click(launcher.SLEEP)
-            self.click((780, 356))
+            self.click((150, 550))
             events.append(pads.active())
-            self.click(launcher.ACTION)
+            self.click(launcher.DISCONNECT)
             events.append(stop.is_set())
         self.gtk.main.side_effect = lambda: self.click(launcher.ACTION)
         with patch.object(launcher.time, "monotonic", side_effect=lambda: now[0]):
             launcher.run("box", session, handheld_name="Legion Go 2")
-        self.assertEqual(events, [(0,0,0), 0, 0, False, 1, False, False, True])
+        self.assertEqual(events, [(0,0,0), 0, 0, False, 1, 75, False, True])
         self.assertEqual(self.snapshot(), {})
 
     def test_timer_choices_and_reconnect_wake(self):
@@ -280,7 +455,7 @@ class LauncherTests(unittest.TestCase):
                 events.append(self.snapshot()["sleep_delay"])
             now[0] += 600
             refresh()
-            self.click((780, 356))
+            self.click((150, 550))
             events.append(pads.active())
             self.click(launcher.SLEEP)
             events.append(pads.active())
@@ -288,17 +463,176 @@ class LauncherTests(unittest.TestCase):
             refresh()
             events.append(self.snapshot()["phase"])
             update(dict(phase="live"))
-            self.click(launcher.ACTION)
+            self.click(launcher.DISCONNECT)
             events.append(stop.is_set())
         self.gtk.main.side_effect = lambda: self.click(launcher.ACTION)
         with patch.object(launcher.time, "monotonic", side_effect=lambda: now[0]):
             launcher.run("box", session, handheld_name="Legion Go 2")
         self.assertEqual(events, [300, 0, True, False, "switching", True])
 
+    def test_rumble_cycles_from_full_to_muted_and_back(self):
+        seen = []
+        def session(stop, update, transport, pads):
+            update(dict(phase="live", rumble_available=True))
+            for _ in range(6):
+                seen.append((pads.rumble_percent, self.snapshot()["rumble_percent"]))
+                self.click(launcher.RUMBLE)
+        self.gtk.main.side_effect = lambda: self.click(launcher.ACTION)
+        launcher.run("box", session, handheld_name="Legion Go 2")
+        self.assertEqual(seen, [(i, i) for i in (100, 75, 50, 25, 0, 100)])
+
+    def _direct_screen(self):
+        self.canvas.get_allocated_height.return_value = 800
+        guard = Mock()
+        self.enterContext(patch("py_modules.legion.GamescopeFocus.open", return_value=guard))
+        panel = self.panel.return_value = Mock()
+        panel.points.return_value = {}
+        def poll(points):
+            panel.points.return_value = points
+            for call in self.glib.timeout_add.call_args_list:
+                if call.args[0] == 8:
+                    self.assertTrue(call.args[1]())
+                    return
+            self.fail("Missing foreground panel timer")
+        self.gtk.main.side_effect = lambda: self.key(self.keys.KEY_Return)
+        return guard, panel, poll
+
+    def test_both_thumbs_without_any_mouse_events_and_staggered_releases(self):
+        guard, panel, poll = self._direct_screen()
+        left, right = (.125,.8), (.875,.8)
+        now = [10.]
+        seen = []
+        def session(stop, update, transport, pads):
+            update(dict(phase="live"))
+            poll({})
+            for points in ({11:left}, {11:left, 12:right}, {11:left, 12:(.92,.82)},
+                           {11:left}, {11:left, 13:right}, {13:right}, {13:(.9,.8)}, {},
+                           {21:right}, {21:(.9,.8)}, {}):
+                now[0] += .12
+                poll(points)
+                seen.append(struct.unpack_from("<I", pads.apply(bytes(38)))[0])
+        with patch.object(launcher.time, "monotonic", side_effect=lambda: now[0]):
+            launcher.run("box", session, handheld_name="Legion Go 2")
+        self.assertEqual(seen, [0x2000000, 0x2200000, 0x2200000, 0x2000000,
+                                0x2200000, 0x200000, 0x200000, 0, 0x200000, 0x200000, 0])
+        panel.close.assert_called_once()
+        guard.close.assert_called_once()
+
+    def test_stuck_mouse_cannot_block_menu_or_wake_and_cannot_repeat_taps(self):
+        guard, panel, poll = self._direct_screen()
+        stray = {7:(.35,.8)}
+        observed = []
+        def session(stop, update, transport, pads):
+            update(dict(phase="live", rumble_available=True))
+            poll({})
+            poll({**stray, 1:(.125,.8), 2:(.875,.8)})
+            observed.append(pads.active())
+            poll(stray)
+            poll({**stray, 3:(.5,.12)})
+            self.click((630,90))  # Emulated mouse click, same tap
+            observed.append(pads.rumble_percent)
+            poll({**stray, 4:(.78,.12)})  # Sleep
+            poll(stray)
+            poll({**stray, 5:(.5,.73)})  # Wake over Disconnect
+            observed.append(stop.is_set())
+            poll(stray)
+            poll({**stray, 6:(.5,.73)})
+            observed.append(stop.is_set())
+        launcher.run("box", session, handheld_name="Legion Go 2")
+        self.assertEqual(observed, [True,75,False,True])
+
+    def test_thumb_reader_respects_focus_and_recovers_from_device_loss(self):
+        guard, panel, poll = self._direct_screen()
+        observed = []
+        now = [100.]
+        def session(stop, update, transport, pads):
+            update(dict(phase="live"))
+            guard.active.return_value = False
+            poll({})
+            observed.append(self.panel.call_count)
+            guard.active.return_value = True
+            poll({1:(.125,.8)})
+            observed.append(pads.active())  # Held on regaining focus
+            poll({})
+            poll({2:(.125,.8)})
+            observed.append(pads.active())
+            panel.points.side_effect = OSError()
+            poll({})
+            observed.append(pads.active())
+            panel.points.side_effect = None
+            now[0] += 2
+            poll({})
+            poll({3:(.875,.8)})
+            observed.append(pads.active())
+            guard.active.return_value = False
+            poll({})
+            observed.append(pads.active())
+            self.assertEqual(panel.close.call_count, 2)
+        with patch.object(launcher.time, "monotonic", side_effect=lambda: now[0]):
+            launcher.run("box", session, handheld_name="Legion Go 2")
+        self.assertEqual(observed, [0,False,True,False,True,False])
+
+    def test_keyboard_requires_capability_and_consumes_hidden_controls(self):
+        observed = []
+        def session(stop, update, transport, pads):
+            update(dict(phase="live", keyboard_available=False))
+            self.click(launcher._TOOLS["steam"][0])
+            self.assertNotIn("second_screen", self.snapshot())
+            with patch.object(launcher.time, "monotonic", return_value=0.):
+                update(dict(phase="live", keyboard_available=True))
+                self.assertFalse(self.snapshot()["keyboard_available"])
+            update(dict(phase="live", keyboard_available=True))
+            self.click(launcher._TOOLS["steam"][0])
+            tools = self.snapshot()["second_screen"]
+            self.assertEqual(tools.page, 1)
+            self.click(launcher.DISCONNECT)  # now behind the keyboard
+            observed.append(stop.is_set())
+            pads.keys.clear()
+            key = next(b for b, label, *_ in tools.controls() if label == "t")
+            self.click(key)
+            observed.append(pads.take_key())
+            self.click(key)
+            self.handlers["focus-out-event"](self.window, None)
+            observed.extend([pads.take_key(), tools.page])
+            self.click(launcher._TOOLS["steam"][0])
+            self.click(key)
+            update(dict(phase="switching"))
+            observed.append(pads.take_key())
+        self.gtk.main.side_effect = lambda: self.click(launcher.ACTION)
+        launcher.run("box", session, handheld_name="Legion Go 2")
+        self.assertEqual(observed, [False, ord("t"), 0, 0, 0])
+
+    def test_direct_keyboard_taps_without_mouse_and_wake_is_consumed(self):
+        guard, panel, poll = self._direct_screen()
+        observed = []
+        def session(stop, update, transport, pads):
+            with patch.object(launcher.time, "monotonic", return_value=0.):
+                update(dict(phase="live", keyboard_available=True))
+            update(dict(phase="live", keyboard_available=True))
+            poll({})
+            # Right pad overlaps Enter on the page opened by the first thumb.
+            poll({1:(.13,.46), 2:(.89,.64)})
+            poll({})
+            self.assertEqual(pads.take_key(), 0)
+            tools = self.snapshot()["second_screen"]
+            observed.append(tools.page)
+            for i, key in enumerate(("a","b","c"), 2):
+                x,y,w,h = next(b for b, label, *_ in tools.controls() if label == key)
+                poll({i:((x+w/2)/1280, (y+40+h/2)/800)})
+                poll({})
+            observed.extend([pads.take_key() for _ in range(4)])
+            poll({9:(.78,.12)})
+            poll({})
+            poll({10:(.13,.46)})
+            poll({})
+            observed.extend([tools.page,pads.take_key()])
+        launcher.run("box", session, handheld_name="Legion Go 2")
+        self.assertEqual(observed, [1,97,98,99,0,0,0])
+
     def test_disconnect_keeps_restore_error(self):
         def session(stop, update, transport, pads):
             update(dict(phase="live"))
-            self.click(launcher.ACTION)
+            self.click(launcher.DISCONNECT)
             if stop.is_set():
                 raise RuntimeError("Controller restore failed. Restart InputPlumber.")
 

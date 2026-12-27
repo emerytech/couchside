@@ -307,6 +307,156 @@ def _get(fd, code, size):
     return buf
 
 
+class GamescopeFocus:
+    """Require Gamescope's foreground app, exact X window and internal display."""
+    _PROPS = ("GAMESCOPE_FOCUSED_APP", "GAMESCOPE_FOCUSED_WINDOW", "GAMESCOPE_DISPLAY_IS_EXTERNAL")
+
+    def __init__(self, proc, app, xid):
+        self.proc = proc
+        self.expected = {name.encode(): f"{name}(CARDINAL) = {value}".encode()
+                         for name, value in zip(self._PROPS, (app, xid, 0))}
+        self.matched = set()
+        self.pending = b""
+
+    @classmethod
+    def open(cls, xid):
+        app = os.environ.get("SteamAppId", "")
+        if (type(xid) is not int or not 0 < xid <= 0xffffffff or
+                not re.fullmatch("[0-9]{1,10}", app) or not 0 < int(app) <= 0xffffffff):
+            return None
+        try:
+            proc = subprocess.Popen(
+                ["/usr/bin/xprop", "-display", ":0", "-spy", "-root", *cls._PROPS],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            return None
+        guard = cls(proc, int(app), xid)
+        try:
+            os.set_blocking(proc.stdout.fileno(), False)
+        except OSError:
+            guard.close()
+            return None
+        return guard
+
+    def active(self):
+        if self.proc is None or self.proc.poll() is not None:
+            return False
+        # Drain queued changes before trusting the snapshot. Even a short
+        # overlay between polls must interrupt the previous touch gesture.
+        interrupted = False
+        for _ in range(4):
+            try:
+                data = os.read(self.proc.stdout.fileno(), 4096)
+            except BlockingIOError:
+                return not interrupted and not self.pending and self.matched == self.expected.keys()
+            except OSError:
+                data = b""
+            if not data:
+                self.matched.clear()
+                return False
+            *lines, self.pending = (self.pending + data).split(b"\n")
+            if len(self.pending) > 256:
+                self.matched.clear()
+                self.pending = b""
+                return False
+            for line in lines:
+                # Deleted properties are printed as "NAME:  not found."
+                name = re.split(br"[(:]", line, maxsplit=1)[0]
+                if name not in self.expected:
+                    self.matched.clear()
+                    interrupted = True
+                elif line != self.expected[name]:
+                    self.matched.discard(name)
+                    interrupted = True
+                else:
+                    self.matched.add(name)
+        return False  # Backlog. Yield to GTK and check again on the next tick.
+
+    def close(self):
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        proc.stdout.close()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=.2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+class ThumbScreen:
+    """Snapshot the built-in Go 2 panel when Gamescope merges thumbs into one mouse."""
+    _PANEL = (0x27C6, 0x0133, "GXTP6933:00 27C6:0133")
+    _PATH = re.compile(r"/sys/devices/platform/AMDI0010:[0-9]+/i2c-[0-9]+/i2c-GXTP6933:00/"
+                       r"0018:27C6:0133\.[0-9a-fA-F]+/input/input[0-9]+")
+    _SLOTS = struct.Struct("=I10i")  # EVIOCGMTSLOTS: axis followed by ten signed values
+    _X, _Y, _ID = 0x35, 0x36, 0x39
+    _WIDTH, _HEIGHT = 19200, 12000
+
+    def __init__(self, fd):
+        self.fd = fd
+
+    @classmethod
+    def open(cls):
+        """Return None on any mismatch. The normal GTK input path remains available."""
+        try:
+            profile = handheld.detect()
+            if not profile or profile.key != "go2":
+                return None
+            paths = [path for path, ident, real in _events()
+                     if ident == cls._PANEL and cls._PATH.fullmatch(real)]
+            if len(paths) != 1 or not re.fullmatch(r"/dev/input/event[0-9]+", paths[0]):
+                return None
+            with ExitStack() as cleanup:
+                fd = os.open(paths[0], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                cleanup.callback(os.close, fd)
+                # Recheck the opened node in case Linux recycled its event number.
+                bus, vendor, product, _ = struct.unpack("=4H", _get(fd, 2, 8))
+                name = _get(fd, 6, 128).split(b"\0")[0].decode(errors="replace").strip()
+                if bus != 0x18 or (vendor, product, name) != cls._PANEL:
+                    return None
+                if not _get(fd, 0x09, 4)[0] & 2:  # INPUT_PROP_DIRECT
+                    return None
+                axes = int.from_bytes(_get(fd, 0x23, 8), "little")  # EVIOCGBIT(EV_ABS)
+                if not axes & (1 << cls._ID):
+                    return None
+                for code, limit in ((0x2F, 9), (cls._X, cls._WIDTH), (cls._Y, cls._HEIGHT)):
+                    if struct.unpack_from("=ii", _get(fd, 0x40 + code, 24), 4) != (0, limit):
+                        return None
+                panel = cls(fd)
+                panel._slots(cls._ID)  # Confirm that slot queries work without a grab.
+                cleanup.pop_all()
+                return panel
+        except OSError:
+            return None
+
+    def _slots(self, code):
+        if self.fd is None:
+            raise OSError("Touchscreen closed")
+        buf = bytearray(self._SLOTS.size)
+        struct.pack_into("=I", buf, 0, code)
+        fcntl.ioctl(self.fd, 0x8000450A | (len(buf) << 16), buf)
+        return self._SLOTS.unpack(buf)[1:]
+
+    def points(self):
+        ids = self._slots(self._ID)
+        if max(ids) < 0:
+            return {}
+        xs, ys = self._slots(self._X), self._slots(self._Y)
+        after = self._slots(self._ID)
+        # A slot can be released or reassigned between the coordinate queries.
+        return {key: (x/self._WIDTH, y/self._HEIGHT)
+                for key, x, y, final in zip(ids, xs, ys, after)
+                if key == final and key >= 0 and 0 <= x <= self._WIDTH and 0 <= y <= self._HEIGHT}
+
+    def close(self):
+        if self.fd is not None:
+            fd, self.fd = self.fd, None
+            os.close(fd)
+
+
 def _scale(axis, trigger=False):
     value, low, high = axis
     value = max(low, min(value, high))

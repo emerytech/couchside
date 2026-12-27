@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Couchside Virtual Controller launcher and live input diagrams."""
+from collections import deque
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -21,16 +22,21 @@ INK, MUTED, GREEN, BLUE = "edf4ff", "a7b8d0", "34d399", "76bcff"
 BORDER, RED = "2c415c", "ff928e"
 TITLE = "Couchside Virtual Controller"
 ACTION = (64, 408, 404, 78)
+DISCONNECT = (519, 526, 242, 62)
 CLOSE = (1090, 28, 130, 58)
 WIFI = (698, 28, 148, 58)
 BLUETOOTH = (852, 28, 194, 58)
 TRANSPORTS = {WIFI: "wifi", BLUETOOTH: "bluetooth"}
-RUMBLE = (572, 28, 171, 58)
+RUMBLE = (550, 28, 193, 58)
 AUTO_SLEEP = (755, 28, 161, 58)
 SLEEP = (928, 28, 150, 58)
+_TOOLS = {"steam": ((64, 296, 216, 58), (942, 296, 216, 58)),
+          "standard": ((64, 510, 196, 58), (272, 510, 196, 58))}
+_PAGES = ((64, 133, 206, 60), (282, 133, 206, 60), (500, 133, 206, 60))
 _DELAYS = {60: "1 min", 300: "5 min", 0: "off", 30: "30 s"}
+_RUMBLE_LEVELS = (100, 75, 50, 25, 0)
 _FADE = .45
-_STEAM_X, _STEAM_Y, _STEAM_SCALE = 889, 144, .57
+_STEAM_X, _STEAM_Y, _STEAM_SCALE = 640, 139, .53
 # Pad center X, rotation, touch bit (the next bit is click).
 _PADS = {"l": (306, .154, 0x02000000), "r": (654, -.154, 0x00200000)}
 
@@ -40,8 +46,19 @@ def _layout(width, height):
     return scale, (width - 1280 * scale) / 2, (height - 720 * scale) / 2
 
 
-def _pad_point(side, x, y):
+def _corner_pads(width, height):
+    """Anchor both pads to the physical display edges, including letterboxing."""
+    scale, left, top = _layout(width, height)
+    edge, size = 16 - left/scale, 288
+    y = 720 + top/scale - 16 - size
+    return {"l": (edge, y, size, size), "r": (1280-edge-size, y, size, size)}
+
+
+def _pad_point(side, x, y, corner=None):
     """Undo the diagram's scale and tilt, in the same space as the drawn pad."""
+    if corner:
+        left, top, width, height = corner
+        return ((x-left)*188/width - 94, (y-top)*188/height - 94)
     cx, angle, _ = _PADS[side]
     dx = (x - _STEAM_X) / _STEAM_SCALE + 480 - cx
     dy = (y - _STEAM_Y) / _STEAM_SCALE - 390
@@ -53,9 +70,23 @@ def _pad_axis(value):
     return max(-32768, min(32767, round(value * 32768 / 94)))
 
 
+def _surface_at(x, y, corners):
+    for side in _PADS:
+        corner = corners.get(side) if corners else None
+        if corner:
+            bx, by, bw, bh = corner
+            if bx <= x <= bx+bw and by <= y <= by+bh:
+                return side, corner
+        point = _pad_point(side, x, y)
+        if math.hypot(*(max(0, abs(v)-60) for v in point)) <= 34:
+            return side, None
+    return None
+
+
 @dataclass(frozen=True)
 class _Contact:
     sequence: object
+    corner: tuple | None
     origin: tuple
     point: tuple
     until: float
@@ -66,17 +97,30 @@ class _Contact:
 class TouchPads:
     """Publish immutable contacts so the input worker never waits for GTK."""
     def __init__(self):
-        self.rumble_enabled = True
+        self.rumble_percent = 100
+        self.keys = deque(maxlen=4)
         self.clear()
 
     def clear(self):
         self._contacts = {}
+        self.keys.clear()
+
+    def take_key(self):
+        # Single consumer. Never retain text for retransmission after a stall.
+        while self.keys:
+            try:
+                deadline, code = self.keys.popleft()
+            except IndexError:  # GTK cancelled pending taps.
+                break
+            if time.monotonic() < deadline:
+                return code
+        return 0
 
     def active(self):
         now = time.monotonic()
         return any(now < c.until for c in self._contacts.values())
 
-    def gesture(self, sequence, action, x, y):
+    def gesture(self, sequence, action, x, y, corners=None, *, lease=10):
         """One finger per pad. Drags clamp at the original pad's edge."""
         now = time.monotonic()
         # Publish once per event. Never mutate a dictionary the worker can see.
@@ -85,22 +129,21 @@ class TouchPads:
             if c.click or c.sequence != sequence:
                 continue
             del contacts[side]
-            point = _pad_point(side, x, y)
-            tap_until = c.tap_until if math.dist(point, c.origin) < 16 else 0
+            point = _pad_point(side, x, y, c.corner)
+            # Tap tolerance stays the same under the thumb on either surface.
+            tap_until = c.tap_until if math.dist((x, y), c.origin) < 10 else 0
             if action == "update":
-                contacts[side] = _Contact(sequence, c.origin, point, now+10, tap_until)
+                contacts[side] = _Contact(sequence, c.corner, c.origin, point, now+lease, tap_until)
             elif action == "end" and now < tap_until:
                 # Keep even a sub-frame tap visible to Steam Input.
-                contacts[side] = _Contact(sequence, c.origin, point, now+.060, 0, True)
+                contacts[side] = _Contact(sequence, c.corner, c.origin, point, now+.060, 0, True)
         if action == "begin":
-            for side in _PADS:
-                point = _pad_point(side, x, y)
-                # Hit-test the rounded 188 × 188 surface.
-                if math.hypot(*(max(0, abs(v)-60) for v in point)) <= 34:
-                    if side not in contacts or contacts[side].click:
-                        # A missed release must not leave a permanent touch.
-                        contacts[side] = _Contact(sequence, point, point, now+10, now+.220)
-                    break
+            hit = _surface_at(x, y, corners)
+            if hit:
+                side, corner = hit
+                point = _pad_point(side, x, y, corner)
+                if side not in contacts or contacts[side].click:
+                    contacts[side] = _Contact(sequence, corner, (x, y), point, now+lease, now+.220)
         self._contacts = contacts
 
     def apply(self, payload):
@@ -127,6 +170,32 @@ class TouchPads:
             return payload
         struct.pack_into("<I", out, 0, buttons)
         return bytes(out)
+
+
+class _ThumbGestures:
+    """Reconcile contact IDs even when Gamescope emits just one mouse release."""
+    def __init__(self, pads):
+        self.pads = pads
+        self.last = {}
+
+    def sync(self, points, width, height, begin):
+        scale, left, top = _layout(width, height)
+        corners = _corner_pads(width, height)
+        # End vanished contacts before accepting new ones. Linux can reuse
+        # a slot between frames, but its tracking ID changes on every lift.
+        for finger, point in self.last.items():
+            if finger not in points:
+                self.pads.gesture(finger, "end", *point, corners)
+        current = {}
+        for finger, (fx, fy) in points.items():
+            x, y = (fx*width-left)/scale, (fy*height-top)/scale
+            current[finger] = (x, y)
+            action = "update" if finger in self.last else "begin"
+            if action == "begin" and begin(x, y):
+                continue
+            # A stalled reader must not leave either pad engaged.
+            self.pads.gesture(finger, action, x, y, corners, lease=.25)
+        self.last = current
 
 
 class _Canvas:
@@ -533,6 +602,19 @@ def _symbol(d, name, x, y, color):
         d.circle(0, 8, 2.7, color)
     elif name == "bluetooth":
         stroke((-8, -7), (8, 7), (0, 14), (0, -14), (8, -7), (-8, 7))
+    elif name == "keyboard":
+        d.box(-13, -9, 26, 18, 3, None, color, 2)
+        for xx in (-8, -3, 3, 8):
+            for yy in (-4, 0):
+                d.circle(xx, yy, 1.15, color)
+        stroke((-6, 5), (6, 5))
+    elif name == "shortcuts":
+        for xx in (-11, 2):
+            for yy in (-11, 2):
+                d.box(xx, yy, 9, 9, 2, None, color, 2)
+    elif name == "back":
+        stroke((-2, -8), (-10, 0), (-2, 8))
+        stroke((-9, 0), (10, 0))
     elif name == "rumble":
         d.box(-5, -9, 10, 18, 3, None, color, 2)
         for side in (-1, 1):
@@ -558,6 +640,221 @@ def _symbol(d, name, x, y, color):
     c.restore()
 
 
+def _inside(bounds, x, y):
+    bx, by, bw, bh = bounds
+    return bx <= x <= bx+bw and by <= y <= by+bh
+
+
+def _typing_keys(shift):
+    """Shared hit regions and labels. Shift is a local, one-character latch."""
+    rows = (["`", *"1234567890-=", "Backspace"],
+            ["Tab", *"qwertyuiop[]\\"],
+            [*"asdfghjkl;'", "Enter"],
+            ["Shift", *"zxcvbnm,./", "Shift"],
+            ["Esc", "Space", "Left", "Up", "Down", "Right"])
+    alternate = dict(zip("`1234567890-=[]\\;',./", '~!@#$%^&*()_+{}|:"<>?', strict=True))
+    special = {"Backspace": 8, "Tab": 9, "Enter": 13, "Esc": 27, "Space": 32,
+               "Left": 28, "Right": 29, "Up": 30, "Down": 31, "Shift": 0}
+    weights = {"Shift": 1.8, "Backspace": 2, "Tab": 1.4, "Enter": 2.4, "Space": 6}
+    for i, row in enumerate(rows):
+        unit = 1164/sum(weights.get(k, 1) for k in row)
+        x = 64
+        for k in row:
+            span = weights.get(k, 1)*unit
+            label = alternate.get(k, k.upper()) if shift and k not in special else k
+            yield (x, 220+94*i, span-8, 82), label, special[k] if k in special else ord(label)
+            x += span
+
+
+_BANKS = (
+    ("Adventure", ("Map", "Inventory", "Journal", "Skills", "Character",
+                   "Interact", "Use", "Quest log", "Bag", "Menu"), "mijkcefqb"),
+    ("Shooter", ("Reload", "Interact", "Melee", "Grenade", "Flashlight",
+                 "Slot 1", "Slot 2", "Slot 3", "Map", "Menu"), "revgf123m"),
+    ("Hotbar", tuple(f"Slot {i}" for i in range(1, 11)), "1234567890"),
+)
+
+
+class _SecondScreen:
+    """Touch-only key taps. No physical keyboard capture, text buffer or history."""
+    def __init__(self, pads):
+        self.pads = pads
+        self.bank = 0
+        self.bindings = [[(k.upper(), ord(k)) for k in keys] for _, _, keys in _BANKS]
+        for row in self.bindings:
+            if len(row) == 9:
+                row.append(("Esc", 27))
+        self.page = 0
+        self.shift = self.edit = False
+        self.assign = None
+        self.flash = None
+
+    def show(self, page):
+        self.pads.clear()
+        self.page = page
+        self.shift = self.edit = False
+        self.assign = self.flash = None
+
+    def controls(self):
+        if self.page == 1 or self.assign is not None:
+            for bounds, label, code in _typing_keys(self.shift):
+                yield bounds, label, "key", code, self.shift and label == "Shift"
+        elif self.page == 2:
+            for i, (name, _, _) in enumerate(_BANKS):
+                yield (64+i*204, 220, 192, 60), name, "bank", i, i == self.bank
+            yield (1010, 220, 210, 60), "Done" if self.edit else "Edit keys", "edit", 0, self.edit
+            for i, label in enumerate(_BANKS[self.bank][1]):
+                yield (64+i%5*234, 306+i//5*151, 220, 136), label, "tile", i, False
+
+    def press(self, x, y):
+        for page, bounds in enumerate(_PAGES):
+            if _inside(bounds, x, y):
+                self.show(page)
+                return
+        for bounds, label, kind, value, _ in self.controls():
+            if not _inside(bounds, x, y):
+                continue
+            if kind == "bank":
+                self.bank = value
+            elif kind == "edit":
+                self.edit = not self.edit
+            elif kind == "tile" and self.edit:
+                self.assign = value
+            elif kind == "key" and not value:
+                self.shift = not self.shift
+            elif self.assign is not None:
+                legend = label.upper() if label.islower() else label
+                if self.shift and label.isupper():
+                    legend = "Shift + " + label
+                self.bindings[self.bank][self.assign] = (legend, value)
+                self.assign = None
+                self.shift = False
+            else:
+                code = self.bindings[self.bank][value][1] if kind == "tile" else value
+                self.pads.keys.append((time.monotonic()+.080, code))
+                self.flash = (bounds, time.monotonic()+.11)
+                self.shift = False
+            return
+
+    def draw(self, d, button, host):
+        for i, (label, icon) in enumerate((("Controller", "back"), ("Keyboard", "keyboard"),
+                                          ("Shortcuts", "shortcuts"))):
+            selected = self.page == i
+            button(_PAGES[i], label, icon, "143831" if selected else CARD,
+                   GREEN if selected else INK, GREEN if selected else BORDER)
+        if self.assign is not None:
+            status = "Choose a key for " + _BANKS[self.bank][1][self.assign]
+        else:
+            status = "Sending to " + host
+        d.text(965, 163, status, 19, BLUE, center=True, limit=470, bold=True)
+        now = time.monotonic()
+        if self.flash and now > self.flash[1]:
+            self.flash = None
+        for bounds, label, kind, value, active in self.controls():
+            x, y, w, h = bounds
+            active = active or (self.flash and self.flash[0] == bounds)
+            plain = kind == "key" and len(label) == 1
+            d.box(x, y, w, h, 14, "154438" if active else "203650" if plain else CARD,
+                  GREEN if active else "3a536f", 2 if active else 1.4)
+            if kind == "tile":
+                legend = self.bindings[self.bank][value][0]
+                d.text(x+w/2, y+47, legend, 34, GREEN if active else BLUE,
+                       center=True, bold=True, limit=w-20)
+                d.text(x+w/2, y+98, label, 21, INK, center=True, bold=True, limit=w-20)
+            elif kind == "key" and 28 <= value <= 31:
+                c = d.c
+                c.save()
+                c.translate(x+w/2, y+h/2)
+                c.rotate((0, math.pi, math.pi/2, -math.pi/2)[value-28])
+                _symbol(d, "back", 0, 0, GREEN if active else INK)
+                c.restore()
+            else:
+                d.text(x+w/2, y+h/2, label, 30 if plain else 20,
+                       GREEN if active else INK, center=True, bold=True, limit=w-12)
+        if self.page == 2 and self.assign is None:
+            hint = ("Select a shortcut to change its key for this session." if self.edit else
+                    "Each button sends one key. Match the keys to your game’s bindings.")
+            d.text(640, 650, hint, 20, MUTED, center=True)
+
+
+def _thumb_pad(d, bounds, side, state):
+    """Show both physical and touchscreen input in the same pad coordinates."""
+    x, y, w, h = bounds
+    mask = _PADS[side][2]
+    buttons = state.get("buttons", 0)
+    click = bool(buttons & (mask << 1))
+    active = click or buttons & mask or state.get(side+"p_pressure", 0)
+    accent = GREEN if click else BLUE
+    line = accent if active else "476483"
+    d.text(x+w/2, y-34, "Left trackpad" if side == "l" else "Right trackpad",
+           21, accent if active else INK, bold=True, center=True)
+    d.box(x, y, w, h, 36, DEEP, line, 3 if active else 2)
+    fill = (("1b5048", "113b35") if click else ("213954", "142742") if active
+            else ("1c2d44", "131f32"))
+    d.box(x+6, y+6, w-12, h-12, 31, d.gradient((x,y,x,y+h), *fill))
+    # One fill for the texture keeps the live view cheap on the handheld.
+    c = d.c
+    c.new_path()
+    for i in range(-5, 6):
+        for j in range(-5, 6):
+            if (i or j) and abs(i)+abs(j) < 10:
+                c.new_sub_path()
+                c.arc(x+w/2+i*23, y+h/2+j*23, 1.65, 0, math.tau)
+    d.finish("437465" if click else "3e5772")
+    for angle in (0, math.pi/2):
+        c.save()
+        c.translate(x+w/2, y+h/2)
+        c.rotate(angle)
+        d.box(-9, -1.5, 18, 3, 1.5, line)
+        c.restore()
+    if active:
+        def location(axis, length):
+            return min(length-23, max(23, (axis/32768+1)*length/2))
+        px = x + location(state.get(side+"px", 0), w)
+        py = y + location(-state.get(side+"py", 0), h)
+        d.circle(px, py, 21, DEEP, accent, 3)
+        d.circle(px, py, 14 if click else 9, accent)
+
+
+def _play_surface(d, width, height, host, state, handheld_name, button):
+    """Live Steam Input layout. Keep session controls between the two thumbs."""
+    c = d.c
+    d.circle(75, 170, 12, "16382f")
+    d.circle(75, 170, 6, GREEN)
+    d.text(97, 170, "Connected", 20, GREEN, bold=True)
+    d.text(62, 220, "Controller mode", 32, bold=True, limit=312)
+    _symbol(d, "host", 76, 265, MUTED)
+    d.text(101, 265, host, 18, MUTED, mono=True, limit=260)
+    d.text(942, 170, "Live input", 20, BLUE, bold=True)
+    d.text(940, 220, handheld_name, 32, bold=True, limit=284)
+    d.text(942, 265, "Steam Controller 2", 19, MUTED)
+    c.save()
+    c.translate(_STEAM_X, _STEAM_Y)
+    c.scale(_STEAM_SCALE, _STEAM_SCALE)
+    c.translate(-480, 0)
+    _steam_controller(d, state)
+    c.restore()
+    corners = _corner_pads(width, height)
+    for side, bounds in corners.items():
+        _thumb_pad(d, bounds, side, state)
+    d.text(640, 474, "Drag to move · Tap to click", 18, MUTED, center=True)
+    button(DISCONNECT, "Disconnect", "stop", "203650", INK, "48647f")
+    d.text(640, 613, "Press View 3 times or hold L3 + R3 for 2 seconds", 17,
+           MUTED, center=True)
+    y = corners["l"][1] + 247
+    d.box(360, y-33, 560, 1, 0, BORDER)
+    rtt, hz = state.get("rtt_ms"), state.get("hz")
+    for x, label, value in (
+            (445, "Receiver link", state.get("route") or "LAN"),
+            (640, "Round trip", f"{rtt:.2f} ms" if rtt is not None else "—"),
+            (835, "Send rate", f"{hz:.0f} Hz" if hz else "—")):
+        if x != 445:
+            d.box(x-98, y-10, 1, 44, 0, BORDER)
+        d.text(x, y-5, label, 16, MUTED, bold=True, center=True)
+        d.text(x, y+25, value, 22, GREEN if x == 640 else INK, mono=True,
+               bold=True, center=True, limit=170)
+
+
 def _draw(c, width, height, host, state, focus=None, transport="wifi",
           bluetooth_available=False, handheld_name=None, output="steam"):
     """One logical canvas keeps touch targets aligned at any Gamescope scale."""
@@ -577,15 +874,15 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
 
     def button(bounds, label, icon, fill, fg, outline=None):
         x, y, w, h = bounds
-        if bounds == focus:
+        if bounds == focus or (bounds == DISCONNECT and focus == ACTION):
             d.box(x-5, y-5, w+10, h+10, 19, None, BLUE, 3)
         d.box(x, y, w, h, 14, fill, outline, 1.6)
-        size = 24 if bounds == ACTION else 19
+        size = 24 if bounds == ACTION else 17 if bounds == RUMBLE else 19
         c.select_font_face("sans-serif", 0, 1)
         c.set_font_size(size)
         span = c.text_extents(label)[4]
         _symbol(d, icon, x+(w-span)/2-5, y+h/2, fg)
-        d.text(x+w/2+15, y+h/2, label, size, fg, center=True, bold=True)
+        d.text(x+w/2+(21 if bounds == RUMBLE else 15), y+h/2, label, size, fg, center=True, bold=True)
 
     d.mark(64, 57, 54)
     end = 134 + d.text(134, 57, "Couch", 27, mono=True, bold=True)
@@ -593,9 +890,11 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
     d.box(end+21, 42, 2, 30, 1, BORDER)
     end += 44
     end += d.text(end, 57, "Virtual Controller", 22, bold=True, limit=230)
-    badge_x, badge_y = (260, 170) if live else (end+44, 57)
-    d.box(badge_x-30, badge_y-14, 60, 28, 7, "12372f")
-    d.text(badge_x, badge_y, "BETA", 15, GREEN, bold=True, center=True)
+    tools = state.get("second_screen") if live and state.get("keyboard_available") else None
+    if not tools or not tools.page:
+        badge_x, badge_y = (260, 170) if live else (end+44, 57)
+        d.box(badge_x-30, badge_y-14, 60, 28, 7, "12372f")
+        d.text(badge_x, badge_y, "BETA", 15, GREEN, bold=True, center=True)
     button(CLOSE, "Close", "close", CARD, INK, BORDER)
     d.box(64, 110, 1156, 1.5, 0, BORDER)
     if not handheld_name:
@@ -609,11 +908,22 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
     if live:
         delay = state.get("sleep_delay", 60)
         if state.get("rumble_available"):
-            enabled = state.get("rumble_enabled", True)
-            button(RUMBLE, "Rumble on" if enabled else "Rumble off", "rumble",
-                   "143831" if enabled else CARD, GREEN if enabled else MUTED, GREEN if enabled else BORDER)
+            level = state.get("rumble_percent", 100)
+            button(RUMBLE, f"Rumble {level}%" if level else "Rumble off", "rumble",
+                   "143831" if level else CARD, GREEN if level else MUTED, GREEN if level else BORDER)
         button(AUTO_SLEEP, "Auto " + _DELAYS[delay], "clock", CARD, INK if delay else MUTED, BORDER)
         button(SLEEP, "Sleep now", "sleep", CARD, INK, BORDER)
+        if state.get("keyboard_available"):
+            if tools and tools.page:
+                tools.draw(d, button, host)
+                c.restore()
+                return
+            for bounds, name in zip(_TOOLS[output], ("Keyboard", "Shortcuts")):
+                button(bounds, name, name.lower(), CARD, BLUE, "48647f")
+        if output == "steam":
+            _play_surface(d, width, height, host, state, handheld_name, button)
+            c.restore()
+            return
     else:
         for bounds, key in TRANSPORTS.items():
             selected = key == transport
@@ -630,9 +940,7 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
         detail = state.get("error", "Check the Steam Machine and try again.")
     elif live:
         status, accent, action = "Connected", GREEN, "Disconnect"
-        detail = ("Drag on either trackpad or tap to click. " if output == "steam" else
-                  "Your controls go to the Steam Machine. ")
-        detail += "Tap anywhere to wake the screen."
+        detail = "Your controls go to the Steam Machine. Tap anywhere to wake the screen."
     elif phase == "idle":
         status, accent, action = "Ready to connect", GREEN, "Connect"
         detail = ("Connect directly over Bluetooth." if bluetooth else
@@ -666,10 +974,10 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
            CARD if blocked else GREEN if idle else "203650",
            MUTED if blocked else DEEP if idle else INK,
            "48647f" if not idle else None)
-    if not idle:
+    if not idle and not (live and state.get("keyboard_available")):
         d.text(64, 519, "Press View 3 times to disconnect", 19, bold=True)
         d.text(64, 550, "Or hold L3 + R3 for 2 seconds.", 17, MUTED)
-    elif phase != "error" and not blocked:
+    elif idle and phase != "error" and not blocked:
         d.text(64, 524, "Your controls stay local until you connect.", 17, MUTED, limit=462)
 
     # The diagram follows the output selected during pairing.
@@ -679,8 +987,8 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
         c.scale(.977, .977)
         _gamepad(d, state)
     else:
-        c.translate(_STEAM_X, _STEAM_Y)
-        c.scale(_STEAM_SCALE, _STEAM_SCALE)
+        c.translate(889, 144)
+        c.scale(.57, .57)
         c.translate(-480, 0)
         _steam_controller(d, state)
     c.restore()
@@ -743,8 +1051,68 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
     transport = "wifi"
     held_keys = set()
     pads = TouchPads()
+    tools = _SecondScreen(pads)
+    thumbs = _ThumbGestures(pads)
+    panel, guard, panel_timer = None, None, None
+    suppress_until, retry_at = 0., 0.
     sleep_delay, last_touch, fading = 60, None, None
+    keyboard_ready = None
     black = False
+
+    def release_panel():
+        nonlocal panel
+        if panel is not None:
+            reader, panel = panel, None
+            thumbs.last.clear()
+            tools.show(0)
+            reader.close()
+
+    def poll_thumbs():
+        # Gamescope's compatibility mouse can remain pressed indefinitely
+        # even with no fingers down. No GTK button event is needed to start,
+        # end or wake from a gesture on the built-in panel.
+        nonlocal panel, suppress_until, retry_at
+        now = time.monotonic()
+        if now < retry_at:
+            return True
+        try:
+            width, height = canvas.get_allocated_width(), canvas.get_allocated_height()
+            if not (window.is_active() and window.has_toplevel_focus() and
+                    width*5 == height*8 and guard.active()):
+                release_panel()
+                return True
+            first = panel is None
+            if first:
+                from .legion import ThumbScreen
+                panel = ThumbScreen.open()
+                if panel is None:
+                    retry_at = now + 5
+                    return True
+            points = panel.points()
+            if not points and not thumbs.last:
+                return True
+            suppress_until = now + .20
+            if not thumbs.last and not tools.page:
+                pads.clear()
+            # Ignore touches already held when switching from another app.
+            # A wake gesture can include more than one finger.
+            if first or fading is not None:
+                if not first and points and any(f not in thumbs.last for f in points):
+                    screen(False)
+                thumbs.last = dict.fromkeys(points, (0, 0))
+                return True
+            # A second thumb in the same frame must never land on a key
+            # that only appeared because the first thumb changed pages.
+            def layout():
+                return tools.page, tools.assign, tools.edit, tools.bank, fading, stop, closing
+            with lock:
+                original = layout()
+                thumbs.sync(points, width, height,
+                            lambda x, y: layout() != original or begin(x, y))
+        except (OSError, ValueError, RuntimeError):
+            retry_at = now + 1
+            release_panel()
+        return True
 
     def screen(asleep):
         # Only blank this window. Suspending the device would drop the
@@ -754,7 +1122,7 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
         if asleep == (fading is not None):
             return
         fading = last_touch if asleep else None
-        pads.clear()
+        tools.show(0)
         surface = canvas.get_window()
         if surface:
             cursor = (Gdk.Cursor.new_for_display(surface.get_display(), Gdk.CursorType.BLANK_CURSOR)
@@ -769,11 +1137,12 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
         return ((RUMBLE,) if state.get("rumble_available") else ()) + (AUTO_SLEEP, SLEEP)
 
     def finish(error):
-        nonlocal stop, closing, focus
+        nonlocal stop, closing, focus, keyboard_ready
+        keyboard_ready = None
         if focus in (RUMBLE, AUTO_SLEEP, SLEEP):
             focus = ACTION
         screen(False)
-        pads.clear()
+        tools.show(0)
         state.clear()
         if error:
             # Disconnect and Close both set stop before the guard restores
@@ -787,9 +1156,23 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
         return False
 
     def update(delta):
+        nonlocal keyboard_ready
         with lock:
+            # Gamescope can take a couple of seconds to enumerate a newly
+            # created keyboard. Never delay the controller loop or buffer text.
+            if delta.get("keyboard_available"):
+                now = time.monotonic()
+                if keyboard_ready is None:
+                    keyboard_ready = now + 2
+                if now < keyboard_ready:
+                    delta = dict(delta, keyboard_available=False)
+            elif delta.get("phase") != "live" or delta.get("keyboard_available") is False:
+                keyboard_ready = None
             if delta.get("phase", "live") != "live":
                 pads.clear()
+                state.pop("keyboard_available", None)
+            elif delta.get("keyboard_available") is False:
+                pads.keys.clear()
             state.update(delta)
         changed.set()
 
@@ -810,7 +1193,8 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
         if target in (RUMBLE, AUTO_SLEEP, SLEEP):
             if live():
                 if target == RUMBLE and state.get("rumble_available"):
-                    pads.rumble_enabled = not pads.rumble_enabled
+                    levels = _RUMBLE_LEVELS
+                    pads.rumble_percent = levels[(levels.index(pads.rumble_percent)+1) % len(levels)]
                 if target == AUTO_SLEEP:
                     choices = tuple(_DELAYS)
                     sleep_delay = choices[(choices.index(sleep_delay)+1) % len(choices)]
@@ -851,7 +1235,9 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
         with lock:
             snapshot = state.copy()
         if snapshot.get("phase") == "live":
-            snapshot.update(sleep_delay=sleep_delay, rumble_enabled=pads.rumble_enabled)
+            snapshot.update(sleep_delay=sleep_delay, rumble_percent=pads.rumble_percent)
+            if snapshot.get("keyboard_available"):
+                snapshot["second_screen"] = tools
         if stop and stop.is_set():
             snapshot["phase"] = "stopping"
         _draw(c, widget.get_allocated_width(), widget.get_allocated_height(), host, snapshot,
@@ -860,23 +1246,41 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
             c.set_source_rgba(0, 0, 0, min(1, (time.monotonic()-fading)/_FADE))
             c.paint()
 
+    def begin(x, y):
+        screen(False)
+        if live() and state.get("keyboard_available") and y >= 110:
+            if tools.page:
+                tools.press(x, y)
+                canvas.queue_draw()
+                return True
+            for page, bounds in enumerate(_TOOLS[output], 1):
+                if _inside(bounds, x, y):
+                    tools.show(page)
+                    canvas.queue_draw()
+                    return True
+        primary = DISCONNECT if live() and output == "steam" else ACTION
+        for target in (primary, CLOSE) + (options() if live() else (WIFI, BLUETOOTH)):
+            if _inside(target, x, y):
+                return activate(ACTION if target == DISCONNECT else target)
+        return output != "steam" or not live() or bool(tools.page)
+
     def pointer(widget, event, sequence, action):
+        if guard is not None and action == "begin":
+            poll_thumbs()  # GTK can win the race with the next polling tick.
+        if time.monotonic() < suppress_until:
+            return True  # Do not replay a physical touch as a mouse click.
         if fading is not None:
             if action == "begin":
                 screen(False)
-            # The entire wake tap is inert, even directly over Disconnect.
             return True
-        screen(False)
-        scale, left, top = _layout(widget.get_allocated_width(), widget.get_allocated_height())
+        width, height = widget.get_allocated_width(), widget.get_allocated_height()
+        scale, left, top = _layout(width, height)
         x, y = (event.x-left)/scale, (event.y-top)/scale
-        if action == "begin":
-            for target in (ACTION, CLOSE) + (options() if live() else (WIFI, BLUETOOTH)):
-                bx, by, bw, bh = target
-                if bx <= x <= bx+bw and by <= y <= by+bh:
-                    return activate(target)
+        if action == "begin" and begin(x, y):
+            return True
         with lock:
             if output == "steam" and live():
-                pads.gesture(sequence, action, x, y)
+                pads.gesture(sequence, action, x, y, _corner_pads(width, height))
         # Consume native touch events so GTK won't also synthesize a click.
         return True
 
@@ -895,11 +1299,18 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
 
     def lost_focus(*_):
         held_keys.clear()
-        pads.clear()
+        release_panel()
+        tools.show(0)
+        canvas.queue_draw()
         return False
 
     def key(_widget, event):
         nonlocal focus
+        if tools.page:
+            if event.keyval == Gdk.KEY_Escape:
+                tools.show(0)
+                canvas.queue_draw()
+            return True
         if event.keyval == Gdk.KEY_Escape:
             return activate(CLOSE)
         if fading is not None:
@@ -928,6 +1339,8 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
     def refresh():
         nonlocal last_touch, black
         now = time.monotonic()
+        if tools.page and (not live() or not state.get("keyboard_available")):
+            tools.show(0)
         if not live():
             if fading is not None:
                 screen(False)
@@ -962,6 +1375,12 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
     window.connect("delete-event", lambda *_: activate(CLOSE))
     window.connect("destroy", lambda *_: Gtk.main_quit())
     window.show_all()
+    if handheld_name == "Legion Go 2":
+        from .legion import GamescopeFocus
+        xid = getattr(window.get_window(), "get_xid", None)
+        guard = GamescopeFocus.open(xid()) if xid else None
+        if guard is not None:
+            panel_timer = GLib.timeout_add(8, poll_thumbs)
     timer = GLib.timeout_add(33, refresh)
     # Steam's Exit Game sends SIGTERM. Let the capture context settle before
     # closing the window so InputPlumber can return to the original target.
@@ -970,6 +1389,11 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
     try:
         Gtk.main()
     finally:
+        if panel_timer is not None:
+            GLib.source_remove(panel_timer)
+        if guard is not None:
+            guard.close()
+        release_panel()
         pads.clear()
         GLib.source_remove(timer)
         for source in sources:

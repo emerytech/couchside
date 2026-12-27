@@ -53,10 +53,11 @@ class LinkTests(unittest.TestCase):
         self.stop = threading.Event()
 
     @contextlib.contextmanager
-    def server(self):
+    def server(self, keyboard_factory=None):
         with socket.create_server(("127.0.0.1", 0)) as listener:
             thread = threading.Thread(target=link.serve, daemon=True,
-                args=(listener,self.remote,self.stop,lambda serial:self.hid, True))
+                args=(listener,self.remote,self.stop,lambda serial:self.hid, True),
+                kwargs={"keyboard_factory": keyboard_factory})
             with contextlib.redirect_stdout(io.StringIO()):
                 thread.start()
                 try:
@@ -98,6 +99,9 @@ class LinkTests(unittest.TestCase):
         with patch.object(link, "receive", return_value=None), \
              patch.object(link.time, "monotonic", return_value=100.):
             link.stream(sock, pad, self.stop, display)
+        self.assertEqual(sock.sendall.call_args_list[0].args[0], b"F")
+        self.assertFalse(updates[0]["keyboard_available"])
+        pad.take_key.assert_not_called()
         self.assertEqual(sock.sendall.call_args.args[0], link.ECHO_FRAME.pack(1, 0, state))
         self.assertEqual(len(updates), 1)
         expected = dict(buttons=0x02600010, lx=-3, ly=4, rx=7, ry=-8, lt=18, rt=234,
@@ -113,9 +117,9 @@ class LinkTests(unittest.TestCase):
 
     def test_rumble_and_touch_share_the_paired_stream(self):
         from pad import InteractivePad
-        from py_modules.launcher import TouchPads
+        from py_modules.launcher import TouchPads, _corner_pads
         surface = TouchPads()
-        surface.gesture("finger", "begin", 790, 366)
+        surface.gesture("finger", "begin", 160, 560, _corner_pads(1280,720))
         self.pad.read = lambda: link.NEUTRAL
         self.pad.rumble_available = True
         played = []
@@ -124,8 +128,10 @@ class LinkTests(unittest.TestCase):
 
         def vibrate(*pair):
             played.append(pair)
-            if pair != (0, 0):
-                surface.rumble_enabled = False
+            if len(played) == 1:
+                surface.rumble_percent = 50
+            elif len(played) == 2:
+                surface.rumble_percent = 0
             else:
                 cancel.set()
         self.pad.rumble = vibrate
@@ -137,9 +143,207 @@ class LinkTests(unittest.TestCase):
                 link.send(host, self.local, cancel, lambda s: None, source, port)
         finally:
             timer.cancel()
-        self.assertEqual(played, [(18765, 7384), (0, 0), (0, 0)])
+        self.assertEqual(played, [(18765, 7384), (9383, 3692), (0, 0), (0, 0)])
         self.assertEqual(link._visual_input(self.hid.states[0])["buttons"], 0x02000000)
         self.assertTrue(self.hid.closed)
+
+    def test_live_rumble_percent_bounds_mute_and_restore(self):
+        now = [100.]
+        sock = Mock()
+        sock.selected_alpn_protocol.return_value = link.PROTOCOL
+        sock.recv.return_value = b"V"
+        self.pad.rumble_available = True
+        self.pad.rumble = Mock()
+        settings = iter((100, 25, 50, 75, 150, -1, 100, 0, 100))
+        seq = 0
+
+        def ack(sock, buf, fmt, wait):
+            nonlocal seq
+            now[0] += max(0, wait)
+            percent = next(settings, None)
+            if percent is None:
+                self.stop.set()
+                return None
+            self.pad.rumble_percent = percent
+            if percent == 0:
+                return None  # Mute while the next ACK is delayed.
+            seq += 1
+            return seq, 3, 1, 65535, 1000
+
+        with patch.object(link.time, "monotonic", side_effect=lambda: now[0]), \
+             patch.object(link, "receive", side_effect=ack):
+            link.stream(sock, self.pad, self.stop, lambda s: None)
+        self.assertEqual([call.args for call in self.pad.rumble.call_args_list], [
+            (65535, 1000), (16384, 250), (32768, 500), (49151, 750), (65535, 1000),
+            (0, 0), (65535, 1000), (0, 0), (65535, 1000), (0, 0)])
+        self.pad.rumble_enabled = False
+        self.assertEqual(link._rumble_percent(self.pad), 0)
+
+    def _key_session(self, factory, done, version=link.PROTOCOL):
+        self.stop.clear()
+        cancel = threading.Event()
+        trace = []
+        def display(state):
+            trace.append(state)
+            if done(state):
+                cancel.set()
+        with self.server(factory) as addr:
+            ctx = link.context(self.local, False)
+            ctx.set_alpn_protocols([version])
+            with socket.create_connection(addr) as raw, link.connect(raw,self.local,False,ctx) as sock:
+                self.assertEqual(sock.selected_alpn_protocol(), version)
+                self.assertEqual(sock.recv(1), b"P")
+                route, _ = link._route(sock, self.local)
+                timer = threading.Timer(2, cancel.set)
+                timer.start()
+                try:
+                    link.stream(sock, self.pad, cancel, display, route)
+                finally:
+                    timer.cancel()
+        self.assertTrue(done(trace[-1]))
+        return trace
+
+    def test_keyboard_requires_mutually_negotiated_pinned_peer(self):
+        import hashlib
+        serial = hashlib.sha256((self.local/"local.pem").read_bytes()).hexdigest()
+        for motors in (False, True):
+            keys = iter((ord("A"), 13))
+            self.pad.take_key = lambda: next(keys, 0)
+            self.pad.rumble_available = motors
+            self.pad.rumble = Mock()
+            self.hid.rumble_state = lambda: (8000, 1000)
+            keyboard = Dummy()
+            keyboard.tap = Mock()
+            factory = Mock(return_value=keyboard)
+            trace = self._key_session(factory, lambda s: keyboard.tap.call_count >= 2)
+            factory.assert_called_once_with(serial)
+            self.assertTrue(keyboard.open and keyboard.closed)
+            self.assertEqual([c.args[0] for c in keyboard.tap.call_args_list], [ord("A"), 13])
+            self.assertTrue(all(s["keyboard_available"] for s in trace))
+            self.assertTrue(all(s["rumble_available"] == motors for s in trace))
+            self.assertTrue(all(frame == self.pad.read() for frame in self.hid.states))
+            if motors:
+                self.pad.rumble.assert_any_call(8000, 1000)
+            else:
+                self.pad.rumble.assert_not_called()
+
+    def test_denied_unavailable_or_v4_keeps_gamepad_and_rumble_only(self):
+        @contextlib.contextmanager
+        def unavailable():
+            raise PermissionError
+            yield
+        for reason in ("unconfigured", "denied", "no uinput", "v4"):
+            factory = None if reason == "unconfigured" else Mock(return_value=(
+                unavailable() if reason == "no uinput" else None))
+            self.pad.take_key = Mock(return_value=ord("a"))
+            self.pad.rumble_available = True
+            self.pad.rumble = Mock()
+            self.hid.rumble_state = lambda: (123, 456)
+            version = link.V4 if reason == "v4" else link.PROTOCOL
+            with self.subTest(reason=reason):
+                trace = self._key_session(factory, lambda s: s["rtt_ms"] is not None, version)
+                self.assertTrue(all(not s["keyboard_available"] for s in trace))
+                self.pad.take_key.assert_not_called()
+                self.pad.rumble.assert_any_call(123, 456)
+                if reason == "v4":
+                    factory.assert_not_called()
+                elif factory:
+                    factory.assert_called_once()
+
+    def test_diagnostic_sender_or_receiver_never_opens_a_keyboard(self):
+        from pad import CheckDevice
+        factory = Mock()
+        self.pad = CheckDevice()
+        self._key_session(factory, lambda s: s["rtt_ms"] is not None)
+        self.hid = CheckDevice()
+        self.pad = Dummy()
+        self.pad.read = lambda: link.NEUTRAL
+        self.pad.take_key = Mock(return_value=13)
+        states = self._key_session(factory, lambda s: s["rtt_ms"] is not None)
+        self.assertFalse(states[-1]["keyboard_available"])
+        self.pad.take_key.assert_not_called()
+        factory.assert_not_called()
+
+    def test_failed_tap_disables_keyboard_without_retry_or_controller_loss(self):
+        self.pad.take_key = Mock(return_value=13)
+        keyboard = Dummy()
+        keyboard.tap = Mock(side_effect=OSError)
+        trace = self._key_session(lambda _: keyboard, lambda s: not s["keyboard_available"])
+        self.assertTrue(trace[0]["keyboard_available"])
+        self.assertIsNotNone(trace[-1]["rtt_ms"])
+        keyboard.tap.assert_called_once_with(13)
+        self.assertTrue(keyboard.closed)
+
+    def test_key_frames_use_fresh_acks_and_rate_limit_on_both_transports(self):
+        for route in ("Ethernet", "Bluetooth"):
+            now = [100.]
+            cancel = threading.Event()
+            sock = Mock()
+            sock.selected_alpn_protocol.return_value = link.PROTOCOL
+            sock.recv.return_value = b"K"
+            taps = []
+            def take_key():
+                taps.append(now[0])
+                return 65
+            self.pad.take_key = take_key
+            self.pad.discard_keys = Mock()
+            def ack(sock, buf, fmt, wait):
+                self.assertIs(fmt, link.KEY_ACK)
+                seq = sock.sendall.call_count - 1
+                now[0] += .095 if seq == 1 else max(0, wait)
+                if len(taps) >= 3 or seq > 100:
+                    cancel.set()
+                return seq, 3, 1, 0, 0, 1
+            with patch.object(link.time, "monotonic", side_effect=lambda: now[0]), \
+                 patch.object(link, "receive", side_effect=ack):
+                link.stream(sock, self.pad, cancel, lambda s: None, route)
+            self.assertEqual(sock.sendall.call_args_list[0].args, (b"K",))
+            frames = [link.KEY_FRAME.unpack(c.args[0]) for c in sock.sendall.call_args_list[1:]]
+            self.assertEqual([p[2] for p in frames[:3]], [0, 0, 65])
+            self.pad.discard_keys.assert_called()
+            self.assertEqual(len(taps), 3)
+            self.assertTrue(all(b - a >= .0499 for a, b in zip(taps, taps[1:])))
+            self.assertTrue(all(seq == echo + 1 and state == self.pad.read()
+                                for seq, echo, _, state in frames))
+
+    def test_unsolicited_keyboard_reply_never_enables_typing(self):
+        sock = Mock()
+        sock.selected_alpn_protocol.return_value = link.V4
+        sock.recv.return_value = b"K"
+        self.pad.take_key = Mock(return_value=13)
+        with self.assertRaises(ConnectionError):
+            link.stream(sock, self.pad, self.stop, lambda s: None)
+        self.pad.take_key.assert_not_called()
+        sock.sendall.assert_called_once_with(b"F")
+
+    def test_receiver_filters_taps_by_type_rate_echo_age_and_scan_recovery(self):
+        self.assertEqual({n for n in range(256) if link._valid_tap(n)},
+                         {8, 9, 13, *range(27, 127)})
+        samples = iter([
+            (.002, 0, 65),       # No receiver ACK yet.
+            (.004, 1, 8), (.006, 2, 255), (.008, 3, 13),
+            (.010, 4, 66),       # Burst limit.
+            (.090, 1, 67),       # Echo too old even though the pad is live.
+            (.092, 6, 28), (.094, 999, 68),
+            (.220, 8, 69),       # Stall, challenge issued on sequence 9.
+            (.222, 8, 70), (.224, 9, 31),
+        ])
+        now = [0.]
+        keyboard = Mock()
+        sock = Mock()
+        def read(sock, buf, frame, wait):
+            self.assertIs(frame, link.KEY_FRAME)
+            try:
+                now[0], echo, code = next(samples)
+            except StopIteration:
+                self.stop.set()
+                return None
+            return sock.sendall.call_count, echo, code, self.pad.read()
+        with patch.object(link.time, "monotonic", side_effect=lambda: now[0]), \
+             patch.object(link, "receive", side_effect=read):
+            link.relay(sock, self.hid, self.stop, echo=True, keyboard=keyboard)
+        self.assertEqual([c.args[0] for c in keyboard.tap.call_args_list], [8, 13, 28, 31])
+        self.assertIn(link.NEUTRAL, self.hid.states)
 
     def test_v3_pair_and_non_rumbling_receiver_keep_ordinary_acks(self):
         self.pad.rumble_available = True

@@ -104,6 +104,179 @@ class EncodingTests(unittest.TestCase):
             opened.assert_not_called()
 
 
+class GamescopeFocusTests(unittest.TestCase):
+    app = b"GAMESCOPE_FOCUSED_APP(CARDINAL) = 2451676728\n"
+    window = b"GAMESCOPE_FOCUSED_WINDOW(CARDINAL) = 6291459\n"
+    internal = b"GAMESCOPE_DISPLAY_IS_EXTERNAL(CARDINAL) = 0\n"
+    snapshot = app + window + internal
+
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, SteamAppId="2451676728"))
+        self.spawn = self.enterContext(patch.object(subprocess, "Popen"))
+        self.proc = self.spawn.return_value
+        self.proc.poll.return_value = None
+        reader, writer = os.pipe()
+        self.proc.stdout = self.enterContext(os.fdopen(reader, "rb"))
+        self.pipe = self.enterContext(os.fdopen(writer, "wb", buffering=0))
+
+    def guard(self):
+        guard = L.GamescopeFocus.open(6291459)
+        self.addCleanup(guard.close)
+        self.assertFalse(os.get_blocking(self.proc.stdout.fileno()))
+        return guard
+
+    def test_requires_real_window_and_steam_app(self):
+        for xid in (None, True, "6291459", 1.0, 0, -1, 2**32):
+            self.assertIsNone(L.GamescopeFocus.open(xid))
+        for app in ("", "0", "00", "-10", "1\n", " 1", "3.2", "4294967296", "１"):
+            os.environ["SteamAppId"] = app
+            self.assertIsNone(L.GamescopeFocus.open(6291459))
+        del os.environ["SteamAppId"]
+        self.assertIsNone(L.GamescopeFocus.open(6291459))
+        self.spawn.assert_not_called()
+
+    def test_partial_snapshot_overlay_window_change_and_docking(self):
+        guard = self.guard()
+        self.spawn.assert_called_once_with(
+            ["/usr/bin/xprop", "-display", ":0", "-spy", "-root", "GAMESCOPE_FOCUSED_APP",
+             "GAMESCOPE_FOCUSED_WINDOW", "GAMESCOPE_DISPLAY_IS_EXTERNAL"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.assertFalse(guard.active())
+        self.pipe.write(self.app + self.window + self.internal[:-1])
+        self.assertFalse(guard.active())
+        self.pipe.write(b"\n")
+        self.assertTrue(guard.active())
+        self.assertTrue(guard.active())
+        for prop, other in ((self.app, b"769"), (self.window, b"62914590"),
+                            (self.internal, b"1"), (self.internal, b"0, 1")):
+            change = prop.split(b" = ")[0] + b" = " + other + b"\n"
+            self.pipe.write(change)
+            self.assertFalse(guard.active())
+            self.assertFalse(guard.active())
+            self.pipe.write(prop)
+            self.assertTrue(guard.active())
+        self.pipe.write(b"GAMESCOPE_FOCUSED_WINDOW:  not found.\n" + self.window)
+        self.assertFalse(guard.active())  # Never carry a gesture across an overlay.
+        self.assertTrue(guard.active())
+        self.pipe.write(self.app[:10])
+        self.assertFalse(guard.active())  # A pending change invalidates the prior snapshot.
+        self.pipe.write(self.app[10:])
+        self.assertTrue(guard.active())
+
+    def test_eof_and_cleanup_are_safe_even_with_buffered_values(self):
+        guard = self.guard()
+        self.pipe.write(self.snapshot)
+        self.pipe.close()
+        self.assertFalse(guard.active())
+        self.proc.wait.side_effect = [subprocess.TimeoutExpired("xprop", .2), 0]
+        guard.close()
+        guard.close()
+        self.assertFalse(guard.active())
+        self.assertTrue(self.proc.stdout.closed)
+        self.proc.terminate.assert_called_once()
+        self.proc.kill.assert_called_once()
+        self.assertEqual(self.proc.wait.call_count, 2)
+
+    def test_child_exit_stops_input(self):
+        guard = self.guard()
+        self.pipe.write(self.snapshot)
+        self.assertTrue(guard.active())
+        self.proc.poll.return_value = 1
+        self.assertFalse(guard.active())
+        guard.close()
+        self.proc.terminate.assert_not_called()
+
+    def test_missing_xprop_or_nonblocking_failure(self):
+        with patch.object(os, "set_blocking", side_effect=OSError()):
+            self.assertIsNone(L.GamescopeFocus.open(6291459))
+        self.assertTrue(self.proc.stdout.closed)
+        self.proc.terminate.assert_called_once()
+        self.proc.wait.assert_called_once()
+        self.spawn.side_effect = FileNotFoundError()
+        self.assertIsNone(L.GamescopeFocus.open(6291459))
+
+
+class ThumbScreenTests(unittest.TestCase):
+    def setUp(self):
+        self.model = self.enterContext(patch.object(L.handheld, "detect", return_value=PROFILES[1][0]))
+        self.node = ("/dev/input/event86", (0x27C6, 0x0133, "GXTP6933:00 27C6:0133"),
+                     "/sys/devices/platform/AMDI0010:03/i2c-2/i2c-GXTP6933:00/"
+                     "0018:27C6:0133.0004/input/input11")
+        self.events = self.enterContext(patch.object(L, "_events", return_value=[self.node]))
+        self.open = self.enterContext(patch.object(os, "open", return_value=14))
+        self.close = self.enterContext(patch.object(os, "close"))
+        self.read = self.enterContext(patch.object(os, "read", side_effect=AssertionError))
+        self.ioctl = self.enterContext(patch.object(L.fcntl, "ioctl", side_effect=self.query))
+        self.info = {
+            2: struct.pack("=4H", 0x18, 0x27C6, 0x0133, 1), 6: self.node[1][2].encode(),
+            9: b"\x02", 0x23: (1 << 0x39).to_bytes(8, "little"),
+            0x6F: struct.pack("=3i", 0, 0, 9), 0x75: struct.pack("=3i", 0, 0, 19200),
+            0x76: struct.pack("=3i", 0, 0, 12000),
+        }
+        self.frames = []
+
+    def query(self, fd, op, buf):
+        self.assertEqual(fd, 14)
+        self.assertEqual(op, 0x80004500 | len(buf) << 16 | (op & 255))  # only EVIOCG*
+        if op == 0x802C450A:  # EVIOCGMTSLOTS for a panel with ten slots
+            code, values = self.frames.pop(0) if self.frames else (0x39, [])
+            self.assertEqual(struct.unpack_from("=I", buf)[0], code)
+            struct.pack_into("=10i", buf, 4, *(values + [-1]*(10-len(values))))
+        else:
+            data = self.info[op & 255]
+            buf[:len(data)] = data
+
+    def test_two_independent_contacts_release_and_cleanup(self):
+        panel = L.ThumbScreen.open()
+        self.open.assert_called_once_with(self.node[0], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        ids = [0] + [-1]*8 + [123]
+        self.frames = [(0x39, ids), (0x35, [4800] + [0]*8 + [19200]),
+                       (0x36, [9000] + [0]*8 + [0]), (0x39, ids)]
+        self.assertEqual(panel.points(), {0: (.25, .75), 123: (1., 0.)})
+        self.assertEqual(panel.points(), {})
+        self.read.assert_not_called()
+        self.ioctl.side_effect = OSError("unplugged")
+        with self.assertRaises(OSError):
+            panel.points()
+        panel.close()
+        panel.close()
+        self.close.assert_called_once_with(14)
+
+    def test_mid_sample_release_and_slot_reuse_keep_only_stable_contacts(self):
+        panel = L.ThumbScreen.open()
+        self.frames = [(0x39, [1, 2, 3, 4]), (0x35, [24, 100, 9600, -40]),
+                       (0x36, [15, 10, 12000, 40]), (0x39, [-1, 8, 3, 4])]
+        self.assertEqual(panel.points(), {3: (.5, 1.)})
+        panel.close()
+
+    def test_only_one_builtin_go2_panel_is_eligible(self):
+        self.model.return_value = PROFILES[0][0]
+        self.assertIsNone(L.ThumbScreen.open())
+        self.events.assert_not_called()
+        self.model.return_value = PROFILES[1][0]
+        for events in ([], [self.node, self.node], [(*self.node[:2], "/sys/devices/virtual/input/input7")]):
+            self.events.return_value = events
+            self.assertIsNone(L.ThumbScreen.open())
+        self.open.assert_not_called()
+        self.events.return_value = [self.node]
+        self.open.side_effect = PermissionError()
+        self.assertIsNone(L.ThumbScreen.open())
+        self.close.assert_not_called()
+
+    def test_recycled_node_invalid_capabilities_and_unavailable_slot_api(self):
+        for code in self.info:
+            with self.subTest(code=code), patch.dict(self.info, {code: b""}):
+                self.assertIsNone(L.ThumbScreen.open())
+        query = self.query
+        def unsupported(fd, op, buf):
+            if op == 0x802C450A:
+                raise OSError("slots unavailable")
+            query(fd, op, buf)
+        self.ioctl.side_effect = unsupported
+        self.assertIsNone(L.ThumbScreen.open())
+        self.assertEqual(self.close.call_args_list, [call(14)]*(len(self.info)+1))
+
+
 class RumbleTests(unittest.TestCase):
     def setUp(self):
         pad = pad_state()

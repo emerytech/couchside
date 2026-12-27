@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Paired point-to-point Couchside controller transport, independent of Decky."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, suppress
+from contextlib import ExitStack, closing, suppress
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,12 @@ ACK = struct.Struct("!III")
 # Negotiated separately so older builds, standard gamepads and diagnostics
 # keep the original ACK. Only bounded motor strengths travel back to the pad.
 MOTOR_ACK = struct.Struct("!IIIHH")
+# Only after a paired receiver accepts keyboard input. A tap is a single
+# character, never a raw HID code, modifier mask or persistent key state.
+KEY_FRAME = struct.Struct("!IIB38s")
+KEY_ACK = struct.Struct("!IIIHHB")  # Motors (or zeros), keyboard still available.
+KEY_TICK = .050
+KEY_FRESH = .080
 NEUTRAL = bytes(38)
 WIFI_HZ = 500
 BLUETOOTH_HZ = 125
@@ -33,11 +40,12 @@ TICK = 1 / WIFI_HZ
 RELEASE = .120
 TIMEOUT = .500
 CONFIG = Path.home() / ".config/couchside/wifi-pad"
-PROTOCOL = "couchside-wifi-pad/4"
+PROTOCOL = "couchside-wifi-pad/5"
+V4 = "couchside-wifi-pad/4"
 V3 = "couchside-wifi-pad/3"
 V2 = "couchside-wifi-pad/2"
 LEGACY = "couchside-wifi-pad/1"
-PROTOCOLS = (PROTOCOL, V3, V2, LEGACY)
+PROTOCOLS = (PROTOCOL, V4, V3, V2, LEGACY)
 
 
 def identity(root):
@@ -126,7 +134,12 @@ def receive(sock, buf, fmt, wait):
     return data
 
 
-def relay(sock, controller, stop, *, echo=False, motors=False):
+def _valid_tap(code):
+    # Backspace, Tab, Enter, Escape, four arrows and printable US ASCII.
+    return type(code) is int and (code in (8, 9, 13) or 27 <= code <= 126)
+
+
+def relay(sock, controller, stop, *, echo=False, motors=False, keyboard=None):
     """Require in-order full states. Never expose a peer-supplied HID report."""
     buf, expected = bytearray(), 1
     last = time.monotonic()
@@ -134,10 +147,24 @@ def relay(sock, controller, stop, *, echo=False, motors=False):
     paused = False
     challenge, issued = None, 0.
     feedback = getattr(controller, "rumble_state", None) if motors else None
-    sock.sendall(b"V" if feedback else b"R")
+    # A fixed-size ring timestamps ACKs in the receiver's own clock. A key
+    # must echo a recent actual ACK even on Bluetooth or right after a stall.
+    keyed = keyboard is not None
+    frame = KEY_FRAME if keyed else ECHO_FRAME if echo else FRAME
+    if keyed:
+        recent = [(None, 0.)] * 128
+        budget, previous = 2., last  # Allow two adjacent taps across network jitter.
+        sock.sendall(b"B" if feedback else b"K")
+    else:
+        sock.sendall(b"V" if feedback else b"R")
 
     def acknowledge(seq, stalled=False):
-        if feedback:
+        if keyed:
+            recent[seq % len(recent)] = (seq, now)
+            levels = feedback() if feedback and not stalled else (0, 0)
+            sock.sendall(KEY_ACK.pack(seq, controller.handshakes, controller.heartbeats,
+                                      *levels, keyboard is not None))
+        elif feedback:
             levels = (0, 0) if stalled else feedback()
             sock.sendall(MOTOR_ACK.pack(seq, controller.handshakes, controller.heartbeats, *levels))
         else:
@@ -145,7 +172,7 @@ def relay(sock, controller, stop, *, echo=False, motors=False):
 
     while not stop.is_set():
         controller.pump()
-        packet = receive(sock, buf, ECHO_FRAME if echo else FRAME, .003)
+        packet = receive(sock, buf, frame, .003)
         now = time.monotonic()
         # TCP can deliver a backlog of old presses when a stalled link recovers.
         # Neutralize at the original deadline, even if a frame just arrived.
@@ -174,6 +201,18 @@ def relay(sock, controller, stop, *, echo=False, motors=False):
                     continue
                 paused = False
             controller.send(state)
+            if keyboard is not None and packet[2] and _valid_tap(packet[2]) and not stop.is_set():
+                ack, stamp = recent[packet[1] % len(recent)]
+                budget = min(2., budget + (now - previous) / KEY_TICK)
+                previous = now
+                if ack == packet[1] and now - stamp < KEY_FRESH and budget >= 1:
+                    budget -= 1
+                    try:
+                        keyboard.tap(packet[2])
+                    except (OSError, RuntimeError, ValueError):
+                        # Keep framing and controller feedback alive. Do not
+                        # retry a possibly delivered tap or log its contents.
+                        keyboard = None
             count += 1
             if count == 1:
                 start = now
@@ -234,7 +273,7 @@ def _route(sock, root, *, remember=True):
     return route, hints if retry else []
 
 
-def serve(listener, root, stop, factory, once=False, radio=None):
+def serve(listener, root, stop, factory, once=False, radio=None, keyboard_factory=None):
     listeners = [listener] if radio is None else [listener, radio]
     while not stop.is_set():
         ready, _, _ = select.select(listeners, [], [], .25)
@@ -261,7 +300,7 @@ def serve(listener, root, stop, factory, once=False, radio=None):
                     # If an interface dies right after binding, don't block
                     # the next (Wi-Fi) dial for the full capture timeout.
                     version = sock.selected_alpn_protocol()
-                    modern = not wireless and version in (PROTOCOL, V3, V2)
+                    modern = not wireless and version != LEGACY
                     sock.settimeout(1 if modern else 10)
                     sock.sendall(b"P")
                     request = sock.recv(1)
@@ -273,16 +312,26 @@ def serve(listener, root, stop, factory, once=False, radio=None):
                         if request == b"E" and any(item.get("reselect") for item in endpoints):
                             # Reselect before capture. No input has been sent.
                             continue
-                    motors = version == PROTOCOL and request == b"V"
-                    echo = not wireless and (motors or (version in (PROTOCOL, V3) and request == b"F"))
-                    if request != b"S" and not echo and not motors:
+                    # K requests a keyboard, B requests both keyboard and
+                    # vibration. Each capability may be declined separately.
+                    keys = version == PROTOCOL and request in (b"K", b"B")
+                    motors = (keys and request == b"B") or (version in (PROTOCOL, V4) and request == b"V")
+                    echo = not wireless and (keys or motors or
+                                              (version in (PROTOCOL, V4, V3) and request == b"F"))
+                    if request != b"S" and not echo and not motors and not keys:
                         raise ValueError("Expected start of session")
                     sock.settimeout(RELEASE)
-                    with factory(serial) as controller:
+                    with factory(serial) as controller, ExitStack() as outputs:
+                        keyboard = None
+                        if keys and keyboard_factory is not None and controller.serial != "network-check":
+                            with suppress(OSError, RuntimeError, ValueError):
+                                target = keyboard_factory(serial)
+                                if target is not None:
+                                    keyboard = outputs.enter_context(target)
                         print("Connected", "Bluetooth" if wireless else sock.getsockname()[0],
                               controller.serial, flush=True)
                         try:
-                            relay(sock, controller, stop, echo=echo, motors=motors)
+                            relay(sock, controller, stop, echo=echo, motors=motors, keyboard=keyboard)
                         finally:
                             print("Disconnected. Feature reads:", controller.handshakes,
                                   "host writes:", controller.heartbeats, flush=True)
@@ -304,25 +353,46 @@ def _visual_input(state):
 def stream(sock, pad, stop, update, route="LAN", *, start_timeout=3):
     sock.settimeout(start_timeout)
     version = sock.selected_alpn_protocol()
-    echo = route != "Bluetooth" and version in (PROTOCOL, V3)
-    request = version == PROTOCOL and getattr(pad, "rumble_available", False) is True
-    sock.sendall(b"V" if request else b"F" if echo else b"S")
+    echo = route != "Bluetooth" and version in (PROTOCOL, V4, V3)
+    request = version in (PROTOCOL, V4) and getattr(pad, "rumble_available", False) is True
+    # Require an explicit method, not a dynamic __getattr__ proxy.
+    take_key = None
+    if version == PROTOCOL and inspect.getattr_static(pad, "take_key", None) is not None:
+        if callable(pad.take_key):
+            take_key = pad.take_key
+    if take_key is not None:
+        sock.sendall(b"B" if request else b"K")
+    else:
+        sock.sendall(b"V" if request else b"F" if echo else b"S")
     response = sock.recv(1)
-    motors = request and response == b"V"
-    if not motors and response != b"R":
+    motors = response in (b"B", b"V")
+    keys = response in (b"B", b"K")
+    if (response not in (b"R", b"V", b"B", b"K") or (motors and not request)
+            or (keys and take_key is None)):
         raise ConnectionError("Receiver could not create the controller. Check virtual input access on the Steam Machine.")
     sock.settimeout(RELEASE)
     try:
-        _samples(sock, pad, stop, update, route, echo, motors)
+        _samples(sock, pad, stop, update, route, echo, motors, take_key if keys else None)
     finally:
         # Includes user exit, capture failure and handoff to another socket.
         if motors:
             pad.rumble(0, 0)
 
 
-def _samples(sock, pad, stop, update, route, echo, motors):
-    ack_format = MOTOR_ACK if motors else ACK
+def _rumble_percent(pad):
+    if not getattr(pad, "rumble_enabled", True):
+        return 0
+    percent = getattr(pad, "rumble_percent", 100)
+    return max(0, min(100, percent)) if isinstance(percent, int) else 100
+
+
+def _samples(sock, pad, stop, update, route, echo, motors, take_key=None):
+    keyboard_available = take_key is not None
+    discard = getattr(pad, "discard_keys", None) if keyboard_available else None
+    ack_format = KEY_ACK if keyboard_available else MOTOR_ACK if motors else ACK
+    next_key, fresh_until = 0., 0.
     playing, refreshed = (0, 0), 0.
+    applied_percent = None
     tick = 1 / BLUETOOTH_HZ if route == "Bluetooth" else TICK
     seq, last_ack, buf = 0, 0, bytearray()
     window_start = next_send = time.monotonic()
@@ -338,7 +408,18 @@ def _samples(sock, pad, stop, update, route, echo, motors):
                 raise ValueError("Invalid controller state")
             seq = (seq + 1) & 0xffffffff
             sent[seq] = now
-            sock.sendall(ECHO_FRAME.pack(seq, last_ack, state) if echo else FRAME.pack(seq, state))
+            if take_key is not None:
+                code = 0
+                if now >= fresh_until and discard is not None:
+                    discard()
+                elif keyboard_available and next_key <= now < fresh_until and not stop.is_set():
+                    tap = take_key()
+                    if _valid_tap(tap):
+                        code = tap
+                        next_key = now + KEY_TICK
+                sock.sendall(KEY_FRAME.pack(seq, last_ack, code, state))
+            else:
+                sock.sendall(ECHO_FRAME.pack(seq, last_ack, state) if echo else FRAME.pack(seq, state))
             # Absolute deadlines avoid accumulating scheduler jitter. Skip
             # missed periods rather than replay stale states in a burst.
             next_send = max(now + tick/2, next_send + tick)
@@ -349,6 +430,7 @@ def _samples(sock, pad, stop, update, route, echo, motors):
             if now - last_update >= .05:
                 update(dict(phase="live", frames=seq, rtt_ms=rtt, handshakes=handshakes,
                             rumble_available=motors and pad.rumble_available,
+                            keyboard_available=keyboard_available,
                             heartbeats=heartbeats, route=route, hz=hz, **_visual_input(state)))
                 last_update = now
         ack = receive(sock, buf, ack_format, next_send - time.monotonic())
@@ -358,21 +440,36 @@ def _samples(sock, pad, stop, update, route, echo, motors):
                 raise ValueError("Invalid acknowledgement")
             last_ack = n
             now = time.monotonic()
-            sample = (now - sent.pop(n)) * 1000
+            sent_at = sent.pop(n)
+            sample = (now - sent_at) * 1000
             rtt = sample if rtt is None else .9*rtt + .1*sample
+            if keyboard_available:
+                keyboard_available = ack[-1] == 1
+                if discard is not None and (not keyboard_available or now >= fresh_until):
+                    discard()
+                fresh_until = sent_at + KEY_FRESH
             if motors:
                 # Never replay a backlog after a radio stall. Coalesce rapid
                 # changes and renew sustained effects, but never delay stops.
-                levels = ack[3:] if (sample < 80 and not stop.is_set() and
-                                    getattr(pad, "rumble_enabled", True)) else (0, 0)
+                percent = _rumble_percent(pad)
+                if sample < 80 and not stop.is_set() and percent:
+                    # ACK levels are unsigned 16-bit values. Scale locally so
+                    # changing the menu never changes the negotiated protocol.
+                    levels = ((ack[3] * percent + 50) // 100, (ack[4] * percent + 50) // 100)
+                else:
+                    levels = (0, 0)
                 if levels == (0, 0):
                     if playing != levels:
                         pad.rumble(0, 0)
                         playing = levels
-                elif (playing == (0, 0) or now - refreshed >= .045 or
+                elif (playing == (0, 0) or percent != applied_percent or now - refreshed >= .045 or
                       (levels != playing and now - refreshed >= .012)):
                     pad.rumble(*levels)
-                    playing, refreshed = levels, now
+                    playing, refreshed, applied_percent = levels, now, percent
+        elif motors and playing != (0, 0) and not _rumble_percent(pad):
+            # A local mute must take effect even while waiting for the host.
+            pad.rumble(0, 0)
+            playing = (0, 0)
 
 
 def _open(raw, root, ctx, route, *, alternate=False, remember=True):
@@ -474,7 +571,7 @@ def _wifi_peer(root, port, old_address, dock):
 
 def _switch_to_wifi(root, port, address, dock, pad, stop, update):
     """One bounded attempt within this capture. Never grab controls again."""
-    update(dict(phase="switching", route="Wi-Fi", **_visual_input(NEUTRAL)))
+    update(dict(phase="switching", route="Wi-Fi", keyboard_available=False, **_visual_input(NEUTRAL)))
     # Handshake off the input thread. Poll and discard controls during the
     # gap so the guards and escape gestures stay live even on a dead network.
     # Keep all TLS I/O for the replacement socket on its new thread. On
