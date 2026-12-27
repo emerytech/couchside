@@ -96,6 +96,48 @@ class CoverTest(unittest.TestCase):
         self.assertIn(result["primary"]["appid"], ["440", "620"])
         self.assertTrue(result["primary"]["name"])
 
+    def test_recommendations_follow_history_and_uninstall(self):
+        with mock.patch.object(win.Handler, "mock", False):
+            self.assertEqual(self.request("/api/recommend", tls=True)[0], 401)
+            ticket = self.mint()
+            self.assertEqual(self.request("/api/recommend?ticket=" + ticket)[0], 401)
+
+            def recommendations():
+                code, _, body = self.request("/api/recommend", tls=True, bearer=True)
+                self.assertEqual(code, 200)
+                return json.loads(body)
+
+            self.assertEqual(recommendations()["primary"]["bucket"], "fresh")
+            history = self.root / "userdata/1001/config/localconfig.vdf"
+            history.parent.mkdir(parents=True)
+            for minutes in (30, 1200):
+                history.write_text('"apps" { "440" { "Playtime" "%d" } }' % minutes,
+                                   encoding="utf-8")
+                self.assertEqual(recommendations()["primary"]["hours"], minutes / 60)
+            (self.root / "steamapps/appmanifest_440.acf").unlink()
+            self.assertFalse(recommendations()["available"])
+
+    def test_steam_and_gamepad_are_independent(self):
+        # A custom launcher keeps Launch available even without a Steam install.
+        with mock.patch.multiple(win, CAPS={}, LAUNCHERS=[{"id": "fixture"}],
+                                 smtc_available=lambda: False, _tv_hw_backend=lambda: None,
+                                 soft_available=lambda: False, wake_available=lambda: False), \
+                mock.patch.object(win.Handler, "mock", False):
+            for steam in (False, True):
+                for pad in (False, True):
+                    root = str(self.root) if steam else None
+                    with self.subTest(steam=steam, pad=pad), \
+                            mock.patch.object(win, "_steam_root", return_value=root), \
+                            mock.patch.object(win, "vigem_ready", return_value=pad):
+                        win.set_caps(False)
+                        self.assertIs(win.CAPS["steam"], steam)
+                        self.assertIs(win.CAPS["gamepad"], pad)
+                        self.assertTrue(win.CAPS["launchers"])
+                        self.assertTrue(win.CAPS["input_only"])
+                        for path in ("/api/recommend", COVER):
+                            code, _, _ = self.request(path, tls=True, bearer=True)
+                            self.assertEqual(code, 200 if steam else 404)
+
     def test_layouts_and_launcher_shapes(self):
         secondary = self.root / "another library"
         self.manifest("620", root=secondary)
