@@ -6626,7 +6626,7 @@ def _camera_key(entry, key, value):
             _CAMERA_KEY_WORKER.start()
 
 
-def _release_devices(entry):
+def _release_devices(entry, *, release_mouse=True):
     """Demote a session that stays connected as a waiter: destroy its gamepad
     (one pad per holder — the new holder brings its own) but KEEP the mouse and
     keyboard so regaining control is instant. Release held mouse buttons and
@@ -6640,7 +6640,7 @@ def _release_devices(entry):
             pass
         entry["device"] = None
     mouse = entry.get("mouse")
-    if mouse is not None:
+    if release_mouse and mouse is not None:
         try:
             mouse.emit([("btn", b, 0) for b in ("l", "r", "m")])
         except Exception:
@@ -8408,9 +8408,11 @@ class Handler(BaseHTTPRequestHandler):
         with GAMEPAD_LOCK:
             if entry not in GAMEPAD_SESSIONS:
                 return  # activation failure and recv-finally may both clean up
-            entry["held"] = False
-            _release_devices(entry)
             was_holder = GAMEPAD_HOLDER is entry
+            entry["held"] = False
+            # SendInput button releases affect the whole desktop. A waiter
+            # still owns its camera-key cleanup, but never the holder's drag.
+            _release_devices(entry, release_mouse=was_holder)
             if entry in GAMEPAD_SESSIONS:
                 GAMEPAD_SESSIONS.remove(entry)
             if was_holder:
