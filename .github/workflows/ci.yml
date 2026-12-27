@@ -1443,3 +1443,5 @@ jobs:
       - run: 'python -m pip install --only-binary=:all: cryptography==46.0.7'
       - run: python tests/test_win_https_upload.py -q
       - run: python tests/test_win_tray_qr.py -q
+      - name: Verify signed installer downloads and elevation arguments
+        run: python tests/test_install_ps1_release.py -v
