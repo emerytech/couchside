@@ -1,5 +1,5 @@
-Seeing “App 489830” instead of a game title? Steam changed how it stores game names. Play now looks up missing titles on your PC as soon as you open Play. You can skip the trip to Launch. Cover art also loads more reliably.
+Keep your original Steam puck paired when you add an OpenPuck. In Advanced pairing, you can see which slots are in use, pick two empty slots and check both choices before saving. Each receiver and controller folds away separately to keep the list short.
 
-For the full fix on Linux, update the Couchside agent on your PC too. You can keep your existing pairing.
+You can also check firmware, battery and signal, run a 10-second connection check, and see when a firmware flash finishes and the receiver reconnects.
 
-We also fixed a crash when opening pairing links during the tour, made the tour skip Launch on PCs without Steam and improved layouts for larger text and landscape controls.
+Update the Couchside service on your Windows or Linux computer, including SteamOS. Turn on Utilities (advanced) under Setup → Prefs. Then open Actions → OpenPuck receiver → Advanced pairing. Connect the hardware to the computer and close Steam before pairing.
