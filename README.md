@@ -13,9 +13,9 @@ The phone app and the service on your gaming box have separate version numbers. 
 | iOS app | 2.9.78 | 261 | [Store review and rollout status](https://couchside.tv/updates/) |
 | Google Play app | 2.9.78 | 126 | [Store review and rollout status](https://couchside.tv/updates/) |
 | Android Direct app | 2.9.78 | 41 | [Download APK](https://couchside.tv/direct/) |
-| Linux service (gaming box) | 2.9.134 | — | [Service release](https://github.com/emerytech/couchside/releases/latest) |
+| Linux service (gaming box) | 2.9.143 | — | [Service release](https://github.com/emerytech/couchside/releases/latest) |
 
-Store availability depends on review and rollout. See [release notes](https://couchside.tv/updates/) for details. The latest signed service release is tagged `v2.9.78`; its title and `agent-version.txt` identify service version `2.9.134`. The installers and updater use the stable latest-release URL. Historical releases remain available, and Direct downloads retain their stable `couchside-direct` tag.
+Store availability depends on review and rollout. See [release notes](https://couchside.tv/updates/) for details. The [signed service version](https://github.com/emerytech/couchside/releases/latest/download/agent-version.txt) is independent of the phone version. The installers and updater use the stable latest-release URL. Historical releases remain available, and Direct downloads retain their stable `couchside-direct` tag.
 
 ## See it in action
 
@@ -119,6 +119,14 @@ The installer copies the service to `~/.local/opt/couchside/`, generates a token
 **Decky Loader box?** The installer also adds the Couchside Game Mode panel to Decky and lets it run the service. Don't want the panel? Remove Couchside in Decky's **Settings → Plugins**. The service keeps running, and the next update notices the panel is gone, remembers that (`/var/lib/couchside/no-decky-panel`) and runs `couchside.service` on its own from then on instead of putting the panel back. `curl -fsSL https://couchside.tv/install.sh | bash -s -- --no-decky` does the same up front; `... | bash -s -- --decky` brings the panel back.
 
 Running **Bazzite**? The same steps are in the official [Bazzite documentation](https://docs.bazzite.gg/Advanced/couchside/). On **Windows**, download [`CouchsideSetup.exe`](https://couchside.tv/windows) instead and double-click it.
+
+## Virtual Controller (Beta) for SteamOS
+
+Use a handheld as a virtual Steam Controller on a Steam Machine over Wi-Fi or paired Bluetooth. The **Legion Go 2** has been tested on hardware. Legion Go, Go S, ROG Ally, Ally X and Steam Deck LCD/OLED support is experimental. You can use it without Decky Loader or a physical receiver.
+
+Install Couchside on both devices. In Desktop Mode on the handheld, run `couchside virtual-controller steam-machine.local` with the Steam Machine's hostname or LAN IPv4 address. Setup needs SSH to the Steam Machine and explicit approval to grant the `deck` account access to `/dev/uhid` for virtual input. Normal Couchside updates leave this opt-in beta alone.
+
+Open **Library → Non-Steam → Couchside Virtual Controller** on the handheld or select it in the phone's **Launch** tab. Tap **Disconnect** to get local controls back. Read the [setup, permissions and removal guide](virtual-controller/README.md) before enabling the beta.
 
 ## Get the app
 
@@ -259,6 +267,7 @@ writes. The API reference is in [agent/README.md](agent/README.md).
 **The service is free and open source. The app's source is public. The official app builds are a free 7-day trial, then a one-time unlock: $4.99 summer launch price, rising to $7.99 on September 1.**
 
 - **Service, installer, brand, docs: MIT.** Use them anywhere, for anything — including building your own client against the protocol. See [LICENSE](LICENSE).
+- **Virtual Controller** is a separate [AGPL v3 add-on](virtual-controller/LICENSE). Its release archive contains its source, tests and [OpenPuck attribution](virtual-controller/NOTICE).
 - **The mobile app (`app/`): source-available under the PolyForm Noncommercial License 1.0.0.** Read it, audit it, `npx expo run:ios` / `npx expo run:android` it onto your own phone, and modify it for personal, noncommercial use. What you can't do is sell it or redistribute it commercially. See [app/LICENSE](app/LICENSE). Local Expo development builds show **Unlocked · personal build**. For a personal release build, use the EAS `personal` profile or set `EXPO_PUBLIC_PERSONAL_BUILD=1` when bundling the app. Personal builds keep full gamepad access after seven days.
 - **The official builds on the [App Store](https://apps.apple.com/app/id6786884115) and [Google Play](https://play.google.com/store/apps/details?id=com.ets3d.rescueremote) are free to download** with everything unlocked for 7 days, then a **one-time in-app unlock: $4.99 through the summer, rising to $7.99 on September 1**. No subscription, no accounts. Unlock before September 1 to keep a permanent **Early Adopter** badge. You're paying for signed, notarized, auto-updating builds and a setup that goes from `curl` to couch in under ten minutes. It's also the only funding this project has, so thank you.
 

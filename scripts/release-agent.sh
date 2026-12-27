@@ -13,7 +13,8 @@
 #   scripts/release-agent.sh v2.8.6
 #
 # Uploads to the release: couchsided.py, couchside.service, qr.py,
-# couchside-screensaver.sh, couchside-player.sh, SHA256SUMS, SHA256SUMS.sig.
+# couchside-screensaver.sh, couchside-player.sh, the optional controller
+# source archive, SHA256SUMS, SHA256SUMS.sig and the other assets below.
 set -euo pipefail
 
 REPO="emerytech/couchside"
@@ -84,6 +85,11 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 for f in "${files[@]}"; do cp "$agent/$f" "$tmp/$f"; done
+
+# Separate opt-in source distribution. Only the handheld setup command
+# downloads this file. Sign it with the same manifest as the installer.
+python3 -I "$here/package-virtual-controller.py" "$tmp/Couchside-Virtual-Controller.tar.gz"
+files+=(Couchside-Virtual-Controller.tar.gz)
 
 for cue in ignition deactivation deactivation-menu; do
     cp "$agent/crimson-saber/$cue.wav" "$tmp/$cue.wav"

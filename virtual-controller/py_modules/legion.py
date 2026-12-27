@@ -1,0 +1,451 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Handheld input capture for ReversePuck's 38-byte state format.
+
+On SteamOS, Steam consumes InputPlumber's virtual Deck at the HID layer.
+EVIOCGRAB on Steam's downstream Xbox pad cannot suppress that. A small,
+independent process temporarily changes *only* the detected handheld's targets,
+then restores them when the sender closes its pipe, crashes or stops polling.
+No profile, device permissions or service configuration are written.
+"""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import struct
+import subprocess
+import sys
+import time
+from collections import deque
+from contextlib import ExitStack, contextmanager
+
+if __package__:
+    from . import handheld
+else:
+    # The isolated -IB guard has no package context. Load only our adjacent
+    # profile module, without searching the working directory or PYTHONPATH.
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location(
+        "handheld", Path(__file__).resolve().with_name("handheld.py"))
+    handheld = importlib.util.module_from_spec(_spec)
+    sys.modules[_spec.name] = handheld
+    _spec.loader.exec_module(handheld)
+
+_STATE = struct.Struct("<I4hBB4hHH6h")
+_EVENT = struct.Struct("@llHHi")  # struct input_event on SteamOS x86-64
+_EVIOCGRAB = 0x40044590
+_STICKS = 0x8020
+_KEYS = {
+    # xpad and InputPlumber map X to BTN_NORTH, Y to BTN_WEST.
+    0x130: 1, 0x131: 2, 0x133: 4, 0x134: 8,
+    0x136: 0x80000, 0x137: 0x200,  # bumpers
+    0x13A: 0x4000, 0x13B: 0x40,  # select, start (OpenPuck/triton.h)
+    0x13C: 0x10000, 0x13D: 0x8000, 0x13E: 0x20,
+    0x220: 0x2000, 0x221: 0x400, 0x222: 0x1000, 0x223: 0x800,
+    0x224: 0x20000, 0x225: 0x80, 0x226: 0x40000, 0x227: 0x100,
+    # InputPlumber's xbox-elite output uses BTN_TRIGGER_HAPPY5..8.
+    0x2C4: 0x80, 0x2C5: 0x100, 0x2C6: 0x20000, 0x2C7: 0x40000,
+}
+_ELITE = (0x045E, 0x0B00, "Microsoft X-Box One Elite 2 pad")
+_TOUCH = (0, 0xFFFF, "InputPlumber Touchpad")
+_HID = Path("/sys/class/hidraw")
+_COMPOSITE = "org.shadowblip.Input.CompositeDevice"
+_IP = "org.shadowblip.InputPlumber"
+_GAMEPADS = {"deck-uhid", "deck", "xb360", "gamepad", "xbox-elite", "xbox-series"}
+# Verify the sources behind InputPlumber's named composite, not just a
+# Microsoft VID shared by many unrelated physical and virtual controllers.
+_GO2 = {(0x17EF, pid) for pid in (0x61EB, 0x61EC, 0x61ED)}
+_SOURCES = {
+    "go2": _GO2,
+    "go": _GO2 | {(0x17EF, pid) for pid in (0x6182, 0x6183, 0x6184)},
+    "gos": {(0x1A86, 0xE310), (0x1A86, 0xE311)},
+    "ally": {(0x0B05, 0x1ABE)},
+    "allyx": {(0x0B05, 0x1B4C)},
+    "deck": {(0x28DE, 0x1205)},
+}
+
+
+class UserExit(Exception):
+    """The player requested a clean return to the handheld."""
+
+
+def _source_id(path):
+    try:
+        if re.fullmatch(r"/dev/hidraw[0-9]+", path):
+            dev = _HID / Path(path).name / "device"
+            if "/virtual/" not in str(dev.resolve(strict=True)):
+                data = (dev / "uevent").read_text()
+                match = re.search(r"^HID_ID=0003:([0-9A-Fa-f]+):([0-9A-Fa-f]+)$", data, re.M)
+                if match:
+                    return tuple(int(n, 16) for n in match.groups())
+        elif re.fullmatch(r"/dev/input/event[0-9]+", path):
+            dev = Path("/sys/class/input") / Path(path).name / "device"
+            if "/virtual/" not in str(dev.resolve(strict=True)):
+                return (int((dev / "id/vendor").read_text(), 16),
+                        int((dev / "id/product").read_text(), 16))
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _events():
+    for entry in sorted(Path("/sys/class/input").glob("event[0-9]*")):
+        dev = entry / "device"
+        try:
+            ident = (int((dev / "id/vendor").read_text(), 16),
+                     int((dev / "id/product").read_text(), 16),
+                     (dev / "name").read_text().strip())
+            yield "/dev/input/" + entry.name, ident, str(dev.resolve(strict=True))
+        except OSError:
+            continue  # hotplug
+
+
+def devices():
+    """Use the D-Bus composite as a stable handle across output changes."""
+    profile = handheld.detect()
+    if profile is None:
+        return []
+    snapshot = _snapshot(profile)
+    if snapshot:
+        return [{"path": snapshot[1], "name": profile.name}]
+    if profile.key == "deck":
+        from . import deck
+        return [dict(item, path="deck:" + item["path"]) for item in deck.devices()]
+    return []
+
+
+def _bus(*args):
+    proc = subprocess.run(
+        ["/usr/bin/busctl", "--system", "--allow-interactive-authorization=no",
+         "--timeout=1s", "--json=short", *args],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2,
+    )
+    if proc.returncode:
+        raise RuntimeError("InputPlumber: " + proc.stderr.strip()[:200])
+    return proc.stdout
+
+
+def _props(owner, path, interface, *names):
+    out = _bus("get-property", owner, path, interface, *names)
+    return [json.loads(line)["data"] for line in out.splitlines()]
+
+
+def _targets(owner, obj):
+    paths, = _props(owner, obj, _COMPOSITE, "TargetDevices")
+    return [_props(owner, path, "org.shadowblip.Input.Target", "DeviceType")[0]
+            for path in paths]
+
+
+def _snapshot(profile):
+    # Pin calls to this daemon instance so a restarted service is left alone.
+    dbus = ("call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")
+    if not json.loads(_bus(*dbus, "NameHasOwner", "s", _IP))["data"][0]:
+        return None
+    owner = json.loads(_bus(*dbus, "GetNameOwner", "s", _IP))["data"][0]
+    matches = []
+    for obj in _bus("tree", "--list", owner).splitlines():
+        if not re.fullmatch(r"/org/shadowblip/InputPlumber/CompositeDevice[0-9]+", obj):
+            continue
+        name, sources, mode = _props(owner, obj, _COMPOSITE, "Name", "SourceDevicePaths",
+                                     "InterceptMode")
+        if name != profile.composite:
+            continue
+        verified = [s for s in sources if _source_id(s) in _SOURCES[profile.key]]
+        targets = _targets(owner, obj)
+        if (mode != 0 or not verified or len(targets) != len(set(targets))
+                or len(_GAMEPADS.intersection(targets)) != 1
+                or set(targets) - _GAMEPADS - {"keyboard", "mouse", "touchpad"}):
+            raise RuntimeError(f"Check {profile.name} controller mode in InputPlumber")
+        matches.append((owner, obj, verified, targets))
+    if len(matches) > 1:
+        raise RuntimeError(f"Multiple {profile.name} input devices are active")
+    return matches[0] if matches else None
+
+
+def _set_targets(owner, obj, targets):
+    _bus("call", owner, obj, _COMPOSITE, "SetTargetDevices", "as", str(len(targets)), *targets)
+
+
+def _wait_targets(owner, obj, expected):
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        try:
+            if sorted(_targets(owner, obj)) == sorted(expected):
+                return
+        except RuntimeError:
+            pass  # target objects can disappear between D-Bus calls
+        time.sleep(0.04)
+    raise RuntimeError("InputPlumber did not activate " + ", ".join(expected))
+
+
+@contextmanager
+def _temporary_targets(profile, snapshot):
+    owner, obj, sources, saved = snapshot
+    temporary = ["xbox-elite", "touchpad"] if profile.touchpad else ["xbox-elite"]
+    if sorted(saved) == sorted(temporary):
+        yield
+        return
+    try:
+        _set_targets(owner, obj, temporary)
+        _wait_targets(owner, obj, temporary)
+        yield
+    finally:
+        # Never retarget another controller that inherited the same object path.
+        for attempt in range(3):
+            try:
+                name, active = _props(owner, obj, _COMPOSITE, "Name", "SourceDevicePaths")
+                if (name != profile.composite or not any(
+                        _source_id(s) in _SOURCES[profile.key] for s in set(active).intersection(sources))):
+                    raise RuntimeError("Handheld was disconnected during capture")
+                current = _targets(owner, obj)
+                if sorted(current) != sorted(saved):
+                    if not set(current) <= set(temporary + saved):
+                        raise RuntimeError("Another app changed the controller profile")
+                    _set_targets(owner, obj, saved)
+                    _wait_targets(owner, obj, saved)
+                break
+            except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                if attempt == 2:
+                    raise
+                time.sleep(0.12)
+
+
+def _capture_paths(profile, saved, before):
+    # InputPlumber 0.78 exposes the target type but no evdev path. Only
+    # reuse an existing node when this composite already owns that target
+    # and it has exactly one matching virtual device. New targets must be
+    # new sysfs devices, even if Linux recycled an event number.
+    events = list(_events())
+    paths = []
+    for kind, ident in (("xbox-elite", _ELITE), ("touchpad", _TOUCH)):
+        if kind == "touchpad" and not profile.touchpad:
+            paths.append(None)
+            continue
+        reuse = kind in saved
+        candidates = [dev for dev, found, real in events
+                      if found == ident and real.startswith("/sys/devices/virtual/input/")
+                      and (real in before) == reuse]
+        if len(candidates) > 1:
+            raise RuntimeError(f"Multiple virtual {kind} devices. Disconnect other gamepads.")
+        if not candidates or not os.access(candidates[0], os.R_OK):
+            return None
+        paths.append(candidates[0])
+    return paths
+
+
+def _guard(path):
+    # Steam can signal an entire game scope. Let the transaction finish
+    # instead of interrupting SetTargetDevices or its rollback midway.
+    stopping = False
+
+    def stop(*_):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    profile = handheld.detect()
+    snapshot = _snapshot(profile) if profile else None
+    if not snapshot or snapshot[1] != path:
+        raise RuntimeError("Selected handheld controller is unavailable")
+    before = {real for _, _, real in _events()}
+    with _temporary_targets(profile, snapshot):
+        deadline = time.monotonic() + 2
+        while True:
+            if stopping:
+                return
+            paths = _capture_paths(profile, snapshot[3], before)
+            if paths:
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError("InputPlumber did not expose readable controller outputs")
+            time.sleep(0.04)
+        print(json.dumps(paths), flush=True)
+        # The pipe is private to the sender. Closing it or missing four
+        # consecutive heartbeats returns control to the local Steam client.
+        deadline = time.monotonic() + 4
+        while not stopping and time.monotonic() < deadline:
+            if select.select([0], [], [], 0.25)[0]:
+                if not os.read(0, 128):
+                    break
+                deadline = time.monotonic() + 4
+
+
+@contextmanager
+def _watch(path):
+    with subprocess.Popen(
+        [sys.executable, "-IB", os.path.abspath(__file__), "--guard", path],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True,
+    ) as child:
+        ready = False
+        try:
+            if not select.select([child.stdout], [], [], 8)[0]:
+                raise RuntimeError("Timed out preparing the handheld controller")
+            result = json.loads(child.stdout.readline() or b'"InputPlumber guard exited"')
+            if isinstance(result, str):
+                raise RuntimeError(result)
+            ready = True
+            yield child, result
+        finally:
+            child.stdin.close()
+            # Don't kill the guard on a slow restore. It owns the rollback.
+            if child.wait() and ready:
+                raise RuntimeError("Controller restore failed. Restart InputPlumber.")
+
+
+def _get(fd, code, size):
+    buf = bytearray(size)
+    fcntl.ioctl(fd, 0x80004500 | (size << 16) | code, buf)
+    return buf
+
+
+def _scale(axis, trigger=False):
+    value, low, high = axis
+    value = max(low, min(value, high))
+    if trigger:
+        return round((value - low) * 255 / (high - low))
+    center = (low + high + 1) // 2
+    if value <= center:
+        return round((value - center) * 32768 / (center - low))
+    return round((value - center) * 32767 / (high - center))
+
+
+class _Evdev:
+    def __init__(self, stack, path, touch=False):
+        if not re.fullmatch(r"/dev/input/event[0-9]+", path):
+            raise RuntimeError("Invalid input path")
+        self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        stack.callback(os.close, self.fd)  # close releases EVIOCGRAB even on errors
+        _, vendor, product, _ = struct.unpack("4H", _get(self.fd, 2, 8))
+        name = _get(self.fd, 6, 128).split(b"\0")[0].decode(errors="replace").strip()
+        ident = (vendor, product, name)
+        if ident != (_TOUCH if touch else _ELITE):
+            raise RuntimeError("Controller changed during connection")
+        self.axes = {i: None for i in ((0, 1) if touch else (0, 1, 2, 3, 4, 5, 16, 17))}
+        self.dropped = False
+        self.view_presses = deque(maxlen=3)
+        self.snapshot()
+        fcntl.ioctl(self.fd, _EVIOCGRAB, 1)
+
+    def snapshot(self):
+        self.keys = int.from_bytes(_get(self.fd, 0x18, 96), "little")
+        for code in self.axes:
+            value, lo, hi, *_ = struct.unpack("6i", _get(self.fd, 0x40 + code, 24))
+            if hi <= lo:
+                raise RuntimeError("Invalid controller calibration")
+            self.axes[code] = [value, lo, hi]
+
+    def pump(self):
+        for _ in range(8):
+            try:
+                data = os.read(self.fd, 64 * _EVENT.size)
+            except BlockingIOError:
+                return
+            if not data or len(data) % _EVENT.size:
+                raise RuntimeError("Controller disconnected")
+            for sec, usec, kind, code, value in _EVENT.iter_unpack(data):
+                if kind == 0 and code == 3:  # SYN_DROPPED
+                    self.dropped = True
+                    self.view_presses.clear()
+                elif self.dropped:
+                    if kind == code == 0:
+                        self.snapshot()
+                        self.dropped = False
+                elif kind == 1:
+                    # Count BTN_SELECT edges, not frames or autorepeat. A quick
+                    # click can begin and end in the same evdev read.
+                    if code == 0x13A and value == 1 and not (self.keys & (1 << code)):
+                        self.view_presses.append(sec * 1000000 + usec)
+                        if (len(self.view_presses) == 3 and
+                                0 <= self.view_presses[-1] - self.view_presses[0] <= 900000):
+                            raise UserExit("Stopped by triple-clicking View")
+                    self.keys = self.keys | (1 << code) if value else self.keys & ~(1 << code)
+                elif kind == 3 and code in self.axes:
+                    self.axes[code][0] = value
+
+
+def _encode(pad, touch):
+    buttons = 0
+    for code, mask in _KEYS.items():
+        if pad.keys & (1 << code):
+            buttons |= mask
+    dx, dy = pad.axes[16][0], pad.axes[17][0]
+    buttons |= 0x1000 if dx < 0 else 0x800 if dx > 0 else 0
+    buttons |= 0x2000 if dy < 0 else 0x400 if dy > 0 else 0
+    lx, ly, rx, ry = (_scale(pad.axes[i]) for i in (0, 1, 3, 4))
+    lt, rt = (_scale(pad.axes[i], True) for i in (2, 5))
+    if lt >= 250:
+        buttons |= 0x08000000
+    if rt >= 250:
+        buttons |= 0x00800000
+    x = y = pressure = 0
+    if touch and touch.keys & (1 << 0x14A):  # BTN_TOUCH
+        buttons |= 0x00200000
+        x, y = _scale(touch.axes[0]), min(32767, -_scale(touch.axes[1]))
+        pressure = 8192  # evdev target exposes contact but no force axis
+    if touch and touch.keys & (1 << 0x110):  # BTN_LEFT
+        buttons |= 0x00400000
+        pressure = 32767
+    return _STATE.pack(buttons, lx, min(32767, -ly), rx, min(32767, -ry),
+                       lt, rt, 0, 0, x, y, 0, pressure, 0, 0, 0, 0, 0, 0)
+
+
+class Pad:
+    def __init__(self, path):
+        self.path = path
+        self.stack = ExitStack()
+        self.guard = self.touch = self.hold = None
+        self.heartbeat = 0
+
+    def __enter__(self):
+        try:
+            if self.path.startswith("deck:"):
+                if self.path not in [d["path"] for d in devices()]:
+                    raise RuntimeError("Selected Steam Deck controller is unavailable")
+                from . import deck
+                return self.stack.enter_context(deck.Pad(self.path[5:]))
+            self.guard, (path, touch) = self.stack.enter_context(_watch(self.path))
+            if touch:
+                self.touch = _Evdev(self.stack, touch, touch=True)
+            self.pad = _Evdev(self.stack, path)
+            return self
+        except BaseException:
+            self.stack.close()
+            raise
+
+    def __exit__(self, *exc):
+        self.stack.close()
+
+    def read(self):
+        now = time.monotonic()
+        try:
+            if self.guard:
+                if self.guard.poll() is not None:
+                    raise RuntimeError("InputPlumber guard stopped")
+                if now >= self.heartbeat:
+                    os.write(self.guard.stdin.fileno(), b".")
+                    self.heartbeat = now + 1
+            self.pad.pump()
+            if self.touch:
+                self.touch.pump()
+        except OSError as exc:
+            raise RuntimeError("Controller disconnected") from exc
+        data = _encode(self.pad, self.touch)
+        if int.from_bytes(data[:4], "little") & _STICKS == _STICKS:
+            if self.hold is None:
+                self.hold = now
+            elif now - self.hold >= 2:
+                raise UserExit("Stopped by holding L3 + R3")
+        else:
+            self.hold = None
+        return data
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--guard"]:
+    try:
+        _guard(sys.argv[2])
+    except Exception as exc:
+        print(json.dumps(str(exc)), flush=True)
+        sys.exit(1)

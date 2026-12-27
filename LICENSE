@@ -1,15 +1,17 @@
-Couchside is dual-licensed by directory:
+Couchside is licensed by directory:
 
-  - Everything in this repository EXCEPT the app/ directory (the agent,
-    installer, brand assets, docs, and scripts) is licensed under the MIT
-    License below.
+  - The agent, installer, brand assets, docs, scripts and other files outside
+    app/ and virtual-controller/ are licensed under the MIT License below.
+  - The optional standalone SteamOS add-on in virtual-controller/ is licensed
+    under GNU AGPL version 3 only. See virtual-controller/LICENSE and
+    virtual-controller/NOTICE for attribution and source information.
   - The mobile app in app/ is SOURCE-AVAILABLE (not open source) under the
     PolyForm Noncommercial License 1.0.0. See app/LICENSE. You may read, audit,
     modify, and build the app for your own personal, noncommercial use, but you
     may not sell it or redistribute it commercially. The official builds on the
     App Store and Google Play are the paid, maintained distribution, sold by the
-    copyright holder (ETS3D LLC). Because the agent and protocol (everything
-    outside app/) are MIT, anyone is free to build their own independent client
+    copyright holder (ETS3D LLC). Because the agent and protocol are MIT,
+    anyone is free to build their own independent client
     against the Couchside agent.
 
 ---------------------------------------------------------------------------

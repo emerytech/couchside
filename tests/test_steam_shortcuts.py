@@ -131,11 +131,25 @@ def main():
     finally:
         fake.close()
 
+    controller = FakeSteam([entry(2444444444, "Couchside Virtual Controller",
+                                 '"/home/deck/.local/opt/couchside/wifi-pad/Wi-Fi Pad"')])
+    try:
+        check("the optional controller appears on Launch",
+              cs.discover_steam_shortcuts(), [{"id": "shortcut:2444444444",
+              "label": "Couchside Virtual Controller", "kind": "shortcut"}])
+        check("the controller launches through Steam's registered id",
+              cs._launcher_argv("shortcut:2444444444"),
+              ["steam", "steam://rungameid/%d" % cs._ss_gameid(2444444444)])
+    finally:
+        controller.close()
+
     print("degrade closed")
     empty = FakeSteam([])
     try:
         check("no shortcuts -> empty list, not an error",
               cs.discover_steam_shortcuts(), [])
+        check("a removed controller shortcut cannot be launched",
+              cs._launcher_argv("shortcut:2444444444"), None)
     finally:
         empty.close()
 
