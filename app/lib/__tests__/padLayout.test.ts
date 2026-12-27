@@ -76,6 +76,8 @@ const DEVICES: Device[] = [
   { name: 'iPhone 14 Pro', w: 852, h: 393, side: 59, bottom: 21 },
   { name: 'iPhone 14 Pro Max', w: 932, h: 430, side: 59, bottom: 21 },
   { name: 'iPhone 16 Pro Max', w: 956, h: 440, side: 62, bottom: 21 },
+  { name: 'iPhone Duo open', w: 951, h: 669, side: 84, bottom: 34 },
+  { name: 'iPhone Duo cover', w: 678, h: 466, side: 0, bottom: 34 },
   { name: 'Pixel 7', w: 892, h: 412, side: 0, bottom: 24 },
   // 336dp of play after the gesture bar. The spec's 340 floor would have shown
   // this phone the "turn it back" card; see MIN_SHORT_AXIS.
@@ -83,8 +85,7 @@ const DEVICES: Device[] = [
   { name: 'Razr 2023 (owner test device)', w: 917, h: 412, side: 0, bottom: 24 },
   { name: 'iPad mini', w: 1133, h: 744, side: 0, bottom: 20 },
   { name: 'iPad Pro 11"', w: 1194, h: 834, side: 0, bottom: 20 },
-  // The tightest thing that must still work: 16:9 — the narrowest real phone
-  // shape — at the exact short-axis floor. Both floors bind at once here, which
+  // 16:9 at the exact short-axis floor. Both floors nearly bind here, which
   // is why it is the case that exposes the EXIT-moat conflict.
   { name: 'floor 16:9 @ 326', w: 579, h: MIN_SHORT_AXIS, side: 0, bottom: 0, synthetic: true },
 ];
@@ -283,12 +284,11 @@ test('a short, near-square window is refused too', () => {
   assert.equal(l.ok === false && l.reason, 'too-narrow');
 });
 
-test('BOTH directions of the long-axis guard, at 16:9', () => {
-  const h = 400;
-  assert.equal(padLayout({ width: Math.ceil(h * 16 / 9), height: h }, noInsets).ok, true,
-    '16:9 is the narrowest real phone shape and must render');
-  assert.equal(padLayout({ width: Math.floor(h * 1.7), height: h }, noInsets).ok, false,
-    'narrower than 16:9 must refuse');
+test('the long-axis guard fits a folded display until targets would be too small', () => {
+  assert.equal(ok(padLayout({ width: 712, height: 400 }, noInsets)).u, 4);
+  assert.equal(ok(padLayout({ width: 680, height: 400 }, noInsets)).u, 680 / 176);
+  assert.equal(padLayout({ width: 574, height: 466 }, noInsets).ok, true);
+  assert.equal(padLayout({ width: 574, height: 466 }, { ...noInsets, right: 1 }).ok, false);
 });
 
 // ---------- Controls: inputs whose answer is known in advance ----------

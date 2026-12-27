@@ -10,6 +10,7 @@ import { TabSwipeContext } from './TabSwipeContext';
 import { swipeDestination, blockTabSwipe, resetTabSwipe, isTabSwipeBlocked } from '@/lib/tabSwipe';
 import { hapticSelection } from '@/lib/haptics';
 import { useIsFocused } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MotionActivityContext, useReducedMotion } from '@/lib/skin/motion';
 import { Animated, AppState, PanResponder, Platform, TextInput, StyleSheet, Text, View } from 'react-native';
 
@@ -24,6 +25,7 @@ import type { Palette } from '@/lib/theme';
 
 export function TabScreen({ children }: { children: React.ReactNode }) {
   const styles = useThemedStyles(makeStyles);
+  const insets = useSafeAreaInsets();
   const focused = useIsFocused();
   const reducedMotion = useReducedMotion();
   const opacity = useRef(new Animated.Value(1)).current;
@@ -86,17 +88,22 @@ export function TabScreen({ children }: { children: React.ReactNode }) {
     <BoxConnectionProvider immersive={immersive}>
     <View style={styles.root}>
       {!immersive && <BoxSwitcher />}
-      {/* Near the end of the trial only, and never on Setup (which already
-          carries the permanent unlock row). Self-hides otherwise. */}
-      {!immersive && <TrialNudge />}
-      {/* Update onboarding stays out of every live controller/remote surface. */}
-      {!immersive && (current === 'index' || current === 'setup') && <AirMouseUpdateCard />}
-      <Animated.View style={[styles.body, { opacity }]} {...pan.panHandlers}>{children}</Animated.View>
-      {IS_BETA_BUILD && !immersive && (
-        <View pointerEvents="none" style={styles.betaBadge}>
-          <Text style={styles.betaText}>BETA</Text>
-        </View>
-      )}
+      {/* iPhone Duo can put the status bar on the side. The header and
+          immersive controller already position themselves inside the insets. */}
+      <View style={[styles.body, Platform.OS === 'ios' && !immersive &&
+        { marginLeft: insets.left, marginRight: insets.right }]}>
+        {/* Near the end of the trial only, and never on Setup (which already
+            carries the permanent unlock row). Self-hides otherwise. */}
+        {!immersive && <TrialNudge />}
+        {/* Update onboarding stays out of every live controller/remote surface. */}
+        {!immersive && (current === 'index' || current === 'setup') && <AirMouseUpdateCard />}
+        <Animated.View style={[styles.body, { opacity }]} {...pan.panHandlers}>{children}</Animated.View>
+        {IS_BETA_BUILD && !immersive && (
+          <View pointerEvents="none" style={styles.betaBadge}>
+            <Text style={styles.betaText}>BETA</Text>
+          </View>
+        )}
+      </View>
     </View>
     </BoxConnectionProvider>
     </MotionActivityContext.Provider>

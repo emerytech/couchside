@@ -119,7 +119,8 @@ export default function Onboarding() {
     <>
       <Stack.Screen options={{ headerShown: false }} />
       {replayingIntro && <SplashIntro replay onFinish={finishIntro} />}
-      <View style={[styles.screen, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8 }]}>
+      <View style={[styles.screen, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8,
+        paddingLeft: 27 + insets.left, paddingRight: 27 + insets.right }]}>
         {step !== FIRST_STEP && <Pressable
           onPress={() => { hapticSelection(); const previous = backFrom(step); if (previous) setStep(previous); }}
           accessibilityRole="button" accessibilityLabel="Back to previous setup step"
@@ -283,7 +284,7 @@ export default function Onboarding() {
 
 const makeStyles = (t: Palette) =>
   StyleSheet.create({
-    screen: { flex: 1, backgroundColor: t.bg, paddingHorizontal: 27 },
+    screen: { flex: 1, backgroundColor: t.bg },
     progressHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10, marginBottom: 12 },
     brandLogo: { width: 26, height: 26 },
     progressText: { color: t.textDim, fontSize: 12, flex: 1 },

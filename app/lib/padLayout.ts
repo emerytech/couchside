@@ -22,8 +22,8 @@ import { GAME_PADS, type GamePadId } from './gamePadCatalog.ts';
  *
  * THREE RULES, and every one of them is load-bearing:
  *
- *  1. NO extent may reference `play.w`. Every width, height, radius, gap and
- *     margin below is `k * U`, where U is 1% of the usable SHORT axis. Sizing
+ *  1. Every width, height, radius, gap and margin below is `k * U`, where
+ *     U is at most 1% of the usable short axis and fits both axes. Sizing
  *     one extent off width and its sibling off height is how circles become
  *     ellipses on a different phone — Steam Link ships that bug and its own
  *     guide admits it. In React Native the same mistake wears a percentage
@@ -76,7 +76,7 @@ export type PadLayout =
       ok: true;
       /** The usable rect: window minus insets, counted once. */
       play: Rect;
-      /** 1% of the usable short axis, capped at 4.3. */
+      /** Shared scale, capped at 4.3 and constrained by both usable axes. */
       u: number;
       nodes: PadNode[];
       byId: Record<PadNodeId, PadNode>;
@@ -117,11 +117,8 @@ export const MIN_SHORT_AXIS = 326;
  *     this floor. 176 is kept rather than lowered: the slack is margin, and
  *     the movement table's NAV needs it.
  *
- * 16:9 — the narrowest real phone shape — is 177.6U, so this admits every real
- * device and refuses only genuinely narrow windows (Android split-screen and
- * free-form, which is exactly where refusing is right).
- *
- * NOT in the original spec, which derived its floor from the short axis alone.
+ * A folded Duo in landscape is closer to square than 16:9. Limit the
+ * shared scale by the available width before refusing a narrow window.
  */
 export const MIN_LONG_AXIS_U = 176;
 
@@ -524,12 +521,12 @@ function buildLayout(
   if (short < MIN_SHORT_AXIS)
     return { ok: false, reason: orientation === 'landscape' ? 'too-short' : 'too-narrow' };
 
-  // U caps at 4.3 so a tablet gets a BIGGER EMPTY MIDDLE rather than
-  // comic-book buttons — the clusters stay thumb-sized and move apart.
-  const u = Math.min(short, 430) / 100;
-
+  // A foldable can have plenty of height but too little width for controls
+  // sized by height alone. Fit the entire table uniformly. Keep both the
+  // tablet cap and the minimum scale that guarantees 44pt touch targets.
   const longFloor = orientation === 'landscape' ? MIN_LONG_AXIS_U : VMIN_LONG_AXIS_U;
-  if (long / u < longFloor)
+  const u = Math.min(short / 100, 4.3, long / longFloor);
+  if (u < MIN_SHORT_AXIS / 100)
     return { ok: false, reason: orientation === 'landscape' ? 'too-narrow' : 'too-short' };
 
   const centreX = play.x + play.w / 2;

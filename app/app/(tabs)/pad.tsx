@@ -691,7 +691,9 @@ function KeyboardBar({ autoOpenSignal, onText, onBackspace, onEnter, onSwipeMode
 
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const { width: barWidth, fontScale } = useWindowDimensions();
+  const { width: windowWidth, fontScale } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const barWidth = windowWidth - insets.left - insets.right;
   const compactKeyboard = barWidth < 400 || barWidth / fontScale < 360;
   const searchSide = usePref('searchButtonSide');
   const searchBtn = (
@@ -976,6 +978,9 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
   const compactPad = padHeight !== undefined && padHeight < COMPACT_PAD_HEIGHT;
   const portraitButton = { width: portrait.button, height: portrait.button };
   const landscape = width > height;
+  // The Duo's regular-width inner display ignores orientation locks.
+  // Keep its portrait controls available until the window actually turns.
+  const turnByHand = Platform.OS === 'ios' && !Platform.isPad && width >= 600 && !landscape;
   // Landscape "laptop mode" (opt-out pref, default on): the pointer/keyboard
   // surfaces — everything that is NOT the gamepad, move, or the phone-local note
   // — turn into a trackpad + mini-QWERTY when the phone is held sideways, instead
@@ -2263,7 +2268,9 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
               </Text>
               <Text style={{ color: t.textDim, textAlign: 'center' }}>
                 {ownsElsewhere ? 'Request control to use this controller.' : inputBlocked != null && status === 'connected' && !stale
-                  ? inputBlocked : 'Reconnect before using the pad. Exit is still available above.'}
+                  ? inputBlocked : openModePicker && mode === 'gamepad'
+                    ? 'Reconnect to use the pad, or tap MODE to exit full screen.'
+                    : 'Reconnect before using the pad. Exit is still available above.'}
               </Text>
               {!(status === 'connected' && !stale && inputBlocked != null) && (
                 <Pressable onPress={retry} accessibilityRole="button" style={{ padding: 12, alignItems: 'center' }}>
@@ -2672,7 +2679,11 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
             <PadButton label="LT" {...trig('lt')} style={styles.shoulderBtn} />
             <PadButton label="LB" {...btn('lb')} style={styles.shoulderBtn} />
             <View style={[styles.topSpacer, { justifyContent: 'center' }]}>
-              {Platform.OS !== 'web' && portraitRotateFits(width - insets.left - insets.right) && (
+              {turnByHand ? (
+                <Text style={{ textAlign: 'center', color: t.textDim, fontSize: 13 }}>
+                  Turn sideways for full screen
+                </Text>
+              ) : Platform.OS !== 'web' && portraitRotateFits(width - insets.left - insets.right) && (
                 <Pressable onPress={rotateToPad} accessibilityRole="button"
                   accessibilityLabel="Rotate to full-screen pad"
                   accessibilityHint="Opens the horizontal controller without turning the phone. Use Auto to follow the phone again."

@@ -2,7 +2,8 @@ import { TabGlyph } from '@/components/ControlMotion';
 import { PadGuidanceContext } from '@/components/PadGuidanceContext';
 import { TabSwipeContext } from '@/components/TabSwipeContext';
 import { useLicenseActivation } from '@/hooks/useLicenseActivation';
-import { View, type ColorValue } from 'react-native';
+import { Platform, View, type ColorValue } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, Tabs, useSegments, useRootNavigationState } from 'expo-router';
 import { currentStep, isFinalStep, tourLink } from '@/lib/tour';
@@ -40,6 +41,7 @@ export const unstable_settings = {
 
 export default function TabLayout() {
   const t = useTheme();
+  const insets = useSafeAreaInsets();
   const navigationReady = !!useRootNavigationState()?.key;
   const activation = useLicenseActivation();
   const { boxes, lockedBoxCount, activeBox, ready } = useBoxes();
@@ -301,6 +303,11 @@ export default function TabLayout() {
           : {
               backgroundColor: t.tabBar,
               borderTopColor: t.tabBarBorder,
+              // The default bar reserves the larger inset on both sides.
+              // On the folded Duo the status area takes up just one edge.
+              ...(Platform.OS === 'ios' && insets.left !== insets.right && {
+                paddingLeft: insets.left, paddingRight: insets.right,
+              }),
             },
         sceneStyle: { backgroundColor: t.bg },
       }}>
