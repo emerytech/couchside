@@ -10,6 +10,7 @@ export type PuckPairPlan = {
 };
 export type PuckResult = Partial<PuckInfo & PuckPairPlan> & {
   ok: boolean; error?: string; message?: string;
+  expected_serial?: string;
   devices?: PairingDevice[]; notices?: string[];
   responses?: number; active_samples?: number; usb_ok?: boolean; wireless_ok?: boolean;
 };

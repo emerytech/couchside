@@ -296,7 +296,7 @@ export type BoxCaps = {
 /** One Setup → Utilities helper + its live state, from GET /api/utilities.
  *  `state` is per-utility (openpuck: 'board_ready' | 'puck_present' | 'no_board';
  *  cec: 'enabled' | 'needs_enable' | 'no_adapter'). */
-export type Utility = { id: string; state: string; label: string; description: string };
+export type Utility = { id: string; state: string; label: string; description: string; serial_guard?: boolean };
 
 /** GET /api/utilities/openpuck/latest — the OpenPuck fork's newest release vs the
  *  build the box pins, for the opt-in "check for newer firmware" control. Read-only;
@@ -2841,14 +2841,22 @@ export const api = {
        * tenant — agents that ignore the query are unaffected.
        */
       op?: 'install' | 'uninstall';
+      /** Inspected OpenPuck only. This is a USB serial, never an image path. */
+      expected_serial?: string;
     },
-  ): Promise<ActionResult & DeckyRunResult> {
+  ): Promise<ActionResult & DeckyRunResult & { verified_serial?: string }> {
     // `variant` is an allowlisted enum the agent validates (pinned | latest); it is
     // sent only for openpuck's opt-in "flash newer" and defaults to pinned server-
     // side when omitted, so old agents (which ignore the query) keep working.
     const params: string[] = [];
     if (variant) params.push(`variant=${encodeURIComponent(variant)}`);
     if (opts?.op) params.push(`op=${encodeURIComponent(opts.op)}`);
+    if (opts?.expected_serial !== undefined) {
+      if (id !== 'openpuck' || typeof opts.expected_serial !== 'string' || !/^[A-Z0-9]{1,16}$/.test(opts.expected_serial)) {
+        throw new Error('Invalid receiver serial.');
+      }
+      params.push(`expected_serial=${encodeURIComponent(opts.expected_serial)}`);
+    }
     const q = params.length ? `?${params.join('&')}` : '';
     return request<ActionResult & DeckyRunResult>(
       settings, `/api/utilities/${encodeURIComponent(id)}/run${q}`,

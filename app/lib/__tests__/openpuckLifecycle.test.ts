@@ -4,6 +4,8 @@ import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { pairingKey, patchBox } from '../boxConn.ts';
+import { puckTarget, replacePuckTarget, subscribePuckTargets } from '../openpuckFlash.ts';
+import { keepPuckFlashResult } from '../openpuck.ts';
 
 // As in usePoll.test.ts, exercise the shipped hooks with deferred responses
 // before React/Expo dependencies are available in CI. Stop before the JSX.
@@ -81,14 +83,15 @@ function harness(advanced: boolean) {
       effects[i] = { deps, cleanup: setup() };
     },
   });
-  function draw(next = settings, active = true) {
+  function draw(next = settings, active = true, extras: object = {}) {
     settings = next;
     r = s = e = 0;
-    return render({ busy: !!busy.owner(), beginDeviceOperation: busy.begin, active, flashing: false });
+    return render({ busy: !!busy.owner(), beginDeviceOperation: busy.begin, active, flashing: false, ...extras });
   }
   return {
     draw, owner: busy.owner,
     read: () => draw().run(advanced ? undefined : 'inspect'),
+    replies,
     finish: (serial: string) => replies.shift()!({ ok: true, serial, devices: [{ id: 'rx', serial }], confirmation: 'fixture' }),
   };
 }
@@ -133,4 +136,146 @@ test('leaving Advanced pairing releases its read while the reply is still pendin
   h.finish('inactive');
   await pending;
   assert.equal(h.draw(box, true).serial, undefined);
+});
+
+test('an older service cannot reboot the receiver, and only the inspected serial is reserved', async () => {
+  const h = harness(false);
+  const reading = h.read();
+  h.finish('RX1');
+  await reading;
+  await h.draw().run('bootloader');
+  assert.equal(h.replies.length, 0);
+  let expected, ack;
+  const request = h.draw(updated, true, {
+    serialGuard: true,
+    beginBootloader: (value: string) => {
+      expected = value;
+      return (serial: string) => { ack = serial; };
+    },
+  }).run('bootloader');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(expected, 'RX1');
+  h.draw(switched);
+  h.replies.shift()!({ ok: true, expected_serial: 'RX1' });
+  await request;
+  assert.equal(ack, 'RX1');
+  assert.equal(h.draw().serial, undefined);
+});
+
+// Run the real mutation and probe callbacks without React Native. The target
+// store is shared just as it is by Actions and Setup, not by different hosts.
+function firmware(boxKey: string, guard = true) {
+  const target = puckTarget(boxKey);
+  const receiver = { id: 'openpuck', state: 'board_ready', serial_guard: guard };
+  const calls: { variant: string; expected?: string }[] = [];
+  const probes: ((value: object) => void)[] = [];
+  const lastUtils = { current: [receiver] };
+  let result: object = {}, successes = 0;
+  const code = [
+    between(utilities, 'const refresh = useCallback(async () => {', 'useEffect(() => {'),
+    between(utilities, 'const beginBootloader =', '// While auto-flash is on'),
+    '({ beginBootloader, doFlash, refresh, cancelTarget })',
+  ].join('\n');
+  const noop = () => {};
+  const controls = runInNewContext(stripTypeScriptTypes(code), {
+    target, boxKey, replacePuckTarget, puckTarget, readTarget: () => puckTarget(boxKey),
+    targetBusy: target?.stage === 'entering' || target?.stage === 'flashing',
+    keepPuckFlashResult, settings: {}, live: { current: true }, lastUtils,
+    probes: { current: { issued: 0, applied: 0, boxKey } }, probedTarget: target,
+    useCallback: (fn: Function) => fn, confirm: () => true, setTimeout: noop, setBusy: noop,
+    setNote: noop, setFlashedCount: noop, setProbedTarget: noop, setUtils: noop, setProbed: noop,
+    hapticLight: noop, hapticSuccess: () => successes++, hapticWarning: noop,
+    api: {
+      utilities: () => new Promise(resolve => probes.push(resolve)),
+      runUtility: (_: unknown, id: string, variant: string, opts?: { expected_serial: string }) => {
+        assert.equal(id, 'openpuck');
+        calls.push({ variant, expected: opts?.expected_serial });
+        return result;
+      },
+    },
+  });
+  return { ...controls, calls, probes, lastUtils, respond: (r: object) => { result = r; }, successes: () => successes };
+}
+
+test('both tabs block batch and stale consent until the same receiver is verified', async () => {
+  const host = 'fixture-1';
+  const setup = firmware(host), actions = firmware(host);
+  const observed: string[] = [];
+  const stop = subscribePuckTargets(() => observed.push(puckTarget(host)?.stage ?? 'idle'));
+  const finish = setup.beginBootloader('RX1');
+  assert.equal(actions.beginBootloader('RX2'), null);
+  await actions.doFlash('pinned', { silent: true });
+  finish('RX1');
+  await actions.doFlash('latest');
+  assert.equal(actions.calls.length, 0);
+  assert.equal(puckTarget('fixture-2'), null);
+  const ready = firmware(host);
+  await ready.doFlash('pinned', { silent: true });
+  assert.equal(ready.calls.length, 0);
+  ready.respond({ ok: true, verified_serial: 'RX2' });
+  await ready.doFlash('latest');
+  assert.equal(ready.successes(), 0);
+  assert.equal(puckTarget(host)?.serial, 'RX1');
+  assert.deepEqual(ready.calls, [{ variant: 'latest', expected: 'RX1' }]);
+  const retry = firmware(host);
+  retry.respond({ ok: true, verified_serial: 'RX1' });
+  await retry.doFlash('pinned');
+  assert.deepEqual(retry.calls, [{ variant: 'pinned', expected: 'RX1' }]);
+  assert.equal(retry.successes(), 1);
+  assert.equal(puckTarget(host), null);
+  stop();
+  assert.deepEqual(observed, ['entering', 'ready', 'flashing', 'ready', 'flashing', 'idle']);
+});
+
+test('missing or mismatched acknowledgements remain blocked until explicit cancellation', async () => {
+  const host = 'fixture-3';
+  for (const ack of [undefined, 'RX2']) {
+    firmware(host).beginBootloader('RX1')(ack);
+    const blocked = firmware(host);
+    await blocked.doFlash('latest');
+    assert.equal(blocked.calls.length, 0);
+    assert.equal(puckTarget(host)?.stage, 'unconfirmed');
+    await blocked.cancelTarget();
+    assert.equal(puckTarget(host), null);
+  }
+  assert.equal(firmware(host, false).beginBootloader('RX1'), null);
+  firmware(host).beginBootloader('RX1')('RX1');
+  const downgraded = firmware(host, false);
+  await downgraded.doFlash('pinned');
+  assert.equal(downgraded.calls.length, 0);
+  await downgraded.cancelTarget();
+});
+
+test('a stale probe cannot replace a later state or cross into a new handoff', async () => {
+  const host = 'fixture-4', page = firmware(host);
+  const older = page.refresh(), newer = page.refresh(), before = page.refresh();
+  const respond = (index: number, state: string) =>
+    page.probes[index]({ utilities: [{ id: 'openpuck', serial_guard: true, state }] });
+  respond(1, 'puck_present');
+  await newer;
+  respond(0, 'board_ready');
+  await older;
+  assert.equal(page.lastUtils.current[0].state, 'puck_present');
+  page.beginBootloader('RX1')('RX1');
+  respond(2, 'board_ready');
+  await before;
+  assert.equal(page.lastUtils.current[0].state, 'puck_present');
+  await firmware(host).cancelTarget();
+});
+
+test('targeted firmware uses only an allowlisted serial on the existing flash route', () => {
+  const api = readFileSync(new URL('../api.ts', import.meta.url), 'utf8');
+  const code = '({' + between(api, '  runUtility(\n', '\n  /**') + '})';
+  const { runUtility } = runInNewContext(stripTypeScriptTypes(code), {
+    request: (_: unknown, path: string, opts: { method: string }) => opts.method + ' ' + path,
+  });
+  for (const v of ['pinned', 'latest']) {
+    const base = 'POST /api/utilities/openpuck/run?variant=' + v;
+    assert.equal(runUtility({}, 'openpuck', v, { expected_serial: 'RX1' }), base + '&expected_serial=RX1');
+    assert.equal(runUtility({}, 'openpuck', v), base);
+  }
+  for (const bad of ['', '../image', 'https://example.com', 'X&variant=latest', 'X'.repeat(17)]) {
+    assert.throws(() => runUtility({}, 'openpuck', 'pinned', { expected_serial: bad }));
+  }
+  assert.equal(runUtility({}, 'decky', undefined, { op: 'install' }), 'POST /api/utilities/decky/run?op=install');
 });

@@ -10,9 +10,11 @@ import { useConfirm } from './ConfirmDialog';
 
 /** Adds device operations inside the existing Utilities card. Firmware selection,
  * download, flash, batch mode and upstream configurator remain in that card. */
-export function OpenpuckDeviceTools({ busy, flashing, beginDeviceOperation, latest, afterBootloader, children, autoflash }: {
+export function OpenpuckDeviceTools({ busy, flashing, beginDeviceOperation, latest, serialGuard, targeted, beginBootloader, children, autoflash }: {
   busy: boolean; flashing: boolean; beginDeviceOperation: () => () => void;
-  latest: OpenpuckLatest | null; afterBootloader: () => void; children: ReactNode; autoflash: boolean;
+  latest: OpenpuckLatest | null; children: ReactNode; autoflash: boolean;
+  serialGuard: boolean; targeted: boolean;
+  beginBootloader: (serial: string) => ((acknowledged?: string) => void) | null;
 }) {
   const { settings, boxKey } = useSettings();
   const t = useTheme(), confirm = useConfirm();
@@ -39,30 +41,42 @@ export function OpenpuckDeviceTools({ busy, flashing, beginDeviceOperation, late
   async function run(op: 'inspect' | 'test' | 'prepare_pair' | 'pair' | 'bootloader') {
     if (pending.current || busy || (op !== 'inspect' && !info)) return;
     if (op === 'pair' && !plan) return;
+    if (op === 'bootloader' && (!serialGuard || targeted || autoflash || !info?.serial)) return;
     const turn = epoch.current;
     if ((op === 'pair' || op === 'bootloader') && !await confirm({
       title: op === 'pair' ? 'Pair these devices?' : 'Enter firmware update mode?',
       message: op === 'pair'
         ? `Controller ${plan!.controller_serial} → puck ${plan!.puck_serial}. Keep both connected by USB and close Steam. Other pairings are preserved.`
-        : 'The puck will disconnect and appear as NICENANO. Mount it if prompted, then choose Flash receiver or Flash newest in this card.',
+        : `Receiver ${info!.serial} will disconnect and appear as NICENANO. Mount it if prompted, then choose Flash receiver or Flash newest in this card.`,
       confirmText: op === 'pair' ? 'Pair controller' : 'Enter bootloader',
     })) return;
     if (turn !== epoch.current || pending.current) return;
+    const afterBootloader = op === 'bootloader' ? beginBootloader(info!.serial) : null;
+    if (op === 'bootloader' && !afterBootloader) return;
+    let acknowledged: string | undefined;
     const release = beginDeviceOperation();
     pending.current = release;
     setMessage(op === 'test' ? 'Checking for 10 seconds. Keep the controller on and move its sticks.' : 'Working…');
     try {
       const body = op === 'inspect' ? {} : op === 'pair' ? { confirmation: plan!.confirmation } : { serial: info!.serial };
       const r = await api.openpuckDevice(settings, op, body);
+      if (op === 'bootloader' && r?.ok) acknowledged = r.expected_serial;
       if (turn !== epoch.current) return;
       if (!r) { setMessage('Update the Couchside service for device information and pairing. Existing flashing remains available.'); return; }
       if (!r.ok) { setPlan(null); if (op === 'inspect' || op === 'test') setInfo(null); setMessage(r.error || 'Operation incomplete.'); return; }
       if (op === 'inspect') { setInfo(r as PuckInfo); setPlan(null); setMessage('Live snapshot read. Inspect again to refresh.'); }
       else if (op === 'prepare_pair') { setPlan(r as PuckPairPlan); setMessage(`Ready: ${r.controller_serial} → ${r.puck_serial}. Puck slot ${r.puck_slot}; controller slot ${r.controller_slot}. Confirm within ${r.expires_in} seconds.`); }
       else if (op === 'test') setMessage(puckCheckMessage(r));
-      else { setPlan(null); setInfo(null); setMessage(r.message || 'Complete.'); if (op === 'bootloader') afterBootloader(); }
+      else {
+        setPlan(null); setInfo(null);
+        setMessage(op === 'bootloader' && acknowledged !== info!.serial
+          ? 'The computer did not confirm this receiver. Cancel the update and inspect again.'
+          : r.message || 'Complete.');
+      }
     } catch { if (turn === epoch.current) { setPlan(null); setInfo(null); setMessage('Could not confirm completion. Reconnect and inspect before retrying; no pass recorded.'); } }
     finally {
+      // Settle the original box's reservation even if the user changed tabs or computers.
+      afterBootloader?.(acknowledged);
       if (pending.current === release) { pending.current = null; release(); }
     }
   }
@@ -114,7 +128,9 @@ export function OpenpuckDeviceTools({ busy, flashing, beginDeviceOperation, late
           onChange={() => { setInfo(null); setPlan(null); setMessage('Inspect again for a new device snapshot.'); }} />)}
     </>}
     {panel('firmware', 'Firmware & updates', 'download-outline', <>
-      {info && !autoflash && button('Enter bootloader for update or reinstall', 'bootloader')}
+      {info && !autoflash && !targeted && (serialGuard
+        ? button('Enter bootloader for update or reinstall', 'bootloader')
+        : <Text style={{ color: t.textFaint, fontSize: 12 }}>Update the Couchside service to put this receiver in update mode safely.</Text>)}
       {children}
     </>)}
     {section !== 'advanced' && !!message && !flashing && <Text accessibilityLiveRegion="polite" style={{ color: t.textFaint, fontSize: 12, lineHeight: 17, marginTop: 8 }}>{message}</Text>}
