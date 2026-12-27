@@ -214,7 +214,8 @@ def test_pair_commit_and_partial_failure():
                 state['hid_writes'].clear()
                 writes = list(state['writes'])
                 assert m._op_action('pair', {'confirmation': prepared['confirmation']})[1]['ok']
-                assert state['writes'] == writes and state['hid_writes'] == [b'user/wireless_transport']
+                assert state['writes'] == writes + [bytes([0x0e, 0xff])]
+                assert state['hid_writes'] == [b'user/wireless_transport']
                 # A change after preview is refused before any mutation.
                 _, prepared = m._op_action('prepare_pair', {'serial': 'PUCK'})
                 state['controller'][1] = b'12345678OTHER'.ljust(24, b'\0')

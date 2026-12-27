@@ -18508,8 +18508,9 @@ def _op_pair(token):
         expected[plan['controller_slot']] = {'slot': plan['controller_slot'], 'used': True, 'record': plan['controller_record']}
         if _op_controller_bonds(hid) != expected:
             raise OSError('Controller pairing slots changed unexpectedly.')
-        if fresh:
-            usb.transfer(bytes([0x0e, 0xff]))
+        # A retry may see bonds staged in RAM just before an interrupted commit.
+        # Persist the verified table and reboot even when no slot needed writing.
+        usb.transfer(bytes([0x0e, 0xff]))
         try:
             hid.command(0x95, bytes([0x52, 0xaf, 0x27, 0xa4]))
         except OSError:
