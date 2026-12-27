@@ -83,8 +83,15 @@ function BoxUtilities({ caps, context = 'setup' }: UtilitiesProps) {
   const confirm = useConfirm();
   const { settings } = useSettings();
   const [utils, setUtils] = useState<Utility[] | null>(null);
-  const [busy, setBusy] = useState<'device' | 'flash' | null>(null);
+  // A late completion may only release its own operation, never a newer one.
+  const [busy, setBusy] = useState<symbol | 'flash' | null>(null);
   const [note, setNote] = useState<Record<string, { tone: 'ok' | 'err' | 'info'; msg: string }>>({});
+  const beginDeviceOperation = useCallback(() => {
+    const owner = Symbol();
+    setBusy(owner);
+    setNote(n => { const c = { ...n }; delete c.openpuck; return c; });
+    return () => setBusy(current => current === owner ? null : current);
+  }, []);
   // Opt-in "check for newer firmware": null = not checked, then the box's answer.
   const [latest, setLatest] = useState<OpenpuckLatest | null>(null);
   const [checking, setChecking] = useState(false);
@@ -138,7 +145,8 @@ function BoxUtilities({ caps, context = 'setup' }: UtilitiesProps) {
 
   useEffect(() => {
     live.current = true;
-    setLatest(null);
+    // The keyed BoxUtilities mount resets firmware results on a pairing change.
+    // A same-box metadata refresh must preserve the user's release comparison.
     setProbed(false); // a new box (or a caps flip) re-probes from scratch
     if (!canProbe) { setUtils(null); return; }
     void refresh();
@@ -551,10 +559,7 @@ function BoxUtilities({ caps, context = 'setup' }: UtilitiesProps) {
               {u.id === 'decky' ? renderDecky() : null}
               {u.id === 'openpuck' ? <OpenpuckDeviceTools
                 busy={running} flashing={busy === 'flash'} latest={latest} autoflash={autoflash}
-                setBusy={(value) => {
-                  if (value) setNote(n => { const c = { ...n }; delete c.openpuck; return c; });
-                  setBusy(value ? 'device' : null);
-                }}
+                beginDeviceOperation={beginDeviceOperation}
                 afterBootloader={() => { void refresh(); setTimeout(() => { void refresh(); }, 3000); }}
               >
               {/* Manual flash — hidden while auto-flash is armed (it fires on

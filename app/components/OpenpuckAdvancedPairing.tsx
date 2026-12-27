@@ -18,10 +18,10 @@ const describe = (v: Selection) => pairingDeviceLabel(v.device) + ' · ' + pairi
 // A wireless device ID names the receiver slot, which can change controllers.
 const deviceKey = (d: PairingDevice) => d.id + ':' + d.serial;
 
-export function AdvancedPairing({ busy, setBusy, active, onChange }: {
-  busy: boolean; setBusy: (v: boolean) => void; active: boolean; onChange: () => void;
+export function AdvancedPairing({ busy, beginDeviceOperation, active, onChange }: {
+  busy: boolean; beginDeviceOperation: () => () => void; active: boolean; onChange: () => void;
 }) {
-  const t = useTheme(), confirm = useConfirm(), { settings } = useSettings();
+  const t = useTheme(), confirm = useConfirm(), { settings, boxKey } = useSettings();
   const [devices, setDevices] = useState<PairingDevice[]>([]);
   const [expanded, setExpanded] = useState<string[]>([]);
   const [message, setMessage] = useState('');
@@ -30,14 +30,19 @@ export function AdvancedPairing({ busy, setBusy, active, onChange }: {
   const [controller, setController] = useState<Selection | null>(null);
   const [name, setName] = useState('');
   const token = useRef(''), pending = useRef(false), epoch = useRef(0);
+  const release = useRef<(() => void) | null>(null);
   function clear() {
     token.current = '';
     setDevices([]); setEdit(null); setReceiver(null); setController(null); setName('');
   }
   useEffect(() => {
     clear(); setExpanded([]); setMessage('');
-    return () => { epoch.current++; token.current = ''; };
-  }, [active, settings]);
+    return () => {
+      epoch.current++; token.current = ''; pending.current = false;
+      release.current?.();
+      release.current = null;
+    };
+  }, [active, boxKey]);
 
   async function run(change?: PairingEdit, prompt?: string) {
     if (!active || pending.current || busy) return;
@@ -48,9 +53,9 @@ export function AdvancedPairing({ busy, setBusy, active, onChange }: {
       title: change.action === 'forget' ? 'Forget this pairing?' : 'Confirm pairing change',
       message: prompt, confirmText: change.action === 'forget' ? 'Forget slot' : 'Confirm',
       destructive: change.action === 'forget',
-    })) { pending.current = false; return; }
-    if (turn !== epoch.current) { pending.current = false; return; }
-    setBusy(true); clear();
+    })) { if (turn === epoch.current) pending.current = false; return; }
+    if (turn !== epoch.current) return;
+    release.current = beginDeviceOperation(); clear();
     let saved = '';
     try {
       if (change) {
@@ -80,8 +85,11 @@ export function AdvancedPairing({ busy, setBusy, active, onChange }: {
       else if (e instanceof ApiError && e.status === 409) setMessage('A device operation is in progress. Try again shortly.');
       else setMessage('Could not verify the result. Reconnect and read the slots before retrying.');
     } finally {
-      pending.current = false;
-      if (turn === epoch.current) setBusy(false);
+      if (turn === epoch.current) {
+        pending.current = false;
+        release.current?.();
+        release.current = null;
+      }
     }
   }
   function canPair(device: PairingDevice) {

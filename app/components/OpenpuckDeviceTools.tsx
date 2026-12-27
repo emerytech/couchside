@@ -10,18 +10,18 @@ import { useConfirm } from './ConfirmDialog';
 
 /** Adds device operations inside the existing Utilities card. Firmware selection,
  * download, flash, batch mode and upstream configurator remain in that card. */
-export function OpenpuckDeviceTools({ busy, flashing, setBusy, latest, afterBootloader, children, autoflash }: {
-  busy: boolean; flashing: boolean; setBusy: (value: boolean) => void;
+export function OpenpuckDeviceTools({ busy, flashing, beginDeviceOperation, latest, afterBootloader, children, autoflash }: {
+  busy: boolean; flashing: boolean; beginDeviceOperation: () => () => void;
   latest: OpenpuckLatest | null; afterBootloader: () => void; children: ReactNode; autoflash: boolean;
 }) {
-  const { settings } = useSettings();
+  const { settings, boxKey } = useSettings();
   const t = useTheme(), confirm = useConfirm();
   const [info, setInfo] = useState<PuckInfo | null>(null);
   const [plan, setPlan] = useState<PuckPairPlan | null>(null);
   const [message, setMessage] = useState('Connect your puck to this computer, then inspect it.');
   const [section, setSection] = useState<string | null>(null);
   const epoch = useRef(0);
-  const pending = useRef(false);
+  const pending = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (flashing) {
       // The firmware controls now own progress and the final result.
@@ -29,9 +29,13 @@ export function OpenpuckDeviceTools({ busy, flashing, setBusy, latest, afterBoot
     }
   }, [flashing]);
   useEffect(() => {
-    epoch.current++; setInfo(null); setPlan(null);
-    return () => { epoch.current++; };
-  }, [settings]);
+    setInfo(null); setPlan(null);
+    return () => {
+      epoch.current++;
+      pending.current?.();
+      pending.current = null;
+    };
+  }, [boxKey]);
   async function run(op: 'inspect' | 'test' | 'prepare_pair' | 'pair' | 'bootloader') {
     if (pending.current || busy || (op !== 'inspect' && !info)) return;
     if (op === 'pair' && !plan) return;
@@ -44,7 +48,8 @@ export function OpenpuckDeviceTools({ busy, flashing, setBusy, latest, afterBoot
       confirmText: op === 'pair' ? 'Pair controller' : 'Enter bootloader',
     })) return;
     if (turn !== epoch.current || pending.current) return;
-    pending.current = true; setBusy(true);
+    const release = beginDeviceOperation();
+    pending.current = release;
     setMessage(op === 'test' ? 'Checking for 10 seconds. Keep the controller on and move its sticks.' : 'Working…');
     try {
       const body = op === 'inspect' ? {} : op === 'pair' ? { confirmation: plan!.confirmation } : { serial: info!.serial };
@@ -57,7 +62,9 @@ export function OpenpuckDeviceTools({ busy, flashing, setBusy, latest, afterBoot
       else if (op === 'test') setMessage(puckCheckMessage(r));
       else { setPlan(null); setInfo(null); setMessage(r.message || 'Complete.'); if (op === 'bootloader') afterBootloader(); }
     } catch { if (turn === epoch.current) { setPlan(null); setInfo(null); setMessage('Could not confirm completion. Reconnect and inspect before retrying; no pass recorded.'); } }
-    finally { pending.current = false; if (turn === epoch.current) setBusy(false); }
+    finally {
+      if (pending.current === release) { pending.current = null; release(); }
+    }
   }
   const button = (label: string, op: Parameters<typeof run>[0], disabled = false) => (
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => void run(op)}
@@ -103,7 +110,7 @@ export function OpenpuckDeviceTools({ busy, flashing, setBusy, latest, afterBoot
         {plan && button('Pair controller', 'pair')}
       </> : hint)}
       {panel('advanced', 'Advanced pairing', 'options-outline',
-        <AdvancedPairing busy={busy} setBusy={setBusy} active={section === 'advanced'}
+        <AdvancedPairing busy={busy} beginDeviceOperation={beginDeviceOperation} active={section === 'advanced'}
           onChange={() => { setInfo(null); setPlan(null); setMessage('Inspect again for a new device snapshot.'); }} />)}
     </>}
     {panel('firmware', 'Firmware & updates', 'download-outline', <>
