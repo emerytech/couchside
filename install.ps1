@@ -56,6 +56,8 @@ param(
     [ValidateNotNullOrEmpty()]
     [ValidatePattern('\A(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./+-]*\z')]
     [string]$Ref = 'main',   # explicit developer override (unsigned)
+    [ValidatePattern('\AS-1-[0-9]+(?:-[0-9]+)+\z')]
+    [string]$InstallingUserSid,  # internal, checked across UAC, never used to grant access
     [switch]$FromInstaller   # set by CouchsideSetup.exe: the elevated relaunch must
                              # WAIT (so the installer's Exec() tracks the real
                              # install) and must NOT keep a -NoExit window open
@@ -95,9 +97,13 @@ function Test-Admin {
 }
 
 # --- self-elevate (works whether run from a file OR piped via irm|iex) -------
-# The firewall rule + scheduled task need admin, so relaunch under UAC. The
-# elevated instance keeps the SAME user (UAC elevation doesn't switch users),
-# so the logon task still targets the person installing.
+# The task, Startup shortcut and per-user files must agree on one account.
+# UAC can prompt a standard user for a different administrator's credentials.
+# Check before installing or uninstalling anything in the wrong profile.
+$currentUserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+if ($InstallingUserSid -and $InstallingUserSid -ne $currentUserSid) {
+    throw 'Couchside setup requires the same Windows account before and after elevation. Sign in with an administrator account and run setup there.'
+}
 if (-not (Test-Admin)) {
     Write-Host 'Couchside needs administrator rights (firewall + scheduled task). Elevating via UAC...'
     $fwd = @()
@@ -122,6 +128,7 @@ if (-not (Test-Admin)) {
     # (and everything winget prints into it) across the user's screen for the whole
     # install. The wizard already shows its own progress; the elevated half should be
     # invisible. A human running install.ps1 by hand still gets the visible window.
+    $fwd += "-InstallingUserSid $currentUserSid"
     $base = @('-NoProfile','-ExecutionPolicy','Bypass')
     if ($FromInstaller) { $base += @('-WindowStyle','Hidden') } else { $base += '-NoExit' }
     if ($PSCommandPath) {
