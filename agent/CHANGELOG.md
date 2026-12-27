@@ -18,6 +18,12 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.144
+
+- **Virtual Controller (Beta)** can now be set up from a compatible Couchside phone app. Update Couchside on both SteamOS devices, pair them securely with your phone, then open **Actions → Virtual Controller**. Select your handheld and Steam Machine and check the suggested controller type before enabling it. No Desktop Mode, terminal or SSH is needed for this setup.
+- Couchside uses Steam Controller 2 when the receiver already has access. Otherwise, it offers an Xbox-style standard gamepad using existing permissions. The standard mode covers sticks, triggers, D-pad and buttons. It omits Steam-specific touchpads and motion.
+- Tap **Open on handheld**, then **Connect** on its screen to start sending controls. Tap **Disconnect** or triple-press View to return to local controls. **Disable receiver** in the phone app stops the listener and keeps your pairing.
+
 ## 2.9.143
 
 - **Virtual Controller (Beta) for SteamOS** lets you play on a Steam Machine with your handheld over Wi-Fi or paired Bluetooth. No Decky Loader or phone update is required. Tested on Legion Go 2. Other handheld profiles are experimental.

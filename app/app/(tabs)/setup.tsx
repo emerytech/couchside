@@ -44,6 +44,7 @@ import { DirectTvSetup } from '@/components/DirectTvSetup';
 import { BoxScanQr } from '@/components/BoxScanQr';
 import { SetupProgress, SETUP_GUIDE_URL } from '@/components/SetupProgress';
 import { UtilitiesSection } from '@/components/UtilitiesSection';
+import { VirtualControllerCard } from '@/components/VirtualControllerCard';
 import { sharePairingLink, type SharedPairing } from '@/lib/sharePairing';
 import { GuideHoldSetup } from '@/components/GuideHoldSetup';
 import { SmartTvSetup } from '@/components/SmartTvSetup';
@@ -1803,7 +1804,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
               />
               <TogglePref
                 label="Utilities (advanced)"
-                sub="One-click hardware helpers on your box — flash an OpenPuck Steam Controller receiver, turn on HDMI-CEC TV control. OFF by default: these run firmware flashes and system changes on the box, so you turn them on deliberately. On to see what your box supports."
+                sub="Set up Virtual Controller, flash an OpenPuck receiver or check HDMI-CEC TV control. These tools can change device settings or firmware."
                 value={utilitiesEnabled}
                 onValueChange={(v) => {
                   void setPref('utilitiesEnabled', v);
@@ -1813,7 +1814,10 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
               {/* The Utilities list itself — only when opted in, and hidden while
                   searching prefs (it is a section, not a filtered pref row). */}
               {utilitiesEnabled && !prefQuery ? (
-                <UtilitiesSection caps={activeBox?.caps} />
+                <>
+                  <VirtualControllerCard />
+                  <UtilitiesSection caps={activeBox?.caps} />
+                </>
               ) : null}
               {/* A BUTTON, not a toggle — for the same reason as the welcome
                   flow below, which this now matches.

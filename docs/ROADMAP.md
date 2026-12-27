@@ -17,7 +17,8 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 ## 🔨 In Progress
 
 ### SteamOS Virtual Controller (Beta)
-- P2, medium risk. The opt-in add-on uses the installed Couchside command and a signed source archive. The phone uses the existing non-Steam shortcut in Launch.
+- P2, medium risk. Phone setup targets the next app build and Linux agent 2.9.144 on both devices. Actions and Setup use secure Couchside pairings to install the signed add-on, exchange public certificates, manage the receiver and open the handheld's non-Steam shortcut. Existing user-session access selects Steam Controller 2 or a standard gamepad. The 2.9.143 command remains available.
+- Before publishing, check a fresh pair from Game Mode, first shortcut launch, receiver restart and disable, and controller recognition and recovery on both output types. Demo taps and simulated Steam/systemd checks do not cover physical input.
 - Legion Go 2 capture and Steam Machine recognition have been exercised. Repeat the full setup, recovery and removal flow on hardware before promoting to stable. Original Go, Go S, Ally, Ally X and both Steam Deck models still need physical checks.
 
 ### Couchside-Ports — installable game-port catalog (2026-11-01)

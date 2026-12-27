@@ -86,8 +86,8 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 for f in "${files[@]}"; do cp "$agent/$f" "$tmp/$f"; done
 
-# Separate opt-in source distribution. Only the handheld setup command
-# downloads this file. Sign it with the same manifest as the installer.
+# Separate opt-in source distribution for phone and command-line setup.
+# Sign it with the same manifest as the installer.
 python3 -I "$here/package-virtual-controller.py" "$tmp/Couchside-Virtual-Controller.tar.gz"
 files+=(Couchside-Virtual-Controller.tar.gz)
 

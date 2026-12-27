@@ -17,6 +17,7 @@ import { BootSessionCard } from '@/components/BootSessionCard';
 import { DeckyActionCard } from '@/components/DeckyActionCard';
 import { EditableSection } from '@/components/EditableSection';
 import { UtilitiesSection } from '@/components/UtilitiesSection';
+import { VirtualControllerCard } from '@/components/VirtualControllerCard';
 import { Gated } from '@/components/Gated';
 import { TabScreen } from '@/components/TabScreen';
 import { TourAnchor } from '@/components/TourAnchor';
@@ -338,6 +339,7 @@ function ActionsScreen({ basic = false }: { basic?: boolean }) {
         {configured && !actions.data && actions.error == null && (
           <Text style={styles.dim}>loading…</Text>
         )}
+        {!basic && configured && !editing && <VirtualControllerCard />}
         {/* OpenPuck flasher, surfaced here for quick reach (also lives under
             Setup → Utilities). OPT-IN: gated on the same `utilitiesEnabled`
             pref as the Setup surface, OFF by default, so it no longer shows

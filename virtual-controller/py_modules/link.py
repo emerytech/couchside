@@ -52,7 +52,7 @@ def identity(root):
 
 def _peers(root, server):
     # Keep the original peer.pem for existing installations. Only the receiver
-    # can accept additional devices, each explicitly provisioned over SSH.
+    # can accept additional devices, each explicitly paired by phone or CLI.
     paths = [root/"peer.pem"]
     if server:
         paths.extend(sorted((root/"handhelds").glob("*.pem")))
@@ -242,7 +242,7 @@ def stream(sock, pad, stop, update, route="LAN"):
     sock.settimeout(3)
     sock.sendall(b"S")
     if sock.recv(1) != b"R":
-        raise ConnectionError("Receiver could not create the controller. Check /dev/uhid access.")
+        raise ConnectionError("Receiver could not create the controller. Check virtual input access on the Steam Machine.")
     sock.settimeout(RELEASE)
     tick = 1 / BLUETOOTH_HZ if route == "Bluetooth" else TICK
     seq, last_ack, buf = 0, 0, bytearray()

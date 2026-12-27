@@ -124,7 +124,9 @@ Running **Bazzite**? The same steps are in the official [Bazzite documentation](
 
 Use a handheld as a virtual Steam Controller on a Steam Machine over Wi-Fi or paired Bluetooth. The **Legion Go 2** has been tested on hardware. Legion Go, Go S, ROG Ally, Ally X and Steam Deck LCD/OLED support is experimental. You can use it without Decky Loader or a physical receiver.
 
-Install Couchside on both devices. In Desktop Mode on the handheld, run `couchside virtual-controller steam-machine.local` with the Steam Machine's hostname or LAN IPv4 address. Setup needs SSH to the Steam Machine and explicit approval to grant the `deck` account access to `/dev/uhid` for virtual input. Normal Couchside updates leave this opt-in beta alone.
+Install Couchside on both devices. With a phone app that includes **Actions → Virtual Controller** and Linux agent 2.9.144 or newer on both devices, pair each securely with your phone, choose the handheld and Steam Machine, then tap **Check both devices → Enable controller**. This works from Game Mode without SSH or terminal commands. Existing receiver permissions determine whether the app offers Steam Controller 2 or a standard Xbox-style gamepad. Tap **Open on handheld** and then **Connect** on the handheld.
+
+For agent 2.9.143 or older phone apps, see the [command-line setup](virtual-controller/README.md#command-line-setup). This separate route requires Desktop Mode, SSH and local approval for Steam Controller 2 permissions.
 
 Open **Library → Non-Steam → Couchside Virtual Controller** on the handheld or select it in the phone's **Launch** tab. Tap **Disconnect** to get local controls back. Read the [setup, permissions and removal guide](virtual-controller/README.md) before enabling the beta.
 

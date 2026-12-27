@@ -15,6 +15,32 @@ import time
 from py_modules import link, bluetooth_link, routes, handheld
 
 
+def _output(root):
+    """Only an explicit local choice may enable the standard gamepad."""
+    try:
+        with (root / "output").open("rb") as config:
+            selected = config.read(10)
+    except FileNotFoundError:
+        return "steam"
+    if selected in (b"standard", b"standard\n"):
+        return "standard"
+    if selected in (b"steam", b"steam\n"):
+        return "steam"
+    raise SystemExit("Invalid controller output. Choose steam or standard.")
+
+
+def _receiver(root):
+    if _output(root) == "standard":
+        if not os.access("/dev/uinput", os.W_OK):
+            raise SystemExit("Standard gamepad needs write access to /dev/uinput on this Steam Machine.")
+        from py_modules.standard import Controller
+    else:
+        if not os.access("/dev/uhid", os.R_OK | os.W_OK):
+            raise SystemExit("Wi-Fi Pad needs read/write access to /dev/uhid on this Steam Machine.")
+        from py_modules.sc2 import Controller
+    return Controller
+
+
 class CheckDevice:
     """Neutral-only network check. Never opens /dev/uhid or grabs input."""
     handshakes = heartbeats = 0
@@ -67,12 +93,9 @@ def main():
         return
     stop = threading.Event()
     if args.action in ("receive", "check-server"):
-        from py_modules.sc2 import Controller
-        if args.action == "receive" and not os.access("/dev/uhid", os.R_OK | os.W_OK):
-            raise SystemExit("Wi-Fi Pad needs read/write access to /dev/uhid on this Steam Machine.")
+        factory = _receiver(root) if args.action == "receive" else CheckDevice
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: stop.set())
-        factory = Controller if args.action == "receive" else CheckDevice
         with ExitStack() as stack:
             listener = stack.enter_context(socket.create_server(("0.0.0.0", link.PORT), backlog=2))
             print("Listening on TCP", link.PORT, flush=True)
@@ -127,7 +150,7 @@ def main():
         except legion.UserExit:
             return
     launcher.run(host, start, bluetooth_available=bluetooth_link.available(link.bluetooth_address(root)),
-                 handheld_name=profile.name if profile else None)
+                 handheld_name=profile.name if profile else None, output=_output(root))
 
 
 if __name__ == "__main__":

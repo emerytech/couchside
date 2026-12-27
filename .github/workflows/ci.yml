@@ -39,6 +39,7 @@ jobs:
       - name: SteamOS Virtual Controller (Beta) and signed installer
         run: |
           python3 tests/test_virtual_controller_release.py
+          python3 tests/test_virtual_controller_api.py
           cd virtual-controller
           python3 -m unittest discover -s tests -v
 

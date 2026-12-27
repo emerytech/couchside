@@ -32,7 +32,8 @@ class ReleaseTests(unittest.TestCase):
         build(second)
         self.assertEqual(second.read_bytes(), self.archive.read_bytes())
         expected = {"LICENSE", "NOTICE", "README.md", "Wi-Fi Pad", "couchside-wifi-pad.service",
-                    "enable-receiver.sh", "disable-receiver.sh", "install.py", "probe.py", "pad.py"}
+                    "enable-receiver.sh", "disable-receiver.sh", "install.py", "probe.py", "pad.py",
+                    "phone_setup.py"}
         for source in ("py_modules", "tests"):
             expected.update(str(p.relative_to(MODULE)) for p in (MODULE/source).glob("*.py"))
         with tarfile.open(self.archive) as files:
@@ -155,7 +156,7 @@ esac
                                 text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((assets/ASSET).read_bytes(), self.archive.read_bytes())
-        if (assets/"agent-version.txt").read_text().strip() == "2.9.143":
+        if (assets/"agent-version.txt").read_text().strip() in ("2.9.143", "2.9.144"):
             self.assertIn("Virtual Controller (Beta)", (self.home/"notes").read_text())
         sums = (assets/"SHA256SUMS").read_text()
         self.assertIn(hashlib.sha256(self.archive.read_bytes()).hexdigest()+"  "+ASSET+"\n", sums)

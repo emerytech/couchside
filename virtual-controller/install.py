@@ -123,6 +123,10 @@ else:
                            stdout=subprocess.DEVNULL).returncode == 0,
             "The Steam Machine needs a running user systemd session.")
 config = Path(".config/couchside/wifi-pad")
+if not sender and (config/"output").is_file() and (config/"output").read_bytes().strip() == b"standard":
+    require(subprocess.run(["systemctl", "--user", "is-active", "--quiet",
+                            "couchside-wifi-pad.service"]).returncode in (3, 4),
+            "Disable the standard receiver in Couchside before switching to Steam Controller 2.")
 cert = config / "local.pem"
 key = config / "private.key"
 require(cert.is_file() == key.is_file(), "Incomplete controller identity. Restore the original pair.")
@@ -143,6 +147,8 @@ def bundle():
     content = io.BytesIO()
     with tarfile.open(fileobj=content, mode="w", format=tarfile.GNU_FORMAT) as tar:
         for name in ("pad.py", "probe.py", "Wi-Fi Pad", SERVICE, "enable-receiver.sh",
+                     "phone_setup.py", "py_modules/standard.py", "tests/test_standard.py",
+                     "tests/test_phone_setup.py",
                      "disable-receiver.sh", "install.py", "LICENSE", "NOTICE", "README.md",
                      "tests/test_launcher.py", "tests/test_receiver_setup.py", "py_modules/sc2.py",
                      "py_modules/handheld.py", "py_modules/deck.py",
@@ -232,6 +238,10 @@ def setup(sender, receiver, hostname, sender_info):
     pair(sender, receiver_cert)
     radio_path = register(receiver, sender_cert)
     endpoints(sender, receiver, radio_path)
+    # The CLI explicitly sets up Steam Controller 2, even after a phone
+    # pairing selected the standard gamepad on this receiver.
+    for device in (sender, receiver):
+        remote(device, f'cd {CONF}; test ! -d output; tmp=$(mktemp .output.XXXXXX); cat > "$tmp"; mv "$tmp" output', b"steam")
     remote(sender, f"cd {CONF}; cat > host.new; mv host.new host", (hostname + "\n").encode())
     remote(sender, f"""mkdir -p .local/share/applications
 cat > .local/share/applications/couchside-virtual-controller.desktop <<EOF

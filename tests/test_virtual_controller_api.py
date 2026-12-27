@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Real TLS agent requests and signed release staging. No devices or network access required."""
+import hashlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import ssl
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+from unittest.mock import call, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+import couchsided as agent
+
+API = "/api/virtual-controller"
+UNIT = "couchside-wifi-pad.service"
+PREPARE = {"action": "prepare", "role": "receiver"}
+CARD = {"bluetooth": "", "routes": [{"route": "Ethernet", "address": "10.0.0.100"}],
+        "cert": "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n"}
+PAIR = {"action": "pair", "role": "receiver", "peer": CARD, "backend": "standard"}
+
+
+class Handler(agent.Handler):
+    token = "test-phone"
+
+    def _log(self, *args):
+        pass
+
+
+class Api(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cert, key = folder / "cert", folder / "key"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-keyout", key, "-out", cert], check=True, capture_output=True)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        cls.client = ssl.create_default_context(cafile=cert)
+        for secure in (False, True):
+            server = agent.BoundedThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            if secure:
+                server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+                cls.https = server.server_port
+            else:
+                cls.http = server.server_port
+            cls.addClassCleanup(server.server_close)
+            cls.addClassCleanup(server.shutdown)
+            threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()
+
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.base = self.home / ".local/opt/couchside/wifi-pad"
+        self.config = self.home / ".config/couchside/wifi-pad"
+        self.enterContext(patch.object(agent, "_vc_home", return_value=self.home))
+        self.enterContext(patch.object(agent, "_vc_env", return_value={}))
+        self.model = self.enterContext(patch.object(agent, "_vc_model", return_value=None))
+        self.backend = self.enterContext(patch.object(agent, "_vc_backend", return_value="standard"))
+        self.active = self.enterContext(patch.object(agent, "_vc_active", return_value=False))
+        self.stage = self.enterContext(patch.object(agent, "_vc_stage"))
+        self.run = self.enterContext(patch.object(subprocess, "run"))
+        self.launch = self.enterContext(patch.object(subprocess, "Popen"))
+
+    def request(self, body=None, *, secure=True, token="test-phone", code=200, headers=None):
+        conn = (http.client.HTTPSConnection("127.0.0.1", self.https, context=self.client, timeout=4)
+                if secure else http.client.HTTPConnection("127.0.0.1", self.http, timeout=4))
+        try:
+            data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
+            conn.request("GET" if body is None else "POST", API, data,
+                         {"Authorization": "Bearer " + token, **(headers or {})})
+            response = conn.getresponse()
+            reply = json.loads(response.read())
+            self.assertEqual(code, response.status, reply)
+            if code == 200:
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            return reply
+        finally:
+            conn.close()
+
+    def test_tls_and_auth_are_both_required(self):
+        for body in (None, PREPARE):
+            self.request(body, token="wrong", code=401)
+            self.request(body, secure=False, code=403)
+        self.backend.assert_not_called()
+        self.stage.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_unknown_actions_fields_routes_and_large_bodies_have_no_effect(self):
+        for body in ([], {}, b"{", {"action": "shell"}, {"action": "open", "appid": 1},
+                     {"action": "stop", "unit": UNIT}, dict(PREPARE, role="other"),
+                     dict(PREPARE, url="https://example.com"), dict(PAIR, backend="auto"),
+                     dict(PAIR, peer=dict(CARD, private="unexpected")),
+                     dict(PAIR, peer=dict(CARD, cert="-----BEGIN PRIVATE KEY-----")),
+                     dict(PAIR, peer=dict(CARD, bluetooth=True)),
+                     dict(PAIR, peer=dict(CARD, routes=[dict(address="8.8.8.8", route="LAN")]))):
+            self.request(body, code=400)
+        self.request(b"a" * 16385, code=413)
+        self.request(PREPARE, headers={"Transfer-Encoding": "chunked"}, code=400)
+        self.backend.assert_not_called()
+        self.stage.assert_not_called()
+        self.run.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_status_never_installs_and_mock_never_runs(self):
+        self.model.return_value = "Legion Go 2"
+        self.assertEqual(self.request(), dict(ok=True, model="Legion Go 2", backend="standard",
+                                              active=False, autostart=False, installed=False, paired=False))
+        wants = self.home / ".config/systemd/user/default.target.wants"
+        wants.mkdir(parents=True)
+        (wants / UNIT).symlink_to(wants.parent / UNIT)
+        with agent._VC_LOCK:
+            self.assertTrue(self.request()["autostart"])
+        with patch.object(Handler, "mock", True):
+            self.assertFalse(self.request(PREPARE)["ok"])
+        self.stage.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_setup_actions_use_fixed_argv_and_only_return_public_data(self):
+        self.base.mkdir(parents=True)
+        script = self.base / "phone_setup.py"
+        script.touch()
+        for body, result in ((PREPARE, {"ok": True, "card": CARD}),
+                             (PAIR, {"ok": True, "active": True}),
+                             ({"action": "stop"}, {"ok": True, "active": False})):
+            self.run.return_value = subprocess.CompletedProcess([], 0,
+                json.dumps(dict(result, extra="never relay")).encode(), b"private")
+            self.assertEqual(self.request(body), result)
+            self.assertEqual(self.run.call_args.args[0], ["/usr/bin/python3", "-IB", str(script)])
+            expected = dict(body, backend="standard") if body == PREPARE else body
+            self.assertEqual(json.loads(self.run.call_args.kwargs["input"]), expected)
+        self.stage.assert_called_once_with(self.base)
+        self.backend.assert_has_calls([call(), call()])
+        self.launch.assert_not_called()
+
+    def test_fail_closed_on_permission_changes_unsupported_models_and_busy_setup(self):
+        self.backend.return_value = "steam"
+        self.assertFalse(self.request(PAIR)["ok"])
+        self.backend.return_value = None
+        self.assertFalse(self.request(PREPARE)["ok"])
+        self.assertFalse(self.request(dict(PREPARE, role="handheld"))["ok"])
+        with agent._VC_LOCK:
+            self.assertFalse(self.request({"action": "stop"})["ok"])
+        self.stage.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_bad_helper_output_and_missing_shortcut_do_not_report_success(self):
+        self.model.return_value = "Steam Deck OLED"
+        self.base.mkdir(parents=True)
+        (self.base / "phone_setup.py").touch()
+        for data in (b"invalid", b'{"ok":true,"shortcut":false}', b'{"ok":true,"secret":"private"}'):
+            self.run.return_value = subprocess.CompletedProcess([], 0, data, b"private")
+            reply = self.request(dict(PAIR, role="handheld"))
+            self.assertFalse(reply["ok"])
+            self.assertNotIn("private", str(reply))
+        self.launch.assert_not_called()
+
+    def test_open_requires_registered_executable_not_title(self):
+        self.model.return_value = "Legion Go 2"
+        folder = self.home / ".steam/steam/userdata/123/config"
+        folder.mkdir(parents=True)
+        self.config.mkdir(parents=True)
+        for file in ("peer.pem", "host", "shortcut-requested"):
+            (self.config / file).touch()
+        def entry(aid, exe):
+            return (b"\x02appid\x00" + struct.pack("<I", aid) + b"\x01appname\x00Couchside Virtual Controller\x00"
+                    + b'\x01Exe\x00"' + str(exe).encode() + b'"\x00\x08')
+        vdf = folder / "shortcuts.vdf"
+        wrong = entry(46, self.base / "Wi-Fi Pad Extra")
+        vdf.write_bytes(wrong)
+        self.assertFalse(self.request({"action": "open"})["ok"])
+        self.launch.assert_not_called()
+        vdf.write_bytes(wrong * (agent.MAX_SHORTCUTS + 1) + entry(47, self.base / "Wi-Fi%20Pad"))
+        with patch.object(agent, "SS_FIRST_LAUNCH_GAP_S", 0):
+            self.assertTrue(self.request({"action": "open"})["ok"])
+            self.assertTrue(self.request({"action": "open"})["ok"])
+        self.assertEqual(self.launch.call_count, 3)
+        for item in self.launch.call_args_list:
+            self.assertEqual(item.args[0], ["steam", "steam://rungameid/%d" % agent._ss_gameid(47)])
+        self.stage.assert_not_called()
+
+
+class Packaging(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.base = self.home / ".local/opt/couchside/wifi-pad"
+
+    def test_pinned_keys_match_installer(self):
+        installer = (ROOT / "install.sh").read_text()
+        self.assertEqual(tuple(re.findall(r"RELEASE_PUBKEY_PEM(?:_BACKUP)?='-----BEGIN PUBLIC KEY-----\n(.*)\n", installer)),
+                         agent._VC_KEYS)
+
+    def test_verify_signed_package_cache_and_reject_tampering(self):
+        archive = self.home / agent._VC_ASSET
+        subprocess.run([sys.executable, "-I", ROOT / "scripts/package-virtual-controller.py", archive], check=True)
+        key = self.home / "test.key"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", key], check=True)
+        pub = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout"], text=True)
+        self.enterContext(patch.object(agent, "_VC_KEYS", (agent._VC_KEYS[0], pub.splitlines()[1])))
+        self.enterContext(patch.object(agent, "_VC_OPENSSL", shutil.which("openssl")))
+        fetch = self.enterContext(patch.object(agent, "_vc_fetch", side_effect=lambda folder, name, limit: self.home/name))
+        sums, sig = self.home / "SHA256SUMS", self.home / "SHA256SUMS.sig"
+        row = hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n"
+        def sign(body):
+            sums.write_text(body)
+            subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", key, "-rawin", "-in", sums,
+                            "-out", sig], check=True)
+        sign(row)
+        agent._vc_stage(self.base)
+        for name in agent._VC_FILES:
+            self.assertEqual((self.base/name).read_bytes(), (ROOT/"virtual-controller"/name).read_bytes())
+        self.assertTrue(os.access(self.base/"Wi-Fi Pad", os.X_OK))
+        fetch.reset_mock()
+        agent._vc_stage(self.base)
+        fetch.assert_not_called()
+        (self.base / ".app-version").unlink()
+        (self.base / "pad.py").write_text("preserve")
+        sig.write_bytes(bytes(64))
+        with self.assertRaisesRegex(agent._ControllerError, "signature"):
+            agent._vc_stage(self.base)
+        sign(row * 2)
+        with self.assertRaisesRegex(agent._ControllerError, "unique"):
+            agent._vc_stage(self.base)
+        sign(row)
+        archive.write_bytes(archive.read_bytes() + b"unexpected")
+        with self.assertRaisesRegex(agent._ControllerError, "match"):
+            agent._vc_stage(self.base)
+        self.assertEqual((self.base / "pad.py").read_text(), "preserve")
+
+    def test_incomplete_or_unsafe_package_does_not_install(self):
+        path = self.home / "test.tar.gz"
+        for name in ("virtual-controller/pad.py", "virtual-controller/../escape", "/tmp/other"):
+            with tarfile.open(path, "w:gz") as tar:
+                member = tarfile.TarInfo(name)
+                member.size = 4
+                tar.addfile(member, io.BytesIO(b"file"))
+            with patch.object(agent, "_vc_download", return_value=path), self.assertRaises(agent._ControllerError):
+                agent._vc_stage(self.base)
+            self.assertFalse(self.base.exists())
+
+    def test_agent_and_module_model_names_agree(self):
+        sys.path.insert(0, str(ROOT / "virtual-controller"))
+        try:
+            from py_modules import handheld
+            for vendor, field, models in (("VALVE", "product_name", handheld._VALVE),
+                                         ("LENOVO", "product_name", handheld._LENOVO),
+                                         ("ASUSTEK COMPUTER INC.", "board_name", handheld._ASUS)):
+                (self.home / "sys_vendor").write_text(vendor)
+                for name, profile in models.items():
+                    (self.home / field).write_text(name)
+                    self.assertEqual(agent._vc_model(self.home), profile.name)
+            (self.home / "sys_vendor").write_text("unknown")
+            self.assertIsNone(agent._vc_model(self.home))
+        finally:
+            sys.path.pop(0)
+
+    def test_user_manager_probe_prefers_steam_then_standard_then_neither(self):
+        with patch.object(agent, "_vc_env", return_value={}), patch.object(subprocess, "run") as run:
+            for stdout, expected in (("steam\n", "steam"), ("standard\n", "standard"), ("", None)):
+                run.return_value = subprocess.CompletedProcess([], 0, stdout)
+                self.assertEqual(agent._vc_backend(), expected)
+            argv = run.call_args.args[0]
+            self.assertEqual(argv[:2], ["/usr/bin/systemd-run", "--user"])
+            probe = argv[-1]
+        for uhid, uinput, expected in ((True, True, "steam"), (False, True, "standard"), (False, False, None)):
+            with patch.object(os, "lstat", return_value=os.stat("/dev/null")), \
+                    patch.object(os, "access", side_effect=lambda p, _: uhid if p == "/dev/uhid" else uinput), \
+                    patch("builtins.print") as output:
+                exec(probe, {})
+                if expected:
+                    output.assert_called_once_with(expected)
+                else:
+                    output.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
