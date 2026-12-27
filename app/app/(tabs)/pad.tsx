@@ -83,6 +83,7 @@ import { PadMode } from '@/lib/settings';
 import { PadGuidanceContext } from '@/components/PadGuidanceContext';
 import { PadRotationTip } from '@/components/PadRotationTip';
 import { normalizePadPreset, shouldShowRotationTip, rotationTipFits } from '@/lib/padPresets';
+import { isWindowsAgent } from '@/lib/setupPhase';
 import { useBoxes, useSettings } from '@/lib/SettingsContext';
 import { mono, useTheme, useThemedStyles } from '@/lib/theme';
 import type { Palette } from '@/lib/theme';
@@ -1535,7 +1536,10 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
 
   // Windows desktop shortcuts (Start / Alt+Tab / Lock / Task Manager). Only a
   // ViGEm (Windows) box maps these; the row that uses them is gated on that.
-  const isWindows = dev === 'ViGEm X360 pad';
+  const isWindows = dev === 'ViGEm X360 pad' || isWindowsAgent(activeBox?.version);
+  // The large-pointer lease is Linux-only. Windows still supports pointing.
+  const requestCursor = isWindows ? undefined : (enabled: boolean, lease: string, size: number) =>
+    api.airMouseCursor(settings, enabled, lease, size);
   const sys = useCallback(
     (name: SystemChord) => () => client.sendSystemChord(name),
     [client],
@@ -2160,7 +2164,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
       onMove={(dx,dy,current)=>{if(current())client.sendMouseMove(dx,dy);}}
       onStop={()=>client.cancelMouseMove()}
       onClick={current=>{if(current())tpLeft();}}
-      onCursor={(enabled,lease,size)=>api.airMouseCursor(settings,enabled,lease,size)} />
+      onCursor={requestCursor} />
   ) : null;
   if (immersiveLive) {
     const recovery = status !== 'connected' || stale || inputBlocked != null;
@@ -2474,7 +2478,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
             </View>
             <AirMouseControls onActiveChange={setAirMouseActive} floating key={hostKey(settings)+':swipe'} targetKey={hostKey(settings)+':swipe'} touchpadActive={airMouseTouch}
               available={status === 'connected' && !stale && inputBlocked == null}
-              onCursor={(enabled,lease,size)=>api.airMouseCursor(settings,enabled,lease,size)}
+              onCursor={requestCursor}
               onStop={()=>client.cancelMouseMove()}
               onMove={(dx,dy,current)=>{if(current() && !airMouseTouchRef.current)client.sendMouseMove(dx,dy);}}
               onClick={current=>{if(current())tpLeft();}} />
@@ -2545,7 +2549,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
             </View>
           {!basic && <AirMouseControls onActiveChange={setAirMouseActive} floating key={hostKey(settings)} targetKey={hostKey(settings)} touchpadActive={airMouseTouch}
             available={status === 'connected' && !stale && inputBlocked == null}
-            onCursor={(enabled, lease, size) => api.airMouseCursor(settings, enabled, lease, size)}
+            onCursor={requestCursor}
             onStop={() => client.cancelMouseMove()}
             onMove={(dx, dy, current) => { if (current() && !airMouseTouchRef.current) client.sendMouseMove(dx, dy); }}
             onClick={current => { if (current()) tpLeft(); }} />}

@@ -349,25 +349,28 @@ process.on('exit', () => {
 });
 
 
-test('layout release cancels delayed QAM presses without reconnecting', async () => {
+test('layout release cancels delayed QAM presses without reconnecting', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const client = freshClient();
+  t.after(() => client.close());
   client.connect(CONN);
   const ws = MockWebSocket.instances.at(-1)!;
   ws.openAndHello();
   client.qamChord();
   client.releaseAll();
   const afterRelease = ws.sent.length;
-  await new Promise(resolve => setTimeout(resolve, 220));
+  t.mock.timers.tick(60);
+  t.mock.timers.tick(160);
   assert.equal(ws.sent.length, afterRelease, 'old chord must not press A after the surface is gone');
   assert.equal(MockWebSocket.instances.length, 1, 'changing surfaces does not reconnect');
   assert.equal(client.getStatus(), 'connected');
   // Control: an uninterrupted chord still presses and releases A.
   client.qamChord();
-  await new Promise(resolve => setTimeout(resolve, 220));
+  t.mock.timers.tick(60);
+  t.mock.timers.tick(160);
   const frames = ws.sent.slice(afterRelease).map(frame => JSON.parse(frame));
   assert.ok(frames.some(f => f.t === 'b' && f.k === 'a' && f.v === 1));
   assert.ok(frames.some(f => f.t === 'b' && f.k === 'a' && f.v === 0));
-  client.close();
 });
 
 test('Air Mouse release discards throttled motion without disconnecting or replaying it', async () => {
