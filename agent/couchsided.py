@@ -18266,7 +18266,7 @@ def _op_public_device(ident, data, devices):
 
 def _op_validate_edit(body):
     action = body.get('action')
-    names = {'rename': {'name'}, 'forget': set(), 'swap': set(),
+    names = {'rename': {'name'}, 'forget': set(), 'swap': set(), 'restore': set(),
              'pair': {'controller', 'controller_slot'}, 'reboot': set()}
     if not isinstance(action, str) or action not in names:
         return False
@@ -18316,6 +18316,65 @@ def _op_edit_steps(before, body):
     raise ValueError('Unsupported pairing action.')
 
 
+def _op_swap_path(serial):
+    return os.path.join(os.path.dirname(_openpuck_cache_path()), 'pairing-backups',
+                        'pending-swap-' + _op_serial(serial) + '.json')
+
+
+def _op_save_swap(data, target):
+    """Durably save both records before the first write can displace a bond."""
+    path = _op_swap_path(data['serial'])
+    folder = os.path.dirname(path)
+    records = [r['record'] for r in data['slots']]
+    checksum = hashlib.sha256(data['serial'].encode() + bytes([target]) + b''.join(records)).hexdigest()
+    fd, temp = tempfile.mkstemp(dir=folder)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(dict(serial=data['serial'], target=target, checksum=checksum,
+                           records=[r.hex() for r in records]), f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, path)
+        if sys.platform.startswith('linux'):
+            directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def _op_swap_recovery(data):
+    # Use the HID serial across wireless/USB reconnects. Only the exact
+    # duplicated intermediate table permits restoring the one displaced slot.
+    if data['kind'] != 'controller':
+        return None
+    current = [r['record'] for r in data['slots']]
+    if current[0] != current[1] or not any(current[0][:8]):
+        return None
+    try:
+        with open(_op_swap_path(data['serial']), 'rb') as f:
+            payload = f.read(512)
+            if len(payload) >= 512:
+                return None
+            pending = json.loads(payload)
+        target = pending['target']
+        if (pending['serial'] != data['serial'] or type(target) is not int or target not in (0, 1)
+                or not isinstance(pending['records'], list) or len(pending['records']) != 2):
+            return None
+        original = [bytes.fromhex(r) for r in pending['records']]
+        checksum = hashlib.sha256(data['serial'].encode() + bytes([target]) + b''.join(original)).hexdigest()
+        if (all(len(r) == 24 and any(r[:8]) for r in original)
+                and checksum == pending['checksum']
+                and original[0][:8] != original[1][:8] and current == [original[1-target]] * 2):
+            return target, original[target]
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return None
+
+
 def _op_backup(data):
     folder = os.path.join(os.path.dirname(_openpuck_cache_path()), 'pairing-backups')
     os.makedirs(folder, mode=0o700, exist_ok=True)
@@ -18324,20 +18383,37 @@ def _op_backup(data):
         json.dump(data, f, default=lambda b: list(b))
 
 
-def _op_apply_edit(devices, before, body, mock):
+def _op_apply_edit(devices, before, body, mock, recoveries):
     ids = {body['device']}
     if body['action'] == 'pair':
         ids.add(body['controller'])
     if any(d not in before or d not in devices or devices[d][0] != before[d] for d in ids):
         raise ValueError('Devices or pairing slots changed. Refresh and review again.')
-    steps = _op_edit_steps(before, body)
+    device, action = body['device'], body['action']
+    data = before[device]
+    recovery = None if mock else _op_swap_recovery(data)
+    if recovery != recoveries.get(device):
+        raise ValueError('Recovery changed. Refresh and review again.')
+    if action == 'restore':
+        if not recovery or body['slot'] != recovery[0] + 1:
+            raise ValueError('No matching interrupted swap. Refresh and review again.')
+        steps = [(device, recovery[0], recovery[1])]
+    else:
+        if recovery and action != 'reboot':
+            raise ValueError('Restore the interrupted swap before editing these slots.')
+        steps = _op_edit_steps(before, body)
     if not steps:
         if not mock:
             d, handles = devices[body['device']]
             handles[0].command(0x95, b'\x52\xaf\x27\xa4' if d.get('via') else b'')
         return {'message': 'Controller restart requested. Refresh after it reconnects.'}
+    swapping = action == 'swap' and all(r['used'] for r in data['slots'])
+    if swapping and steps[0][2][:8] == steps[1][2][:8]:
+        raise ValueError('These slots already contain the same pairing.')
     if not mock:
         _op_backup({d: before[d] for d in ids})
+        if swapping:
+            _op_save_swap(data, steps[0][1])
     expected = {d: [dict(r) for r in before[d]['slots']] for d in ids}
     try:
         for d, i, value in steps:
@@ -18362,9 +18438,17 @@ def _op_apply_edit(devices, before, body, mock):
             if [r['record'] for r in actual] != [r['record'] for r in expected[d]]:
                 raise OSError('Slot readback did not match.')
     except (ValueError, OSError) as e:
+        if swapping or recovery:
+            raise OSError('Swap incomplete. Reconnect by USB and read slots. If offered, choose Restore interrupted swap.') from e
         raise OSError('Change incomplete. A private backup was saved. Reconnect by USB and refresh both devices before retrying.') from e
+    if not mock and (swapping or recovery):
+        try:
+            os.unlink(_op_swap_path(before[device]['serial']))
+        except FileNotFoundError:
+            pass
     return {'message': {'forget': 'Slot cleared on this device only. The other device still remembers it.',
                         'rename': 'Pairing name saved and verified.',
+                        'restore': 'Original controller pairings restored and verified. Restart the controller.',
                         'swap': 'Controller slots updated. Power cycle the controller to use the new order.',
                         'pair': 'Both records verified. Power on with Steam + A + %s to use this puck.' %
                                 ('R1' if body.get('controller_slot') == 1 else 'L1')}[body['action']]}
@@ -18394,7 +18478,7 @@ def _op_advanced(op, body, mock):
         else:
             devices, notices, owned = _op_discover_pairings()
         if op == 'edit_pairing':
-            return _op_apply_edit(devices, plan['before'], body, mock)
+            return _op_apply_edit(devices, plan['before'], body, mock, plan['recoveries'])
         token = secrets.token_urlsafe(24)
         for old in list(_OP_EDIT_PLANS):
             if _OP_EDIT_PLANS[old]['expires'] <= time.monotonic():
@@ -18402,9 +18486,15 @@ def _op_advanced(op, body, mock):
         if len(_OP_EDIT_PLANS) >= 8:
             del _OP_EDIT_PLANS[next(iter(_OP_EDIT_PLANS))]
         import copy
-        _OP_EDIT_PLANS[token] = dict(expires=time.monotonic()+120, mock=mock,
+        recoveries = {} if mock else {d: _op_swap_recovery(data) for d, (data, _) in devices.items()}
+        public = [_op_public_device(d, data, devices) for d, (data, _) in devices.items()]
+        for item in public:
+            recovery = recoveries.get(item['id'])
+            if recovery:
+                item['restore_slot'] = recovery[0] + 1
+        _OP_EDIT_PLANS[token] = dict(expires=time.monotonic()+120, mock=mock, recoveries=recoveries,
                                      before={d: copy.deepcopy(data) for d, (data, _) in devices.items()})
-        return {'devices': [_op_public_device(d, data, devices) for d, (data, _) in devices.items()],
+        return {'devices': public,
                 'notices': notices, 'confirmation': token, 'expires_in': 120}
     finally:
         for hid in owned:

@@ -245,6 +245,7 @@ def test_advanced_pairings():
         writes, opened = [], []
         class HID:
             fail = False
+            interrupt_swap = False
             def __init__(self, item):
                 self.slot = item.get('receiver_path')
                 self.rows = wired if self.slot is None else radio
@@ -270,7 +271,11 @@ def test_advanced_pairings():
                 i = m._OP_BOND_NAMES.index(key)
                 if op == 0xed: return self.rows[i]
                 if op == 0xee: self.pending = data[len(key):]
-                elif op == 0xef: self.rows[i] = self.pending
+                elif op == 0xef:
+                    self.rows[i] = self.pending
+                    if HID.interrupt_swap:
+                        HID.interrupt_swap = False
+                        raise OSError('USB unplugged after commit')
                 else: raise AssertionError(op)
                 return b''
         items = [{'pid': 0x1305, 'serial': 'PUCK'}, {'pid': 0x1302, 'serial': 'PAD'}]
@@ -316,7 +321,50 @@ def test_advanced_pairings():
             assert radio == [empty, bond(9, b'TV')]
             assert edit('pair', 'p:PUCK', 4, controller='u:PAD', controller_slot=2)['ok']
             assert wired[0] == bond(7, b'Valve') and wired[1][:8] == receiver[3][:8] != bytes(8)
+            original, others = wired[:], (receiver[:], radio[:])
+            journal = Path(m._op_swap_path('PAD'))
+            for source in (1, 2):
+                HID.interrupt_swap = True
+                assert 'incomplete' in edit('swap', 'u:PAD', source)['error']
+                assert wired == [original[source-1]] * 2 and journal.is_file()
+                pending = journal.read_bytes()
+                old = snapshot()['confirmation']
+                usb = items.pop()
+                assert not any(d['id'] == 'u:PAD' for d in snapshot()['devices'])
+                m._OP_EDIT_PLANS.clear()  # restart with only the disk journal
+                items.append(usb)
+                target = 3-source
+                s = snapshot()
+                assert s['devices'][-1]['restore_slot'] == target
+                assert all(r.hex() not in json.dumps(s) for r in original)
+                previous = len(writes)
+                assert not edit('restore', 'u:PAD', target, old)['ok']
+                assert not edit('restore', 'u:PAD', source)['ok']
+                assert not edit('forget', 'u:PAD', source)['ok']
+                assert not edit('swap', 'u:PAD', source)['ok']
+                token = s['confirmation']
+                journal.write_bytes(b'broken')
+                assert not edit('restore', 'u:PAD', target, token)['ok']
+                assert 'restore_slot' not in snapshot()['devices'][-1]
+                damaged = json.loads(pending)
+                damaged['records'][target-1] = bond(5, b'Other').hex()
+                journal.write_text(json.dumps(damaged))
+                assert not edit('restore', 'u:PAD', target)['ok']
+                journal.write_bytes(pending)
+                token = snapshot()['confirmation']
+                duplicate = wired[target-1]
+                wired[target-1] = bond(3, b'Other')
+                assert not edit('restore', 'u:PAD', target, token)['ok']
+                assert not edit('restore', 'u:PAD', target)['ok']
+                assert 'restore_slot' not in snapshot()['devices'][-1]
+                wired[target-1] = duplicate
+                assert len(writes) == previous
+                assert edit('restore', 'u:PAD', target)['ok']
+                assert writes[previous:] == [(0xee, 1, None), (0xef, 1, None)]
+                assert wired == original and (receiver, radio) == others and not journal.exists()
+                assert not edit('restore', 'u:PAD', target)['ok']
             assert edit('swap', 'u:PAD', 1)['ok']
+            assert not journal.exists()
             assert wired[1] == bond(7, b'Valve')
             assert edit('forget', 'u:PAD', 1)['ok']
             assert wired[0] == empty and receiver[3] != empty

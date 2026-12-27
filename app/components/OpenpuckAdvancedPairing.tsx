@@ -148,7 +148,7 @@ export function AdvancedPairing({ busy, beginDeviceOperation, active, onChange }
               <Text style={{ color: t.text, fontSize: 13, fontWeight: '600' }}>{pairingSlotLabel(device, slot.slot)}{slot.active ? puck ? ' · Live' : ' · Selected' : ''}</Text>
               {slot.used ? <>
                 <Text style={hint}>{slot.name || 'Unnamed'}</Text>
-                {same(edit, selection) ? <>
+                {device.restore_slot ? null : same(edit, selection) ? <>
                   <TextInput accessibilityLabel="Pairing name" value={name} autoCapitalize="none" autoCorrect={false}
                     maxLength={15} placeholder="Name (up to 15 characters)" placeholderTextColor={t.textFaint}
                     onChangeText={setName} style={{ color: t.text, padding: 10, borderWidth: 1, borderColor: t.blue, borderRadius: 8 }} />
@@ -164,8 +164,12 @@ export function AdvancedPairing({ busy, beginDeviceOperation, active, onChange }
               </> : !chosen && !canPair(device) ? <Text style={hint}>Empty</Text> : button(chosen ? 'Selected' : 'Use empty slot', () => (puck ? setReceiver : setController)(chosen ? null : selection), false, false, chosen)}
             </View>;
           })}
+          {!!device.restore_slot && <Text style={hint}>The swap stopped after one write. Restore the original pairing in slot {device.restore_slot} before editing.</Text>}
           {!puck && <View style={row}>
-            {!!used.length && button(used.length === 2 ? 'Swap slots' : 'Move to empty slot', () => void run(
+            {device.restore_slot ? button('Restore interrupted swap', () => void run(
+              { device: device.id, slot: device.restore_slot!, action: 'restore' },
+              'Restore slot ' + device.restore_slot + ' on ' + label + ' from this computer’s backup? The other slot will stay unchanged. Keep the controller connected.')) :
+            !!used.length && button(used.length === 2 ? 'Swap slots' : 'Move to empty slot', () => void run(
               { device: device.id, slot: used[0].slot, action: 'swap' },
               'Exchange slots 1 and 2 on ' + pairingDeviceLabel(device) + '? Keep it powered on. Restart it to use the new order.'))}
             {button('Restart controller', () => void run({ device: device.id, slot: 1, action: 'reboot' },

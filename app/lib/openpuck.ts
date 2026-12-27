@@ -51,11 +51,11 @@ export function keepPuckFlashResult(previous: string | undefined, next: string, 
 export type PairingSlot = { slot: number; used: boolean; name: string; active: boolean };
 export type PairingDevice = {
   id: string; serial: string; kind: 'puck' | 'controller'; via?: string; link_slot?: number;
-  slots: PairingSlot[]; paired_receivers?: string[];
+  slots: PairingSlot[]; paired_receivers?: string[]; restore_slot?: number;
 };
 export type PairingEdit = { device: string; slot: number } & (
   | { action: 'rename'; name: string }
-  | { action: 'swap' | 'reboot' | 'forget' }
+  | { action: 'swap' | 'restore' | 'reboot' | 'forget' }
   | { action: 'pair'; controller: string; controller_slot: number }
 );
 export function pairingNameValid(value: string) {
@@ -69,6 +69,7 @@ export function pairingSlotLabel(d: PairingDevice, slot: number) {
   return slot === 1 ? 'Slot 1 · R1' : 'Slot 2 · L1';
 }
 export function pairingSlotSummary(device: PairingDevice) {
+  if (device.restore_slot) return 'Interrupted swap · Restore available';
   const active = device.slots.filter(s => s.active).map(s => s.slot);
   const free = device.slots.filter(s => !s.used).length + ' free';
   if (!active.length) return free;
