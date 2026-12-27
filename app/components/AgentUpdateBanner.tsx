@@ -12,6 +12,8 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useCallback, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
+import { canStartUpdate, manualUpdateHint, updateSummary } from '@/lib/agentUpdate';
+import { isWindowsAgent } from '@/lib/setupPhase';
 import { usePoll } from '@/hooks/usePoll';
 import { api, hostKey, UpdateCheck } from '@/lib/api';
 import { hapticLight } from '@/lib/haptics';
@@ -43,6 +45,11 @@ function lastMeaningful(lines: string[]): string | null {
 }
 
 export function AgentUpdateBanner() {
+  const { boxKey } = useSettings();
+  return <ComputerUpdates key={boxKey} />;
+}
+
+function ComputerUpdates() {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { width, fontScale } = useWindowDimensions();
@@ -56,6 +63,7 @@ export function AgentUpdateBanner() {
     hostKey(settings),
   );
   const check = poll.data;
+  const windows = isWindowsAgent(check?.installed);
 
   const [expanded, setExpanded] = useState(false);
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -80,13 +88,17 @@ export function AgentUpdateBanner() {
   }, [settings, poll]);
 
   const apply = useCallback(async () => {
-    if (applyingRef.current || !check?.latest) return;
+    if (applyingRef.current || !check?.latest || !canStartUpdate(check)) return;
     applyingRef.current = true;
     setApplying(true);
     setMsg('Starting the update on your box…');
     try {
-      await api.applyUpdate(settings);
-      setMsg('Updating — your box will restart. This can take a minute.');
+      const result = await api.applyUpdate(settings);
+      if (result.started === false) {
+        setMsg(manualUpdateHint(check));
+        return;
+      }
+      setMsg(windows ? 'Check your PC for the Windows installer.' : 'Updating — your box will restart. This can take a minute.');
       const target = check.latest;
       let done = false;
       // Poll generously. A slow box (e.g. a SteamOS Steam Machine whose restart
@@ -103,9 +115,16 @@ export function AgentUpdateBanner() {
         // agent is restarting, and an empty result must not clear a line we
         // already showed.
         try {
-          const lines = await api.updateLog(settings);
-          const last = lastMeaningful(lines);
-          if (last) setStep(last);
+          if (windows) {
+            const result = await api.updateCheck(settings);
+            if (result?.apply_state?.state === 'failed') {
+              setMsg('Windows could not finish the update. ' + manualUpdateHint(result));
+              return;
+            }
+          } else {
+            const last = lastMeaningful(await api.updateLog(settings));
+            if (last) setStep(last);
+          }
         } catch {
           // ignore — the progress line is a nicety, never a blocker
         }
@@ -124,13 +143,13 @@ export function AgentUpdateBanner() {
       if (!done) setMsg('Update started — it may still be finishing. Check the version shortly.');
     } catch (e) {
       const detail = e instanceof Error ? e.message : String(e);
-      setMsg(`Couldn't start the update (${detail}). You can run \`couchside update\` on the box.`);
+      setMsg(`Couldn't start the update (${detail}). ${manualUpdateHint(check)}`);
     } finally {
       setApplying(false);
       setStep(null);
       applyingRef.current = false;
     }
-  }, [check?.latest, poll, settings]);
+  }, [check, poll, settings, windows]);
 
   // A forced manual check overrides the polled result — used for the row's
   // status text. The banner below keys off `check` (kept current by the
@@ -145,13 +164,7 @@ export function AgentUpdateBanner() {
     return (
       <View style={[styles.checkRow, stacked && { flexDirection: 'column', alignItems: 'flex-start' }]}>
         <Text style={[styles.checkStatus, !stacked && { flex: 1 }]}>
-          {checking
-            ? 'Checking…'
-            : status == null
-              ? 'Service updates'
-              : status.available
-                ? `Update available — service ${status.latest}`
-                : `Up to date — service ${status.installed}`}
+          {checking ? 'Checking…' : updateSummary(status)}
         </Text>
         <Pressable
           onPress={() => {
@@ -219,7 +232,7 @@ export function AgentUpdateBanner() {
               so the reassuring sentence stays put while the detail changes. */}
           {step ? <Text style={styles.step}>{step}</Text> : null}
         </>
-      ) : check.apply_enabled ? (
+      ) : canStartUpdate(check) ? (
         <Pressable
           onPress={() => {
             hapticLight();
@@ -229,6 +242,8 @@ export function AgentUpdateBanner() {
           style={({ pressed }) => [styles.btn, pressed && styles.btnPressed]}>
           <Text style={styles.btnText}>{applying ? 'Updating…' : 'Update now'}</Text>
         </Pressable>
+      ) : windows ? (
+        <Text selectable style={styles.hint}>{manualUpdateHint(check)}</Text>
       ) : (
         <Text style={styles.hint}>
           To update, run <Text style={styles.code}>couchside update</Text> on the box — or
