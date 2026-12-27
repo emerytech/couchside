@@ -3,8 +3,7 @@
 #
 #   1. KI-022 — the closing banner does NOT print the bearer token (or the
 #      pairing URL that embeds it) unless --show-token; the QR is the default
-#      carrier. The one exception: when no QR renderer exists at all, the URL
-#      prints anyway, because pairing must never be blocked.
+#      carrier. Without a renderer the owner can opt into the text link.
 #   2. couchside new-token — the revocation path. Must confirm before acting,
 #      must restart the service (the auth gate compares the token loaded at
 #      startup), and must never echo the minted secret.
@@ -34,9 +33,11 @@ awk '/^if \[ "\$SHOW_TOKEN" = "1" \]; then$/,/^fi$/' "$SRC" | grep -q 'echo " ${
 check "pairing URL (embeds the token) is behind --show-token too" $?
 grep -q -- '--show-token)     SHOW_TOKEN=1' "$SRC"
 check "--show-token flag is parsed" $?
-# The no-QR-renderer fallback still prints the URL: pairing must not be blocked.
+# Without a renderer, direct the user to an explicit fallback.
 grep -q 'pair by copying this link' "$SRC"
-check "last-resort (no QR renderer) still prints the pairing link" $?
+check "the text alternative still offers a copyable pairing link" $?
+grep -q 'No terminal QR renderer.*--show-token' "$SRC"
+check "no QR renderer explains the explicit text fallback" $?
 
 echo "CLI heredoc"
 tmp="$(mktemp)"

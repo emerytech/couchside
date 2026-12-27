@@ -37,7 +37,7 @@ DAEMON_URL="${AGENT_BASE}/couchsided.py"
 UNIT_URL="${AGENT_BASE}/couchside.service"
 # Pure-stdlib terminal QR renderer, so the installer can draw the pairing QR
 # without qrencode (immutable distros like Bazzite rarely ship it). Optional:
-# a failed fetch just falls back to printing the URL.
+# a failed fetch leaves 'couchside pair' and --show-token available.
 QR_URL="${AGENT_BASE}/qr.py"
 # Aerial-screensaver player script (agent's /api/screensaver launches it via a
 # Steam shortcut). Optional: a failed fetch just means the feature stays absent.
@@ -1096,7 +1096,7 @@ elif [ "$WANT_PLAYER" = 0 ] && [ -d "$PLAYER_INSTALL_DIR" ]; then
     rm -rf "$PLAYER_INSTALL_DIR"
 fi
 # The QR helper is optional: install it only if it fetched and compiles, so the
-# terminal pairing QR works without qrencode. Its absence just prints the URL.
+# terminal pairing QR works without qrencode. The link is printed only with --show-token.
 if [ -f "$WORK_DIR/qr.py" ] && python3 -m py_compile "$WORK_DIR/qr.py" 2>/dev/null; then
     install -m 0755 "$WORK_DIR/qr.py" "$INSTALL_DIR/qr.py"
 fi
@@ -3548,91 +3548,135 @@ done
 # ---------------------------------------------------------------------------
 # (j) Verify + pairing info
 # ---------------------------------------------------------------------------
-say "Verifying: http://127.0.0.1:${PORT}/api/ping"
-# Soft retry with backoff: a slow-binding agent must NOT trip `set -e` and abort
-# the script BEFORE we print the pairing token/QR below. Poll a few times, then
-# degrade to a warning — the token/QR still print so pairing isn't blocked.
-ping_ok=0
-for attempt in 1 2 3 4 5 6; do
-    if curl -fsS "http://127.0.0.1:${PORT}/api/ping" 2>/dev/null; then
-        ping_ok=1
-        echo
-        break
-    fi
-    sleep "$attempt"   # 1s,2s,3s,... ~21s total before giving up
-done
-if [ "$ping_ok" -ne 1 ]; then
-    note "agent not answering on :${PORT} yet. It may still be starting; check"
-    note "'systemctl status couchside.service' and 'journalctl -u couchside'."
-    note "Your pairing token/QR are below and remain valid once it comes up."
-fi
+say "Checking the local Couchside service before showing a pairing code"
+# This probe is also sent over SSH by agent/show-qr.sh. Never pass the token to
+# curl, a proxy, a redirect target, or a QR renderer on the command line.
+PAIR_URL="$(python3 -I - "$CONFIG_FILE" "$TOKEN_FILE" <<'PYPAIR' 2>/dev/null || true
+# BEGIN LOCAL PAIRING PROBE
+import hashlib, http.client, json, re, signal, socket, ssl, sys, time
+from urllib.parse import quote
 
-TOKEN="$(cat "$TOKEN_FILE")"
-# Resolve the hostname WITHOUT the `hostname` command. SteamOS doesn't ship it.
-# /proc/sys/kernel/hostname is always present on Linux; strip any domain part.
-HOST_SHORT="$(cat /proc/sys/kernel/hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || echo localhost)"
-HOST_SHORT="${HOST_SHORT%%.*}"
-# LAN IP for the &ip= fallback param (UDP connect trick, nothing is sent).
-# The app caches it per box and uses it when mDNS breaks (SteamOS Game Mode).
-LAN_IP="$(python3 - <<'PYEOF' 2>/dev/null || true
-import socket
-try:
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.connect(("192.0.2.1", 9))
-    ip = s.getsockname()[0]
-    s.close()
-    print("" if ip.startswith("127.") else ip)
-except OSError:
-    pass
-PYEOF
+
+def valid_port(port):
+    return type(port) is int and 1 <= port <= 65535
+
+
+def local_pair_url(config_file, token_file):
+    with open(config_file) as f:
+        config = json.load(f)
+    port = config.get("port")
+    if port is None:
+        port = 8787
+    if not valid_port(port):
+        raise ValueError("Invalid service port")
+    tls = config.get("tls")
+    opted_out = isinstance(tls, dict) and tls.get("enabled") is False
+    # HTTPConnection uses a literal loopback socket, ignores proxy settings
+    # and never follows redirects. Only public information crosses the socket.
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        conn.request("GET", "/api/ping")
+        reply = conn.getresponse()
+        if reply.status != 200:
+            raise ValueError("Unexpected status")
+        body = reply.read(8193)
+        if len(body) > 8192:
+            raise ValueError("Oversized service response")
+        ping = json.loads(body)
+    finally:
+        conn.close()
+    if (ping.get("app") != "couchside-agent" or ping.get("ok") is not True
+            or ping.get("config_ok", True) is not True):
+        raise ValueError("Agent is not ready")
+
+    secure = ""
+    if not opted_out or any(k.startswith("tls_") for k in ping):
+        tls_port, fp = ping.get("tls_port"), ping.get("tls_fp")
+        if not valid_port(tls_port) or not isinstance(fp, str) or not re.fullmatch("[0-9a-fA-F]{64}", fp):
+            raise ValueError("Incomplete HTTPS details")
+        # The agent mints its own certificate. Compare the actual listener to
+        # its local fingerprint without sending an HTTP request or credential.
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        with socket.create_connection(("127.0.0.1", tls_port), timeout=1) as raw:
+            with ctx.wrap_socket(raw) as peer:
+                if hashlib.sha256(peer.getpeercert(True)).hexdigest() != fp.lower():
+                    raise ValueError("HTTPS certificate changed")
+        secure = "&tlsport=%d&fp=%s" % (tls_port, fp.lower())
+
+    host = (socket.gethostname().split(".")[0] or "localhost") + ".local"
+    with open(token_file) as f:
+        token = f.read().strip()
+    if not re.fullmatch(r"[!-~]{8,256}", token):
+        raise ValueError("Invalid pairing token")
+    url = "https://couchside.tv/pair#host=%s&port=%d&token=%s" % (
+        quote(host, safe=""), port, quote(token, safe=""))
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))  # route selection only, no data sent
+            ip = s.getsockname()[0]
+            if not ip.startswith("127."):
+                url += "&ip=" + ip
+    except OSError:
+        pass
+    return url + secure
+
+
+def ready_pair_url(config_file, token_file):
+    # Also bound a listener that trickles bytes without ever going idle.
+    signal.signal(signal.SIGALRM, lambda *_: sys.exit("Pairing timed out. Check couchside tls status and retry."))
+    signal.alarm(10)
+    for attempt in range(5):
+        try:
+            url = local_pair_url(config_file, token_file)
+            signal.alarm(0)
+            return url
+        except (OSError, ValueError, AttributeError, RecursionError, http.client.HTTPException):
+            if attempt == 4:
+                sys.exit("Pairing unavailable. Check couchside tls status and retry when the service is ready.")
+            time.sleep(1)
+# END LOCAL PAIRING PROBE
+print(ready_pair_url(sys.argv[1], sys.argv[2]))
+PYPAIR
 )"
-# HTTPS pair link (couchside.tv/pair relaunches the app). Android cameras
-# won't open custom schemes from a QR. Params ride the #fragment so the token
-# is never sent to the web server.
-PAIR_URL="https://couchside.tv/pair#host=${HOST_SHORT}.local&port=${PORT}&token=${TOKEN}"
-[ -n "$LAN_IP" ] && PAIR_URL="${PAIR_URL}&ip=${LAN_IP}"
 
 echo
 echo "=================================================================="
-echo " Couchside agent is running on ${HOST_SHORT}.local:${PORT}"
-echo
-# KI-022: the bearer token (and the pairing URL that embeds it) is NOT printed
-# by default — a plain-text secret persists in scrollback, shell history
-# captures, screenshots and screen shares long after the install. The QR below
-# carries the same link but only to the camera pointed at it. --show-token
-# opts back into the literal for headless/copy-paste pairing.
+if [ -n "$PAIR_URL" ]; then
+    echo " Pair Couchside by scanning the QR below with your phone camera."
+    echo " The code contains your pairing token. Keep it private."
+else
+    note "Pairing QR unavailable. Check 'couchside tls status' and the service log."
+    note "Once the service is ready, run 'couchside pair' on this computer."
+fi
+# KI-022: plain text only when explicitly requested, even if no renderer works.
 if [ "$SHOW_TOKEN" = "1" ]; then
+    TOKEN="$(cat "$TOKEN_FILE" 2>/dev/null || true)"
     echo " TOKEN: ${TOKEN}"
-    echo
-    echo " Pair the app by scanning this link with your phone camera:"
-    echo " ${PAIR_URL}"
-else
-    echo " Pair the app by scanning the QR code below with your phone camera."
-    echo " (The token itself isn't printed here so it can't leak via scrollback"
-    echo "  or screen shares — re-run with --show-token if you need the text.)"
+    if [ -n "$PAIR_URL" ]; then
+        echo " You can also pair by copying this link:"
+        echo " ${PAIR_URL}"
+    fi
 fi
 echo "=================================================================="
 echo
-if command -v qrencode >/dev/null 2>&1; then
-    qrencode -t ansiutf8 "$PAIR_URL"
-elif [ -f "$INSTALL_DIR/qr.py" ] && python3 "$INSTALL_DIR/qr.py" "$PAIR_URL" 2>/dev/null; then
-    # Pure-stdlib fallback: works on immutable distros with no qrencode.
-    :
-elif command -v npx >/dev/null 2>&1; then
-    # no -t flag: the qrcode CLI's default renderer draws in the terminal
-    npx --yes qrcode "$PAIR_URL" || echo "$PAIR_URL"
-else
-    # No QR renderer at all: pairing must not be blocked, so the URL prints
-    # here even without --show-token (this is the one case where the literal
-    # is the only way to pair from this terminal).
-    echo "(couldn't render a terminal QR here; pair by copying this link)"
-    echo " ${PAIR_URL}"
+if [ -n "$PAIR_URL" ]; then
+    if command -v qrencode >/dev/null 2>&1 && printf '%s' "$PAIR_URL" | qrencode -t ansiutf8; then
+        :
+    elif [ -f "$INSTALL_DIR/qr.py" ] && printf '%s' "$PAIR_URL" | python3 -I -c '
+import runpy, sys
+qr = runpy.run_path(sys.argv[1])
+print(qr["render_terminal"](qr["build_qr"](sys.stdin.read())))' "$INSTALL_DIR/qr.py" 2>/dev/null; then
+        :
+    else
+        note "No terminal QR renderer. Run 'couchside pair' or use --show-token to copy the link."
+    fi
 fi
 
 echo
-echo "On your phone: install Couchside (App Store / Google Play), open it, go to"
-echo "the Setup tab and tap Scan for boxes — or point your camera at the link"
-echo "above. A 6-digit PIN will appear on this box's screen; type it in to pair."
+echo "On your phone, open Couchside and choose Scan for boxes in Setup."
+echo "Enter the six-digit PIN shown on your computer to pair."
 echo
 echo "To re-show this later without a terminal: launch the 'Couchside — Pair"
 echo "Phone' tile from your Steam library (Game Mode included, it opens in Steam's"
@@ -3646,7 +3690,7 @@ echo "$PAIR_SCRIPT via Steam > Add a Non-Steam Game."
 # -> a browser; else it just prints the URL), and an SSH install with no DISPLAY
 # simply no-ops while the terminal QR above still stands. Only on a fresh token
 # (FRESH_TOKEN) and only unless the caller passed --no-open.
-if [ "$FRESH_TOKEN" = "1" ] && [ "$NO_OPEN" != "1" ] && [ -x "$PAIR_SCRIPT" ]; then
+if [ -n "$PAIR_URL" ] && [ "$FRESH_TOKEN" = "1" ] && [ "$NO_OPEN" != "1" ] && [ -x "$PAIR_SCRIPT" ]; then
     ( setsid "$PAIR_SCRIPT" >/dev/null 2>&1 & ) 2>/dev/null || true
     note "opened the pairing tutorial on this box's screen (--no-open to skip)"
 fi
