@@ -887,6 +887,9 @@ jobs:
       - name: Installer CLI + token-redaction pins
         run: bash tests/test_installer_cli.sh install.sh
 
+      - name: Installer and SSH pairing codes (local fixtures only)
+        run: python3 tests/test_installer_pairing.py
+
       # An owner who removes the Couchside panel in Decky's own plugin list (or
       # passes --no-decky) must STAY Decky-free. Every plain run -- including
       # `couchside update` and the phone's update button, which pass no flags --
@@ -1432,4 +1435,5 @@ jobs:
           python-version: '3.12'
       - run: 'python -m pip install --only-binary=:all: cryptography==46.0.7'
       - run: python tests/test_win_https_upload.py -q
+      - run: python tests/test_win_tray_qr.py -q
       - run: python tests/test_win_steam_cover.py -q

@@ -2,8 +2,9 @@ import { router, useSegments } from 'expo-router';
 import { BoxLimitError } from './basicRemote';
 import * as Linking from 'expo-linking';
 import { useCallback, useEffect, useRef } from 'react';
+import { Alert } from 'react-native';
 
-import { DEEPLINK_FORMS, parsePairLink } from './pairLink';
+import { DEEPLINK_FORMS, PairLinkVerificationError, pairVerificationMessage, parsePairLink } from './pairLink';
 import { DEFAULT_PORT } from './settings';
 import { navigateAfterPair } from './postPair';
 import { useBoxes } from './SettingsContext';
@@ -48,11 +49,12 @@ export function DeepLinkHandler() {
       // handler accepted ANY host — `couchside://setup?host=evil.com&token=x`
       // added a public box to the fleet, and the app then sent the token there
       // and polled it forever. parsePairLink enforces the LAN allowlist, the
-      // origin binding, and reject-rather-than-sanitise; a refused link is a
-      // silent no-op here exactly as an incomplete one always was (there is no
-      // UI surface on a cold-start URL to explain into).
+      // origin binding and field validation. Never echo the supplied URL.
       const parsed = parsePairLink(url, { forms: DEEPLINK_FORMS, defaultPort: DEFAULT_PORT });
-      if (!parsed.ok) return;
+      if (!parsed.ok) {
+        if (parsed.reason === 'bad-tls') Alert.alert('Incomplete security details', pairVerificationMessage);
+        return;
+      }
 
       // Arrived before the fleet loaded, apply it once ready (see effect below).
       if (!readyRef.current) {
@@ -68,6 +70,10 @@ export function DeepLinkHandler() {
         // resolve the tour step or normal pairing destination against this box.
         if (!inTabs.current) router.replace('/(tabs)');
       }, (error) => {
+        if (error instanceof PairLinkVerificationError) {
+          Alert.alert("Couldn't verify that computer", pairVerificationMessage);
+          return;
+        }
         if (error instanceof BoxLimitError) router.navigate({ pathname: '/(tabs)/setup', params: { tab: 'account' } });
         // addBox failed (storage write) — stay put rather than opening a remote
         // for a box that was never saved.

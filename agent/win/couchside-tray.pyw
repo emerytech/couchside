@@ -18,8 +18,10 @@ so it is in the tray at logon.
 """
 
 import ctypes
+import http.client
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -28,7 +30,6 @@ import webbrowser
 from ctypes import wintypes
 
 import tkinter as tk
-from urllib.request import urlopen
 from urllib.parse import quote
 
 # qr.py sits next to this file once installed (the installer copies it into the
@@ -75,7 +76,7 @@ def read_port():
     try:
         with open(CONFIG_PATH, encoding="utf-8-sig") as f:
             p = json.load(f).get("port")
-        if isinstance(p, int) and 1 <= p <= 65535:
+        if type(p) is int and 1 <= p <= 65535:
             return p
     except Exception:
         pass
@@ -108,12 +109,34 @@ def _pair_lan_ip():
         return None
 
 
-def build_pair_url(token, port):
+def build_pair_url(token, port, ping):
+    """Mirror the Windows agent's pairing fragment only from a live advert."""
+    if not token or not ping:
+        return None
+    tls = {k for k in ping if k.lower().startswith("tls") or k.lower() in ("fp", "spki")}
+    if tls:
+        tls_port = ping.get("tls_port")
+        if (tls - {"tls_port", "tls_fp", "tls_spki"}
+                or type(tls_port) is not int or not 1 <= tls_port <= 65535
+                or tls_port == port):
+            return None
+        for field in ("tls_fp", "tls_spki"):
+            if field == "tls_spki" and field not in ping:
+                continue
+            value = ping.get(field)
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+                return None
+    elif not re.fullmatch(r"0\.(?:[12]\.0|3\.[0-9]|4\.(?:[0-9]|1[0-2]))-win", ping["version"]):
+        # Only known pre-HTTPS Windows releases are unambiguously legacy.
+        # Newer agents omit the advert both on --no-tls and on startup failure.
+        return None
     url = "https://couchside.tv/pair#host=%s&port=%d&token=%s" % (
         quote(_pair_hostname(), safe=""), port, quote(token, safe=""))
     ip = _pair_lan_ip()
     if ip:
         url += "&ip=" + quote(ip, safe="")
+    if tls:
+        url += "&tlsport=%d&fp=%s" % (tls_port, ping["tls_fp"].lower())
     return url
 
 
@@ -192,14 +215,40 @@ def set_agent_elevated(on):
         return False
 
 
-def ping_running(port, timeout=1.5):
-    """True if the agent answers /api/ping on loopback (proves it is actually
-    serving, not merely that the task exists)."""
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate ping field")
+    return result
+
+
+def ping_agent(port, timeout=1.5):
+    """Direct loopback only. Never send credentials, proxy or follow redirects."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
-        with urlopen("http://127.0.0.1:%d/api/ping" % port, timeout=timeout) as r:
-            return r.status == 200
-    except Exception:
-        return False
+        conn.request("GET", "/api/ping")
+        with conn.getresponse() as r:
+            if (r.status != 200 or r.headers.get_content_type() != "application/json"
+                    or r.getheader("Transfer-Encoding")):
+                return None
+            size = int(r.getheader("Content-Length", "0"))
+            if not 0 < size <= 4096:
+                return None
+            body = r.read(size)
+            if len(body) != size:
+                return None
+            data = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_fields)
+        if (isinstance(data, dict) and data.get("ok") is True
+                and data.get("app") == "couchside-agent"
+                and data.get("host") == socket.gethostname().split(".")[0]
+                and isinstance(data.get("version"), str)
+                and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc[0-9]+)?-win", data["version"])):
+            return data
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -380,6 +429,7 @@ class Panel:
         if self.win and self.win.winfo_exists():
             self.win.destroy()
         self.win = None
+        self.qr_url = None
 
     def show(self):
         self.hide()
@@ -433,8 +483,8 @@ class Panel:
         self.token_lbl.pack(pady=(2, 0))
         self.token_lbl.bind("<Button-1>", self._toggle_token)
 
-        self._btn(outer, "Open pairing page", self.on_pair_page,
-                  fg=BLUE).pack(fill="x", pady=(8, 0))
+        self.pair_button = self._btn(outer, "Open pairing page", self.on_pair_page, fg=BLUE)
+        self.pair_button.pack(fill="x", pady=(8, 0))
 
         # Start-at-logon toggle
         self.logon_var = tk.BooleanVar(value=bool(logon_enabled()))
@@ -471,8 +521,9 @@ class Panel:
                      side="right")
         foot.winfo_children()[-1].bind("<Button-1>", lambda e: self.app.quit())
 
-        self._render_qr()
+        self._render_qr(None, None, "Checking agent…")
         self._sync(self.app.running)
+        self.app.poll_now()
 
         # Position as a flyout above the tray (bottom-right), then focus so a
         # click elsewhere dismisses it like a real menu.
@@ -508,22 +559,19 @@ class Panel:
         else:
             self.token_lbl.configure(text="token ••••  (tap to reveal)")
 
-    def _render_qr(self):
+    def _render_qr(self, url, model, message, available=False):
         self._render_pairinfo()
+        self.pair_button.configure(state="normal" if available else "disabled")
+        if url and self.qr_url == url:
+            return
+        self.qr_url = url
         c = self.qr_canvas
         c.delete("all")
-        tok = self.app.token
-        if not tok or _qr is None:
-            c.create_text(95, 95, text="QR unavailable", fill="#888",
-                          font=("Consolas", 10))
+        if model is None:
+            c.create_text(95, 95, text=message, fill="#555", width=170,
+                          justify="center", font=("Consolas", 10))
             return
-        try:
-            model = _qr.build_qr(build_pair_url(tok, self.app.port))
-            n = model.get_module_count()
-        except Exception:
-            c.create_text(95, 95, text="QR encode failed", fill="#888",
-                          font=("Consolas", 10))
-            return
+        n = model.get_module_count()
         quiet = 2
         scale = int(190 / (n + quiet * 2)) or 1
         off = (190 - (n + quiet * 2) * scale) // 2 + quiet * scale
@@ -547,12 +595,15 @@ class Panel:
 
     # --- actions ---
     def on_start(self):
+        self.app.invalidate_pairing()
         threading.Thread(target=self._act, args=(agent_start,), daemon=True).start()
 
     def on_stop(self):
+        self.app.invalidate_pairing()
         threading.Thread(target=self._act, args=(agent_stop,), daemon=True).start()
 
     def on_restart(self):
+        self.app.invalidate_pairing()
         def seq():
             agent_stop()
             import time
@@ -618,6 +669,7 @@ class TrayApp:
         self.port = read_port()
         self.token = read_token()
         self.running = False
+        self.poll_id = 0
         self.panel = Panel(self)
 
         self.icon_running = make_icon(GREEN)
@@ -677,18 +729,51 @@ class TrayApp:
         self.poll_now()
         self.root.after(POLL_MS, self._tick)
 
+    def invalidate_pairing(self):
+        self.poll_id += 1
+        if self.panel.win:
+            self.panel._render_qr(None, None, "Checking agent…")
+
     def poll_now(self):
-        port = self.port
+        self.poll_id += 1
+        request = self.poll_id
+        visible = self.panel.win is not None
+        previous = self.panel.qr_url if visible else None
+
         def worker():
-            running = ping_running(port)
-            self.root.after(0, lambda: self._apply(running))
+            port = read_port()
+            token = read_token() if visible else None
+            ping = ping_agent(port)
+            url = model = None
+            if visible and ping and _qr is not None:
+                try:
+                    url = build_pair_url(token, port, ping)
+                    if url and url != previous:
+                        model = _qr.build_qr(url)
+                except Exception:
+                    url = None
+            if port != read_port() or (visible and token != read_token()):
+                token = ping = url = model = None
+            self.root.after(0, lambda: self._apply(request, port, token, bool(ping), url, model))
+
+        # Bound the age of a visible code even if a server trickles its response.
+        self.root.after(2400, lambda: self._apply(request, self.port, self.token, False, None, None))
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply(self, running):
-        if running != self.running:
+    def _apply(self, request, port, token, running, url, model):
+        if request != self.poll_id:
+            return  # Late worker, previous flyout or an already handled timeout.
+        self.poll_id += 1
+        if self.port != port or running != self.running:
+            self.port = port
             self.running = running
             self._update_icon()
         self.panel._sync(running)
+        if self.panel.win:
+            self.token = token
+            message = ("QR unavailable.\nCheck the pairing page on this PC." if running
+                       else "Agent unavailable")
+            self.panel._render_qr(url, model, message, available=running)
 
     def quit(self):
         self._remove_icon()
