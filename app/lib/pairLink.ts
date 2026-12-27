@@ -404,6 +404,7 @@ export function buildPairLink(box: {
   port: number;
   token: string;
   lastIp?: string;
+  secure?: boolean;
   tlsPort?: number;
   fp?: string;
 }): string | null {
@@ -420,7 +421,7 @@ export function buildPairLink(box: {
   // policy as the reader's own ip handling.
   if (box.lastIp && isLanIpv4(box.lastIp, true)) q += `&ip=${encodeURIComponent(box.lastIp)}`;
   // Refuse to turn incomplete TLS metadata into a legacy invitation.
-  if (box.tlsPort !== undefined || box.fp !== undefined) {
+  if (box.secure || box.tlsPort !== undefined || box.fp !== undefined) {
     const fp = (box.fp ?? '').trim().toLowerCase();
     if (typeof box.tlsPort !== 'number' || !Number.isInteger(box.tlsPort) ||
         box.tlsPort < 1 || box.tlsPort > 65535 || !/^[0-9a-f]{64}$/.test(fp)) return null;

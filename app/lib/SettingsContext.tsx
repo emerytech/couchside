@@ -182,7 +182,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       // changes to the saved token, address and active box on a re-pair.
       // Fetch the cert over the IP when we have one (a QR/discovery `ip=`): an
       // mDNS `.local` host may not resolve on the phone (observed on iOS), which
-      // would silently drop the box to plaintext. The pin binds to the cert (its
+      // would prevent verification. The pin binds to the cert (its
       // modulus), not the address, so fetching by IP is equivalent + reliable.
       function checkTarget() {
         if (!access.current.ready) throw new Error('Pairing is loading. Try again in a moment.');

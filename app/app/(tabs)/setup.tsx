@@ -153,8 +153,9 @@ function PairingQrModal({ box, onClose }: { box: Box | null; onClose: () => void
   // The shared writer refuses a box whose link the shared reader would refuse
   // (a host outside the LAN allowlist, a malformed port/token). Rendering a QR
   // this same app's scanner rejects would be worse than not rendering one, so
-  // such a box gets the copy-by-hand fallback plus one line of why.
+  // direct users to a fresh code from the computer when verification is needed.
   const url = box ? buildPairLink(box) : null;
+  const needsFreshCode = !url && !!box && (box.secure || box.tlsPort !== undefined || box.fp !== undefined);
   return (
     <Modal
       visible={box != null}
@@ -173,9 +174,11 @@ function PairingQrModal({ box, onClose }: { box: Box | null; onClose: () => void
           <Text style={styles.qrCaption}>
             {url != null
               ? 'Scan with another device to pair it'
-              : "This box's address can't be encoded as a scannable code — enter these details by hand on the other device instead."}
+              : needsFreshCode
+                ? 'Open Couchside on your computer and scan a fresh pairing code to verify this connection.'
+                : "This box's address can't be encoded as a scannable code — enter these details by hand on the other device instead."}
           </Text>
-          {box && (
+          {box && !needsFreshCode && (
             <View style={styles.qrFallback}>
               <Text style={styles.qrFallbackText} selectable>
                 {box.host}:{box.port}

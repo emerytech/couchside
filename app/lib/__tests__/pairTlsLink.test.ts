@@ -37,6 +37,7 @@ test('QR and scheme links require both TLS fields or neither', () => {
     assert.ok(old.ok);
     assert.equal('tlsPort' in old.link, false);
   }
+  assert.equal(buildPairLink({ ...legacy, secure: true }), null);
   assert.equal(buildPairLink({ ...legacy, tlsPort: 8788 }), null);
   assert.equal(buildPairLink({ ...legacy, fp: advert.fp }), null);
   assert.ok(buildPairLink(invitation)?.includes('&tlsport=8788&fp=' + advert.fp));
