@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { comparePuckFirmware, keepPuckFlashResult, puckCheckMessage, pairingNameValid, pairingDeviceLabel, pairingSlotLabel, pairingSlotSummary } from '../openpuck.ts';
+import { comparePuckFirmware, keepPuckFlashResult, puckCheckMessage, puckReleaseHint, pairingNameValid, pairingDeviceLabel, pairingSlotLabel, pairingSlotSummary } from '../openpuck.ts';
+
+test('firmware hints distinguish connected receivers, mounted boards and batch mode', () => {
+  assert.match(puckReleaseHint('puck_present', false), /Inspect.*compare versions.*bootloader/);
+  assert.match(puckReleaseHint('no_board', false), /NICENANO/);
+  assert.match(puckReleaseHint('board_ready', false), /update mode/);
+  for (const state of ['puck_present', 'board_ready', 'no_board']) {
+    assert.match(puckReleaseHint(state, true), /pinned version/);
+    assert.doesNotMatch(puckReleaseHint(state, false), /up to date|on the newest/i);
+  }
+});
 
 test('a confirmed flash survives the USB reboot, including a temporary disconnect', () => {
   for (const [from, to] of [

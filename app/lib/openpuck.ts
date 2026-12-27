@@ -23,6 +23,17 @@ export function comparePuckFirmware(installed: string, latest: string, dirty = f
   }
   return 'current';
 }
+
+// The agent compares published firmware with its fallback, not with the device.
+export function puckReleaseHint(state: string, auto: boolean) {
+  if (auto) return 'Auto-flash uses the pinned version. Turn it off to choose another version.';
+  if (state === 'puck_present') {
+    return 'Inspect your OpenPuck in Device information to compare versions. To flash, enter bootloader mode in Firmware & updates.';
+  }
+  if (state === 'board_ready') return 'The board is in update mode. Use Flash receiver to install the pinned version.';
+  return 'Connect an OpenPuck or mount its NICENANO drive to flash firmware.';
+}
+
 export function puckCheckMessage(r: PuckResult) {
   if (!r.ok) return r.error || 'Check interrupted. No pass recorded.';
   return `${r.usb_ok ? 'USB replies passed' : 'USB check incomplete'} (${r.responses ?? 0}). ${r.wireless_ok ? 'Wireless input stream confirmed.' : 'Wireless input not confirmed. Turn on a paired controller and retry.'} This does not verify every button, axis, or game.`;

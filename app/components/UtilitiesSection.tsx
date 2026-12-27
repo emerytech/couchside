@@ -27,7 +27,7 @@ import { ActivityIndicator, AppState, Pressable, StyleSheet, Switch, Text, View 
 
 import { useConfirm } from './ConfirmDialog';
 import { OpenpuckDeviceTools } from './OpenpuckDeviceTools';
-import { keepPuckFlashResult } from '@/lib/openpuck';
+import { keepPuckFlashResult, puckReleaseHint } from '@/lib/openpuck';
 import {
   confirmDeckyLoaderInstall, confirmRestartDecky, toneColor, useDeckyLoaderOp,
 } from '@/components/DeckyCard';
@@ -568,7 +568,8 @@ function BoxUtilities({ caps, context = 'setup' }: UtilitiesProps) {
                     { borderColor: t.blue, opacity: running ? 0.6 : pressed ? 0.8 : 1 },
                   ]}
                   accessibilityRole="button"
-                  accessibilityLabel="Flash OpenPuck receiver"
+                  accessibilityLabel={latest?.available && latest.pinned_tag
+                    ? `Flash OpenPuck receiver with pinned version ${latest.pinned_tag}` : 'Flash OpenPuck receiver'}
                 >
                   {running ? (
                     <ActivityIndicator size="small" color={t.blue} />
@@ -576,7 +577,8 @@ function BoxUtilities({ caps, context = 'setup' }: UtilitiesProps) {
                     <Ionicons name="flash-outline" size={16} color={t.blue} />
                   )}
                   <Text style={[styles.btnText, { color: t.blue }]}>
-                    {running ? 'Flashing…' : 'Flash receiver'}
+                    {running ? 'Flashing…' : latest?.available && latest.pinned_tag
+                      ? `Flash receiver · pinned ${latest.pinned_tag}` : 'Flash receiver'}
                   </Text>
                 </Pressable>
               ) : null}
@@ -639,12 +641,12 @@ function BoxUtilities({ caps, context = 'setup' }: UtilitiesProps) {
                         {checking ? 'Checking…' : 'Check for newer firmware'}
                       </Text>
                     </Pressable>
-                  ) : latest.available && latest.is_newer ? (
+                  ) : latest.available && latest.tag ? (
                     <>
                       <Text style={styles.newerLine}>
-                        {`Newer firmware available${latest.tag ? ` (${latest.tag})` : ''}.`}
+                        {`Latest Couchside release · ${latest.tag}`}
                       </Text>
-                      {canFlash ? (
+                      {canFlash && latest.is_newer && !autoflash ? (
                         <Pressable
                           onPress={() => flashOpenpuck('latest')}
                           disabled={running}
@@ -665,16 +667,14 @@ function BoxUtilities({ caps, context = 'setup' }: UtilitiesProps) {
                           </Text>
                         </Pressable>
                       ) : (
-                        <Text style={styles.newerHint}>Plug a board in to flash it.</Text>
+                        <Text style={styles.newerHint}>{puckReleaseHint(u.state, autoflash)}</Text>
                       )}
                     </>
                   ) : (
                     <Text style={styles.newerLine}>
-                      {latest.available
-                        ? "You're on the newest firmware."
-                        : latest.error === 'old-agent'
-                          ? "Update the box's Couchside service to check for newer firmware."
-                          : "Couldn't reach the box to check."}
+                      {latest.error === 'old-agent'
+                        ? "Update the box's Couchside service to check for newer firmware."
+                        : "Couldn't reach the box to check."}
                     </Text>
                   )}
                 </View>
