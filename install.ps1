@@ -364,6 +364,7 @@ else {
             # the current directory, PYTHONPATH and user site. The only public
             # keys accepted are those in this installer, never from the feed.
             $verifyRelease = @'
+import base64
 import hashlib
 import sys
 from pathlib import Path
@@ -395,6 +396,8 @@ else:
     fail('Release signature INVALID.')
 
 # Verify and compile the staged files without importing or running their code.
+# Return the exact bytes checked, never a path for the elevated parent to reopen.
+payloads = []
 lines = manifest.decode('utf-8').splitlines()
 for name in sys.argv[2].split(','):
     data = (root / name).read_bytes()
@@ -406,16 +409,90 @@ for name in sys.argv[2].split(','):
         compile(data, name, 'exec')
     except (SyntaxError, ValueError):
         fail(name + ' failed to compile.')
-print('verified')
+    payloads.append(base64.b64encode(data).decode('ascii'))
+print('verified', *payloads, sep='\n')
 '@
-            $result = & $consolePy -I -B -c $verifyRelease $tmp ($required -join ',') @ReleasePubKeys
-            if ($LASTEXITCODE -ne 0 -or "$result" -cne 'verified') {
-                throw "Release verification failed. Existing installation retained. $result"
+            $result = @(& $consolePy -I -B -c $verifyRelease $tmp ($required -join ',') @ReleasePubKeys)
+            if ($LASTEXITCODE -ne 0 -or $result.Count -ne (1 + $required.Count) -or $result[0] -cne 'verified') {
+                throw "Release verification failed. Existing installation retained. $($result[0])"
             }
             Write-Host 'Release signature: verified (maintainer offline key).'
-            Stop-AgentTask
-            foreach ($a in $required) {
-                Copy-Item -LiteralPath (Join-Path $tmp $a) -Destination (Join-Path $InstallDir $a) -Force
+
+            # Stage on the installation volume before stopping the old task.
+            # ReplaceFile keeps each previous file alongside the staged bytes.
+            $stage = (New-Item -ItemType Directory -Path (Join-Path $InstallDir ('.update-' + [guid]::NewGuid().ToString('N')))).FullName
+            $preserveStage = $false
+            try {
+                $files = foreach ($i in 0..($required.Count - 1)) {
+                    $name = $required[$i]
+                    $path = Join-Path $InstallDir $name
+                    $next = Join-Path $stage $name
+                    [IO.File]::WriteAllBytes($next, [Convert]::FromBase64String($result[$i + 1]))
+                    $prior = if ([IO.File]::Exists($path)) {
+                        [Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
+                    }
+                    [pscustomobject]@{
+                        Path = $path
+                        Next = $next
+                        Backup = "$next.old"
+                        Prior = $prior
+                        Verified = $result[$i + 1]
+                        Created = $false
+                    }
+                }
+                $wasRunning = (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running'
+                $applied = [Collections.Stack]::new()
+                try {
+                    Stop-AgentTask
+                    foreach ($file in $files) {
+                        # Record the attempt first. ReplaceFile can move the original
+                        # to its backup even if the final rename fails.
+                        $applied.Push($file)
+                        if ($null -ne $file.Prior) {
+                            [IO.File]::Replace($file.Next, $file.Path, $file.Backup)
+                        } else {
+                            [IO.File]::Move($file.Next, $file.Path)
+                            $file.Created = $true
+                        }
+                    }
+                    foreach ($file in $files) {
+                        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file.Path)) -cne $file.Verified) {
+                            throw "Installed file differs from the verified release: $($file.Path)"
+                        }
+                    }
+                } catch {
+                    $failure = $_
+                    $restoreErrors = @()
+                    foreach ($file in $applied) {
+                        try {
+                            if ($file.Created) {
+                                [IO.File]::Delete($file.Path)
+                            } elseif ($null -ne $file.Prior -and [IO.File]::Exists($file.Backup)) {
+                                if ([IO.File]::Exists($file.Path)) {
+                                    [IO.File]::Replace($file.Backup, $file.Path, "$($file.Next).failed")
+                                } else {
+                                    [IO.File]::Move($file.Backup, $file.Path)
+                                }
+                            }
+                            # Never restart a partially restored release.
+                            $restored = if ([IO.File]::Exists($file.Path)) {
+                                [Convert]::ToBase64String([IO.File]::ReadAllBytes($file.Path))
+                            }
+                            if ($restored -cne $file.Prior) { throw "Could not restore $($file.Path)" }
+                        } catch { $restoreErrors += $_.Exception.Message }
+                    }
+                    if ($restoreErrors) {
+                        $preserveStage = $true
+                        throw "Agent update failed ($failure). Incomplete rollback. Task left stopped. Recovery files: $stage. $restoreErrors"
+                    }
+                    if ($wasRunning) {
+                        try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop }
+                        catch { throw "Agent files restored after $failure but task restart failed: $_" }
+                    }
+                    throw $failure
+                }
+            } finally {
+                if (-not $preserveStage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
             }
         } finally {
             Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue

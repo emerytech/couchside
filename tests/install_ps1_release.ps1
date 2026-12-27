@@ -51,7 +51,51 @@ $names = @('couchsided-win.py','qr.py','couchside-tray.pyw')
 $root = Join-Path ([IO.Path]::GetTempPath()) ('Couchside Fixture ' + [guid]::NewGuid().ToString('N'))
 $InstallDir = Join-Path $root 'agent'
 $originalTemp = $env:TEMP
-function Stop-AgentTask { $script:stops++ }
+# The installer must never talk to the real Task Scheduler in these tests.
+$TaskName = 'Fixture agent'
+function Get-ScheduledTask {
+    param([string]$TaskName, [string]$ErrorAction)
+    if ($TaskName -ne 'Fixture agent') { throw 'Unexpected task' }
+    if ($mode -eq 'fail-new') { return }
+    if ($mode -eq 'fail-idle') { return [pscustomobject]@{ State = 'Ready' } }
+    return [pscustomobject]@{ State = 'Running' }
+}
+function Assert-PriorFiles {
+    foreach ($name in $names) {
+        $target = Join-Path $InstallDir $name
+        if ($name -in $absent) {
+            if (Test-Path -LiteralPath $target) { throw "Left new file $name" }
+        } elseif ([IO.File]::ReadAllText($target) -ne "prior-$name") {
+            throw "Changed previous $name"
+        }
+    }
+}
+function Start-ScheduledTask {
+    param([string]$TaskName, [string]$ErrorAction)
+    if ($TaskName -ne 'Fixture agent') { throw 'Unexpected restart' }
+    Assert-PriorFiles
+    $script:starts++
+}
+function Stop-AgentTask {
+    $script:stops++
+    if ($mode -eq 'swap-temp') {
+        foreach ($name in $names) {
+            [IO.File]::WriteAllText((Join-Path $tmp $name), 'changed after verification')
+        }
+    }
+    if ($mode -eq 'replaced-stage') {
+        [IO.File]::WriteAllText((Join-Path $stage $names[0]), 'changed install staging')
+    }
+    if ($mode -eq 'fail-recovery') {
+        # Block the atomic restore of file one. File two should still be restored.
+        [IO.Directory]::CreateDirectory((Join-Path $stage "$($names[0]).failed")) | Out-Null
+    }
+    if ($mode -like 'fail-*') {
+        # Force a real filesystem failure on the second or third replacement.
+        $index = if ($mode -eq 'fail-second') { 1 } else { 2 }
+        [IO.File]::Delete((Join-Path $stage $names[$index]))
+    }
+}
 function Invoke-WebRequest {
     param([string]$Uri, [switch]$UseBasicParsing, [string]$OutFile)
     $name = $Uri.Substring('fixture/'.Length)
@@ -64,13 +108,23 @@ function Invoke-WebRequest {
 try {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     $env:TEMP = $root
-    $modes = @('ok', 'no-verifier')
+    $modes = @('ok', 'no-verifier', 'swap-temp', 'fail-second', 'fail-third',
+               'fail-idle', 'fail-new', 'fail-mixed', 'replaced-stage', 'fail-recovery')
     foreach ($asset in ($names + @('SHA256SUMS', 'SHA256SUMS.sig'))) {
         $modes += @("missing-$asset", "bad-$asset")
     }
     foreach ($mode in $modes) {
-        foreach ($name in $names) { [IO.File]::WriteAllText((Join-Path $InstallDir $name),'prior') }
+        $absent = switch ($mode) {
+            'fail-new' { $names }
+            'fail-mixed' { $names[1] }
+        }
+        foreach ($name in $names) {
+            $target = Join-Path $InstallDir $name
+            if ($name -in $absent) { [IO.File]::Delete($target) }
+            else { [IO.File]::WriteAllText($target, "prior-$name") }
+        }
         $script:stops = 0
+        $script:starts = 0
         $message = $null
         $testBody = $body
         if ($mode -eq 'no-verifier') {
@@ -81,7 +135,22 @@ try {
             . $guard
             & ([scriptblock]::Create($testBody))
         } catch { $message = $_.Exception.Message }
-        if ($mode -eq 'ok') {
+        if ($mode -eq 'fail-recovery') {
+            if ($script:starts -or $message -notlike '*Incomplete rollback*') { throw "Unsafe recovery: $message" }
+            $recovery = Get-ChildItem -Force -LiteralPath $InstallDir -Filter '.update-*'
+            $backup = Join-Path $recovery.FullName "$($names[0]).old"
+            if ([IO.File]::ReadAllText($backup) -ne "prior-$($names[0])") { throw 'Recovery copy missing' }
+            if ([IO.File]::ReadAllText((Join-Path $InstallDir $names[1])) -ne "prior-$($names[1])") {
+                throw 'Other files were not restored'
+            }
+            Remove-Item -LiteralPath $recovery.FullName -Recurse -Force
+        } elseif ($mode -like 'fail-*' -or $mode -eq 'replaced-stage') {
+            $expectedStarts = if ($mode -in @('fail-idle','fail-new')) { 0 } else { 1 }
+            if (-not $message -or $script:stops -ne 1 -or $script:starts -ne $expectedStarts) {
+                throw "Incorrect recovery for $mode. Stops $script:stops, starts $script:starts. $message"
+            }
+            Assert-PriorFiles
+        } elseif ($mode -in @('ok', 'swap-temp')) {
             if ($message -or $script:stops -ne 1) { throw "Valid feed failed ($script:stops task stops) $message" }
             foreach ($name in $names) {
                 $installed = [IO.File]::ReadAllBytes((Join-Path $InstallDir $name))
@@ -98,11 +167,10 @@ try {
                 default { 'checksum mismatch' }
             }
             if (-not $message -or $message -notlike "*$expected*" -or $script:stops) { throw "$mode expected '$expected' with no stops, got $script:stops stops, $message" }
-            foreach ($name in $names) {
-                if ([IO.File]::ReadAllText((Join-Path $InstallDir $name)) -ne 'prior') { throw "Changed previous $name" }
-            }
+            Assert-PriorFiles
         }
         if (Get-ChildItem -LiteralPath $root -Filter 'couchside-dl-*') { throw 'Staging directory left behind' }
+        if (Get-ChildItem -Force -LiteralPath $InstallDir -Filter '.update-*') { throw 'Install scratch left behind' }
         Write-Host "PASS $mode"
     }
 } finally {

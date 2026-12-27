@@ -1,4 +1,5 @@
 """Offline installer tests. Run with Python 3 and cryptography, no real signing keys."""
+import base64
 import hashlib
 from pathlib import Path
 import shutil
@@ -27,7 +28,8 @@ class InstallerRelease(unittest.TestCase):
             Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode("ascii") for k in self.keys]
         for name in FILES:
             # A successful check must compile, never execute, downloaded code.
-            (self.feed / name).write_bytes(b"raise RuntimeError('executed fixture')\n")
+            (self.feed / name).write_bytes(
+                f"# {name}\nraise RuntimeError('executed fixture')\n".encode("ascii"))
         self.sign()
 
     def sign(self, key=None, names=FILES):
@@ -48,7 +50,14 @@ class InstallerRelease(unittest.TestCase):
             cwd=self.feed, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0 if expected == "verified" else 1,
                          result.stdout + result.stderr)
-        self.assertIn(expected, result.stdout)
+        if expected == "verified":
+            lines = result.stdout.splitlines()
+            self.assertEqual(lines[0], expected)
+            self.assertEqual([base64.b64decode(x, validate=True) for x in lines[1:]],
+                             [(self.feed / name).read_bytes() for name in FILES])
+        else:
+            self.assertIn(expected, result.stdout)
+            self.assertNotIn("verified", result.stdout)
 
     def test_rollover_and_untrusted_key(self):
         (self.feed / "cryptography.py").write_text("raise ImportError", encoding="ascii")
