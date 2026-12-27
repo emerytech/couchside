@@ -3644,6 +3644,10 @@ PYPAIR
 echo
 echo "=================================================================="
 if [ -n "$PAIR_URL" ]; then
+    # Match Setup's success prompt using the verified address, without the token.
+    pair_host="${PAIR_URL#*#host=}"
+    pair_port="${PAIR_URL#*&port=}"
+    echo " Couchside agent is running on ${pair_host%%&*}:${pair_port%%&*}"
     echo " Pair Couchside by scanning the QR below with your phone camera."
     echo " The code contains your pairing token. Keep it private."
 else

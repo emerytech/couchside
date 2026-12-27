@@ -102,6 +102,8 @@ class PairingTests(unittest.TestCase):
     def test_live_tls_and_encoding(self):
         output = self.banner()
         self.assertNotIn('test+', output)
+        self.assertIn('Couchside agent is running on ', output)
+        self.assertIn(f'.local:{self.http.server_port}\n', output)
         self.assertNotIn('token=', output)
         url = urlsplit(self.output.read_text())
         self.assertEqual((url.scheme, url.netloc, url.path, url.query), ('https', 'couchside.tv', '/pair', ''))
@@ -134,6 +136,7 @@ class PairingTests(unittest.TestCase):
         self.env.update(SHOW_TOKEN='1', FRESH_TOKEN='1', NO_OPEN='0', PAIR_SCRIPT='/bin/true')
         output = self.banner()
         self.assertIn('Pairing QR unavailable', output)
+        self.assertNotIn('Couchside agent is running on', output)
         self.assertIn(TOKEN, output)
         self.assertNotIn('token=', output)
         self.assertNotIn('opened the pairing tutorial', output)
