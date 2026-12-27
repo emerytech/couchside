@@ -73,6 +73,43 @@ function patchConnectSource(source) {
     return source.replace(connectBefore, connectAfter);
 }
 
+// Apply independently so a build with the timeout patch already installed
+// upgrades in place. A failed connect closes its transport before onError.
+// The subsequent JS destroy still needs one onClose to release its listeners.
+const destroyBefore = `    public void destroy() {
+        try {
+            // close the socket
+            if (socket != null && !socket.isClosed()) {
+                closed = true;
+                socket.close();
+                receiverListener.onClose(getId(), null);
+                socket = null;
+            }
+        } catch (IOException e) {
+            receiverListener.onClose(getId(), e);
+        }
+    }`;
+const destroyAfter = `    public synchronized void destroy() {
+        if (socket == null) return;
+        closed = true;
+        IOException error = null;
+        try {
+            if (!socket.isClosed()) socket.close();
+        } catch (IOException e) {
+            error = e;
+        }
+        socket = null;
+        receiverListener.onClose(getId(), error);
+    }`;
+
+function patchDestroySource(source) {
+    if (source.split(destroyAfter).length === 2 && !source.includes(destroyBefore)) return source;
+    if (source.split(destroyBefore).length !== 2 || source.includes(destroyAfter)) {
+        throw new Error('TCP socket Android destroy changed upstream; review this patch before building.');
+    }
+    return source.replace(destroyBefore, destroyAfter);
+}
+
 function patchPackage(packageDir) {
     const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
     if (pkg.name !== 'react-native-tcp-socket' || pkg.version !== '6.4.2') {
@@ -83,14 +120,14 @@ function patchPackage(packageDir) {
     const patched = patchSource(source);
     const clientFile = path.join(packageDir, 'android/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java');
     const client = fs.readFileSync(clientFile, 'utf8');
-    const patchedClient = patchConnectSource(client);
+    const patchedClient = patchDestroySource(patchConnectSource(client));
     if (source !== patched) fs.writeFileSync(file, patched);
     if (client !== patchedClient) fs.writeFileSync(clientFile, patchedClient);
     return source !== patched || client !== patchedClient;
 }
 
-module.exports = { patchSource, patchPackage, before, after, patchConnectSource, connectBefore, connectAfter };
+module.exports = { patchSource, patchPackage, before, after, patchConnectSource, connectBefore, connectAfter, destroyBefore, destroyAfter };
 if (require.main === module) {
     patchPackage(path.resolve(__dirname, '../node_modules/react-native-tcp-socket'));
-    console.log('Verified Android TCP socket cleanup and connection timeout patches (6.4.2).');
+    console.log('Verified Android TCP socket cleanup, connection timeout and close notification patches (6.4.2).');
 }
