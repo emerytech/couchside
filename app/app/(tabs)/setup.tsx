@@ -44,7 +44,7 @@ import { DirectTvSetup } from '@/components/DirectTvSetup';
 import { BoxScanQr } from '@/components/BoxScanQr';
 import { SetupProgress, SETUP_GUIDE_URL } from '@/components/SetupProgress';
 import { UtilitiesSection } from '@/components/UtilitiesSection';
-import { buildPairLink } from '@/lib/pairLink';
+import { needsVerifiedShare, sharePairingLink } from '@/lib/sharePairing';
 import { GuideHoldSetup } from '@/components/GuideHoldSetup';
 import { SmartTvSetup } from '@/components/SmartTvSetup';
 import { TabScreen } from '@/components/TabScreen';
@@ -148,17 +148,18 @@ const QR_SIZE = 232;
 // story (components/SetupProgress.tsx) and is imported above — one definition,
 // and importing it the other way round would make the two files a cycle.
 
-function PairingQrModal({ box, onClose }: { box: Box | null; onClose: () => void }) {
+function PairingQrModal({ box, onClose }: { box: Box; onClose: () => void }) {
   const styles = useThemedStyles(makeStyles);
-  // The shared writer refuses a box whose link the shared reader would refuse
-  // (a host outside the LAN allowlist, a malformed port/token). Rendering a QR
-  // this same app's scanner rejects would be worse than not rendering one, so
-  // direct users to a fresh code from the computer when verification is needed.
-  const url = box ? buildPairLink(box) : null;
-  const needsFreshCode = !url && !!box && (box.secure || box.tlsPort !== undefined || box.fp !== undefined);
+  const [url, setUrl] = useState<string | null>();
+  useEffect(() => {
+    let active = true;
+    void sharePairingLink(box, api.ping).then(link => { if (active) setUrl(link); });
+    return () => { active = false; };
+  }, [box]);
+  const needsFreshCode = !url && needsVerifiedShare(box);
   return (
     <Modal
-      visible={box != null}
+      visible
       transparent
       animationType="fade"
       onRequestClose={onClose}>
@@ -172,13 +173,15 @@ function PairingQrModal({ box, onClose }: { box: Box | null; onClose: () => void
             </View>
           )}
           <Text style={styles.qrCaption}>
-            {url != null
-              ? 'Scan with another device to pair it'
-              : needsFreshCode
-                ? 'Open Couchside on your computer and scan a fresh pairing code to verify this connection.'
-                : "This box's address can't be encoded as a scannable code — enter these details by hand on the other device instead."}
+            {url === undefined
+              ? 'Checking pairing details…'
+              : url !== null
+                ? 'Scan with another device to pair it'
+                : needsFreshCode
+                  ? 'Open Couchside on your computer and scan a fresh pairing code to verify this connection.'
+                  : "This box's address can't be encoded as a scannable code — enter these details by hand on the other device instead."}
           </Text>
-          {box && !needsFreshCode && (
+          {url !== undefined && !needsFreshCode && (
             <View style={styles.qrFallback}>
               <Text style={styles.qrFallbackText} selectable>
                 {box.host}:{box.port}
@@ -2762,7 +2765,9 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
         onApply={async (controlPreset, customPresets) => {
           if (activeBoxId) await updateBox(activeBoxId, { controlPreset, ...(customPresets ? { customPresets } : {}) });
         }} />}
-      <PairingQrModal box={qrBox} onClose={() => setQrBox(null)} />
+      {qrBox && boxes.some(b => pairingKey(b) === pairingKey(qrBox)) && (
+        <PairingQrModal key={pairingKey(qrBox)} box={qrBox} onClose={() => setQrBox(null)} />
+      )}
     </KeyboardAvoidingView>
   );
 }
