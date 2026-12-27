@@ -122,8 +122,8 @@ export type PairLink = {
   /**
    * TLS pin (agent >= P2): the HTTPS port + DER-cert SHA-256 the box advertised
    * in the QR fragment (`&tlsport=&fp=`). Present ONLY as a pair — both are needed
-   * to derive + verify a pin — and both are validated (else dropped, non-fatal;
-   * the box still pairs over plaintext). The fp is the physical-presence anchor:
+   * to derive + verify a pin. A partial or malformed advert rejects the link.
+   * The fp is the physical-presence anchor:
    * at pairing the app fetches the cert and asserts SHA-256(DER)==fp.
    */
   tlsPort?: number;
@@ -144,7 +144,17 @@ export type PairRejectReason =
   | 'bad-host'
   | 'missing-token'
   | 'bad-token'
-  | 'bad-port';
+  | 'bad-port'
+  | 'bad-tls';
+
+export const pairVerificationMessage =
+  'Nothing changed. Check that your phone and computer are on the same network, then scan a fresh code from the computer in Couchside.';
+
+export class PairLinkVerificationError extends Error {
+  constructor() {
+    super(pairVerificationMessage);
+  }
+}
 
 export type PairLinkResult =
   | { ok: true; link: PairLink }
@@ -340,25 +350,17 @@ export function parsePairLink(
   const rawIp = (params.ip ?? '').trim();
   const ip = rawIp && isLanIpv4(rawIp, true) ? rawIp : undefined;
 
-  // TLS advert (agent >= P2): `tlsport` + `fp`. Both required to pin — a lone one
-  // is useless — and both validated. A bad/partial pair is DROPPED, not fatal:
-  // the box still pairs over plaintext (degrade closed), exactly like a bad `ip`.
-  let tlsPort: number | undefined;
-  let fp: string | undefined;
-  const rawTlsPort = (params.tlsport ?? '').trim();
-  const rawFp = (params.fp ?? '').trim().toLowerCase();
-  if (rawTlsPort && rawFp && /^[0-9]{1,5}$/.test(rawTlsPort) && /^[0-9a-f]{64}$/.test(rawFp)) {
-    const n = Number(rawTlsPort);
-    if (n >= 1 && n <= 65535) { tlsPort = n; fp = rawFp; }
-  }
-
   // Unknown params are ignored, not fatal: they cannot reach anything, and
   // refusing them would break forward compatibility with a newer agent.
   const link: PairLink = { host, port, token, ip };
-  // Additive: the tls keys appear ONLY when a valid pair was present, so a
-  // plaintext link's shape is byte-identical to before (matters for the parser
-  // round-trip tests + any deep-equal consumer).
-  if (tlsPort !== undefined && fp !== undefined) {
+  // Only a link with neither field is a legacy link. Even empty fields signal
+  // an attempt to pair with a certificate and must never silently lose the pin.
+  if ('tlsport' in params || 'fp' in params) {
+    const rawPort = (params.tlsport ?? '').trim();
+    const tlsPort = Number(rawPort);
+    const fp = (params.fp ?? '').trim().toLowerCase();
+    if (!/^[0-9]{1,5}$/.test(rawPort) || tlsPort < 1 || tlsPort > 65535 ||
+        !/^[0-9a-f]{64}$/.test(fp)) return rej('bad-tls');
     link.tlsPort = tlsPort;
     link.fp = fp;
   }
@@ -417,13 +419,11 @@ export function buildPairLink(box: {
   // A lastIp that would not survive the reader is dropped, not fatal — same
   // policy as the reader's own ip handling.
   if (box.lastIp && isLanIpv4(box.lastIp, true)) q += `&ip=${encodeURIComponent(box.lastIp)}`;
-  // TLS advert — written only as a valid pair the reader would accept (a fp is a
-  // 64-hex DER-cert SHA-256), else dropped. Mirrors agent build_pair_url().
-  const fp = (box.fp ?? '').trim().toLowerCase();
-  if (
-    typeof box.tlsPort === 'number' && Number.isInteger(box.tlsPort) &&
-    box.tlsPort >= 1 && box.tlsPort <= 65535 && /^[0-9a-f]{64}$/.test(fp)
-  ) {
+  // Refuse to turn incomplete TLS metadata into a legacy invitation.
+  if (box.tlsPort !== undefined || box.fp !== undefined) {
+    const fp = (box.fp ?? '').trim().toLowerCase();
+    if (typeof box.tlsPort !== 'number' || !Number.isInteger(box.tlsPort) ||
+        box.tlsPort < 1 || box.tlsPort > 65535 || !/^[0-9a-f]{64}$/.test(fp)) return null;
     q += `&tlsport=${box.tlsPort}&fp=${fp}`;
   }
   const url = `https://couchside.tv/pair#${q}`;

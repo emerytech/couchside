@@ -134,6 +134,7 @@ export function BoxScanPair({
           lastIp: box.ip,
           // TOFU-pin a discovered box that advertised TLS (fp came over the LAN,
           // not a QR — see FoundBox). Absent -> plaintext, as before.
+          fromDiscovery: true,
           tlsPort: box.tlsPort,
           fp: box.fp,
         });

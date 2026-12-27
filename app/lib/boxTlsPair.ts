@@ -8,7 +8,7 @@
  * QR — the physical-presence anchor read off the box's own screen. We fetch the
  * cert over PLAINTEXT (convenient), prove its integrity by re-hashing to `fp`,
  * then derive the RSA modulus that the pinned transport compares against at every
- * connect. A pin is ENABLED only on a verified match; anything else -> plaintext.
+ * connect. A pairing link with an advertised pin requires a verified match.
  */
 import forge from 'node-forge';
 
@@ -47,9 +47,8 @@ export type TlsPin = { secure: true; tlsPort: number; fp: string; pinModulus: st
 /**
  * Given the box's advertised `tlsPort` + the `fp` from the QR, fetch the cert over
  * plaintext, verify SHA-256(DER)==fp, and derive the modulus to pin. Returns null
- * on ANY failure — unreachable/missing cert, or an fp MISMATCH (tamper/MITM) — so
- * the caller stores the box WITHOUT `secure` and stays on plaintext (no regression
- * from today). The pin is only ever enabled on a verified fp match.
+ * on any failure including an unreachable certificate or fingerprint mismatch.
+ * Link pairing rejects null. Background discovery can retry the upgrade later.
  */
 export async function resolveTlsPin(
   host: string,
@@ -61,14 +60,14 @@ export async function resolveTlsPin(
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    let res: Response;
+    let j: { cert?: unknown };
     try {
-      res = await fetch(`http://${host}:${port}/api/tls/cert`, { signal: ctrl.signal, cache: 'no-store' });
+      const res = await fetch(`http://${host}:${port}/api/tls/cert`, { signal: ctrl.signal, cache: 'no-store' });
+      if (!res.ok) return null;
+      j = await res.json();
     } finally {
       clearTimeout(timer);
     }
-    if (!res.ok) return null;
-    const j = (await res.json()) as { cert?: unknown };
     const pem = typeof j?.cert === 'string' ? j.cert : '';
     if (!pem) return null;
     const gotFp = certFpFromPem(pem);
