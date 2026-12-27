@@ -168,8 +168,8 @@ test('sharing uses a live certificate on the saved key after an address change',
     return { ok: true, app: 'couchside-agent', version: '2.9.143', ip: legacy.lastIp,
       tls_port: advert.tlsPort, tls_fp: advert.fp };
   });
-  assert.ok(fresh);
-  const parsed = parsePairLink(fresh, { forms: SCAN_FORMS, defaultPort: 8787 });
+  assert.equal(fresh.state, 'ready');
+  const parsed = parsePairLink(fresh.url, { forms: SCAN_FORMS, defaultPort: 8787 });
   assert.ok(parsed.ok);
   assert.equal(parsed.link.fp, advert.fp);
   assert.equal(parsed.link.ip, legacy.lastIp);
@@ -181,15 +181,19 @@ test('sharing withholds a secure code on failure and preserves legacy sharing', 
   const { sharePairingLink } = await import('../sharePairing.ts');
   let queries = 0;
   const unavailable = async () => { queries++; throw new Error('offline'); };
-  assert.equal(await sharePairingLink(saved, unavailable), null);
-  assert.equal(await sharePairingLink({ ...saved, pinModulus: undefined }, unavailable), null);
+  assert.deepEqual(await sharePairingLink(saved, unavailable), { state: 'offline' });
+  for (const hint of ['repair', 'secure_down']) {
+    const refused = async () => { throw Object.assign(new Error('unreachable'), { hint }); };
+    assert.deepEqual(await sharePairingLink(saved, refused), { state: 'unverified' });
+  }
+  assert.deepEqual(await sharePairingLink({ ...saved, pinModulus: undefined }, unavailable), { state: 'unverified' });
   const plain = { ...saved, secure: undefined, pinModulus: undefined, tlsPort: undefined, fp: undefined };
-  assert.equal(await sharePairingLink(plain, unavailable), buildPairLink(plain));
+  assert.deepEqual(await sharePairingLink(plain, unavailable), { state: 'ready', url: buildPairLink(plain) });
   assert.equal(queries, 1);
   const reply = { ok: true, app: 'couchside-agent', version: '2.9.143',
     tls_port: advert.tlsPort, tls_fp: advert.fp };
-  for (const patch of [{ ok: false }, { config_ok: false }, { tls_fp: 'bad' },
+  for (const patch of [{ app: 'wrong' }, { ok: false }, { config_ok: false }, { tls_fp: 'bad' },
     { tls_fp: undefined }, { tls_port: 9001 }, { tls_port: undefined }]) {
-    assert.equal(await sharePairingLink(saved, async () => ({ ...reply, ...patch })), null);
+    assert.deepEqual(await sharePairingLink(saved, async () => ({ ...reply, ...patch })), { state: 'unverified' });
   }
 });

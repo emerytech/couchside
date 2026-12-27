@@ -44,7 +44,7 @@ import { DirectTvSetup } from '@/components/DirectTvSetup';
 import { BoxScanQr } from '@/components/BoxScanQr';
 import { SetupProgress, SETUP_GUIDE_URL } from '@/components/SetupProgress';
 import { UtilitiesSection } from '@/components/UtilitiesSection';
-import { needsVerifiedShare, sharePairingLink } from '@/lib/sharePairing';
+import { sharePairingLink, type SharedPairing } from '@/lib/sharePairing';
 import { GuideHoldSetup } from '@/components/GuideHoldSetup';
 import { SmartTvSetup } from '@/components/SmartTvSetup';
 import { TabScreen } from '@/components/TabScreen';
@@ -150,13 +150,18 @@ const QR_SIZE = 232;
 
 function PairingQrModal({ box, onClose }: { box: Box; onClose: () => void }) {
   const styles = useThemedStyles(makeStyles);
-  const [url, setUrl] = useState<string | null>();
+  const [share, setShare] = useState<SharedPairing>();
   useEffect(() => {
     let active = true;
-    void sharePairingLink(box, api.ping).then(link => { if (active) setUrl(link); });
+    void sharePairingLink(box, api.ping).then(link => { if (active) setShare(link); });
     return () => { active = false; };
   }, [box]);
-  const needsFreshCode = !url && needsVerifiedShare(box);
+  const caption = {
+    ready: 'Scan with another device to pair it',
+    offline: 'Couldn’t reach this computer. Check that it’s awake and on the same network, then open Show pairing QR again.',
+    unverified: 'Open Couchside on your computer and scan a fresh pairing code to verify this connection.',
+    manual: "This computer’s address can’t be shared as a code. Enter the details below on the other device.",
+  };
   return (
     <Modal
       visible
@@ -167,21 +172,15 @@ function PairingQrModal({ box, onClose }: { box: Box; onClose: () => void }) {
         {/* Stop taps on the sheet itself from closing the modal. */}
         <Pressable style={styles.qrSheet} onPress={() => {}}>
           <Text style={styles.qrTitle}>{box?.name ?? 'Pair box'}</Text>
-          {url != null && (
+          {share?.state === 'ready' && (
             <View style={styles.qrCard}>
-              <QrView value={url} size={QR_SIZE} />
+              <QrView value={share.url} size={QR_SIZE} />
             </View>
           )}
           <Text style={styles.qrCaption}>
-            {url === undefined
-              ? 'Checking pairing details…'
-              : url !== null
-                ? 'Scan with another device to pair it'
-                : needsFreshCode
-                  ? 'Open Couchside on your computer and scan a fresh pairing code to verify this connection.'
-                  : "This box's address can't be encoded as a scannable code — enter these details by hand on the other device instead."}
+            {share ? caption[share.state] : 'Checking pairing details…'}
           </Text>
-          {url !== undefined && !needsFreshCode && (
+          {(share?.state === 'ready' || share?.state === 'manual') && (
             <View style={styles.qrFallback}>
               <Text style={styles.qrFallbackText} selectable>
                 {box.host}:{box.port}
