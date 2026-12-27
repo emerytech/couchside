@@ -84,7 +84,11 @@ try {
         if ($mode -eq 'ok') {
             if ($message -or $script:stops -ne 1) { throw "Valid feed failed ($script:stops task stops) $message" }
             foreach ($name in $names) {
-                if ((Get-FileHash -LiteralPath (Join-Path $InstallDir $name)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $Feed $name)).Hash) { throw "Wrong bytes for $name" }
+                $installed = [IO.File]::ReadAllBytes((Join-Path $InstallDir $name))
+                $fixture = [IO.File]::ReadAllBytes((Join-Path $Feed $name))
+                if ([Convert]::ToBase64String($installed) -cne [Convert]::ToBase64String($fixture)) {
+                    throw "Wrong bytes for $name"
+                }
             }
         } else {
             $expected = switch -Wildcard ($mode) {
