@@ -965,8 +965,8 @@ def _op_advanced(op, body, mock):
 
 
 
-def _op_inspect():
-    item = _op_one_puck()
+def _op_inspect(serial=None):
+    item = _op_one_puck(serial)
     usb = _OpUSB(item)
     try:
         result = _op_status(usb.request([1]))
@@ -1116,7 +1116,7 @@ def _op_action(op, body, mock=False):
                 usb.transfer(bytes([0x0c]))
             finally:
                 usb.close()
-            result = {'message': 'Bootloader requested. Mount NICENANO in your file manager if needed, then use the existing Flash button.'}
+            result = {'expected_serial': body['serial'], 'message': 'Bootloader requested. Mount NICENANO in your file manager if needed, then use the existing Flash button.'}
         return 200, dict(result, ok=True)
     except (OSError, ValueError) as e:
         return 200, {'ok': False, 'error': str(e)}
@@ -1125,6 +1125,8 @@ def _op_action(op, body, mock=False):
 
 
 def _op_mock(op, body):
+    if op == 'bootloader':
+        return {'expected_serial': body['serial'], 'message': 'Mock bootloader requested.'}
     if op == 'inspect':
         return {'serial': 'TESTPUCK', 'build': '0.9.40', 'protocol': 19, 'dirty': False,
                 'connected': True, 'new_reports': 250,
@@ -1155,8 +1157,80 @@ def _op_reboot_write_error(err, written, total, phase, platform):
         (platform == 'win32' and phase == 'syncing' and err in (9, 22)))
 
 
-def real_openpuck_flash(variant='pinned'):
-    """Use the existing firmware resolver; success requires a full write and a new USB puck.
+def _op_serial_from_device_id(device_id):
+    # nRF52 UF2 advertises both DEVICEID words. OpenPuck/identity.cpp
+    # generates its Steam serial from the low 20 bits of their XOR.
+    if not re.fullmatch(r'[0-9A-Fa-f]{16}', device_id):
+        raise ValueError('Cannot identify the USB bootloader. Reconnect the board and retry.')
+    return 'FXB99602%05X' % ((int(device_id[:8], 16) ^ int(device_id[8:], 16)) & 0xfffff)
+
+
+def _op_dfu_id(mount):
+    """Resolve only the USB device backing this mount, never a sibling or a hub."""
+    if sys.platform == 'win32':
+        if not re.fullmatch(r'[A-Za-z]:\\', mount):
+            raise ValueError('Expected a removable drive letter.')
+        # USBSTOR instance IDs on composite nice!nano boards are not serials.
+        # Follow the selected disk to its USB parent, past the MI_nn interface.
+        script = r"""
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$drive = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='@DRIVE@:'"
+$disks = @($drive | Get-CimAssociatedInstance -Association Win32_LogicalDiskToPartition |
+    Get-CimAssociatedInstance -Association Win32_DiskDriveToDiskPartition)
+if ($disks.Count -ne 1 -or $disks[0].PNPDeviceID -notlike 'USBSTOR\*') { exit 1 }
+$id = $disks[0].PNPDeviceID
+for ($i=0; $i -lt 2; $i++) {
+    $id = (Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_Parent).Data
+    if ($id -match '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\\([0-9A-F]{16})$') {
+        $Matches[1]; exit 0
+    }
+    if ($id -notmatch '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}&MI_[0-9A-F]{2}\\') { break }
+}
+exit 1
+"""
+        ps = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32',
+                          'WindowsPowerShell', 'v1.0', 'powershell.exe')
+        try:
+            return subprocess.check_output(
+                [ps, '-NoProfile', '-NonInteractive', '-Command', script.replace('@DRIVE@', mount[0])],
+                stderr=subprocess.DEVNULL, timeout=8, creationflags=0x08000000
+            ).decode('ascii').strip().upper()
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            raise ValueError('Cannot identify the bootloader drive. Reconnect it and retry.') from None
+    dev = os.stat(mount).st_dev
+    path = os.path.realpath('/sys/dev/block/%d:%d' % (os.major(dev), os.minor(dev)))
+    while path != '/':
+        if os.path.isfile(os.path.join(path, 'idVendor')) and os.path.isfile(os.path.join(path, 'idProduct')):
+            with open(os.path.join(path, 'serial'), encoding='ascii') as serial:
+                return serial.read(64).strip().upper()
+        path = os.path.dirname(path)
+    raise ValueError('Cannot identify the bootloader. Mount the USB drive on this computer and retry.')
+
+
+def _op_flash_query(query):
+    params = parse_qs(query, keep_blank_values=True)
+    variant = params.get('variant', ['pinned'])
+    targets = params.get('expected_serial', [])
+    if len(variant) != 1 or variant[0] not in ('latest', 'pinned'):
+        raise ValueError('unknown firmware variant')
+    if len(targets) > 1:
+        raise ValueError('Expected a single OpenPuck serial.')
+    return variant[0], _op_serial(targets[0]) if targets else None
+
+
+def _op_confirm_return(serial, tag):
+    try:
+        info = _op_inspect(serial)
+        return (info['serial'] == serial and not info['dirty'] and
+                bool(info['build']) and info['build'].removeprefix('v') == tag.removeprefix('v'))
+    except (OSError, ValueError):
+        # USB enumeration can precede WinUSB access or the first status reply.
+        return False
+
+
+def real_openpuck_flash(variant='pinned', expected_serial=None):
+    """Use the existing firmware resolver; require a full write, matching receiver and build.
 
     Bootloader write/fsync errors alone are never proof of a completed flash.
     Serialize with inspection/pairing and preserve the existing ActionResult API.
@@ -1174,7 +1248,13 @@ def real_openpuck_flash(variant='pinned'):
         if not mount:
             return done(False, 'No mounted board in DFU mode. Mount NICENANO in the file manager, then retry.')
         identity = _op_board_identity(mount)
+        device_id = _op_dfu_id(mount)
+        serial = _op_serial_from_device_id(device_id)
+        if expected_serial is not None and _op_serial(expected_serial) != serial:
+            return done(False, 'This is not the selected receiver. Mount its bootloader and try again.')
         before = {d['serial'] for d in _op_usb_inventory() if d['pid'] == 0x1304}
+        if serial in before:
+            return done(False, 'Another receiver has the same serial. Disconnect it before flashing.')
         if variant == 'latest':
             fw, tag, err = _openpuck_resolve_latest()
         else:
@@ -1182,11 +1262,13 @@ def real_openpuck_flash(variant='pinned'):
             tag = _OPENPUCK_FW_TAG
         if not fw:
             return done(False, 'Could not get verified firmware: ' + str(err))
-        if not _openpuck_fw_valid(fw, _OPENPUCK_FW_SHA256 if variant == 'pinned' else None):
-            return done(False, 'Firmware verification failed.')
         with open(fw, 'rb') as f:
             data = f.read(_OPENPUCK_FW_MAX_SIZE+1)
-        if _op_board_identity(mount) != identity:
+        # Validate the bytes actually being written, even if the cache changed.
+        if not _op_valid_image(data, _OPENPUCK_FW_SHA256 if variant == 'pinned' else None):
+            return done(False, 'Firmware verification failed.')
+        if (_openpuck_bootloader_mount() != mount or _op_board_identity(mount) != identity
+                or _op_dfu_id(mount) != device_id):
             return done(False, 'The connected board changed. Retry after checking USB.')
         written = 0
         phase = 'writing'
@@ -1209,12 +1291,11 @@ def real_openpuck_flash(variant='pinned'):
                 return done(False, 'Firmware write was not confirmed complete: '+str(e))
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            if not os.path.exists(mount):
-                after = {d['serial'] for d in _op_usb_inventory() if d['pid'] == 0x1304}
-                if len(after-before) == 1:
-                    return done(True, 'Flashed OpenPuck %s; USB reboot verified. Source: https://github.com/emerytech/openpuck/releases/tag/%s' % (tag, tag))
+            if not os.path.exists(mount) and _op_confirm_return(serial, tag):
+                return dict(done(True, 'Flashed OpenPuck %s. Receiver and build verified. Source: https://github.com/emerytech/openpuck/releases/tag/%s' % (tag, tag)),
+                            verified_serial=serial)
             time.sleep(.5)
-        return done(False, 'Write finished, but the puck USB reboot was not confirmed. Reconnect and inspect it before retrying; no success counted.')
+        return done(False, 'Write finished. Could not confirm the same receiver running OpenPuck %s. Inspect it before retrying.' % tag)
     except (OSError, ValueError) as e:
         return done(False, str(e))
     finally:
@@ -1223,14 +1304,18 @@ def real_openpuck_flash(variant='pinned'):
 
 def _op_validate_firmware(path, want_sha=None):
     try:
-        size = os.path.getsize(path)
+        with open(path, 'rb') as f:
+            return _op_valid_image(f.read(_OPENPUCK_FW_MAX_SIZE+1), want_sha)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _op_valid_image(data, want_sha=None):
+    try:
+        size = len(data)
         if not _OPENPUCK_FW_MIN_SIZE <= size <= _OPENPUCK_FW_MAX_SIZE or size % 512:
             return False
         seen, addresses = set(), set()
-        with open(path, 'rb') as f:
-            data = f.read(_OPENPUCK_FW_MAX_SIZE+1)
-        if len(data) != size:
-            return False
         for off in range(0, size, 512):
             b = data[off:off+512]
             magic, magic2, flags, addr, length, num, total, family = struct.unpack_from('<8I', b)
@@ -1529,11 +1614,11 @@ def utilities_state(mock=False):
             state = 'no_board'
         finally:
             _OP_LOCK.release()
-    return [{'id': 'openpuck', 'label': 'OpenPuck receiver', 'description': 'Inspect, pair, test and flash your OpenPuck.', 'state': state}]
+    return [{'id': 'openpuck', 'serial_guard': True, 'label': 'OpenPuck receiver', 'description': 'Inspect, pair, test and flash your OpenPuck.', 'state': state}]
 
 
 def mock_openpuck_flash(variant='pinned'):
-    return {'ok': True, 'exit_code': 0, 'stdout': 'Mock flash verified.', 'stderr': '', 'duration_ms': 0}
+    return {'ok': True, 'exit_code': 0, 'verified_serial': 'TESTPUCK', 'stdout': 'Mock flash verified.', 'stderr': '', 'duration_ms': 0}
 
 
 # Same app id the phone expects (AGENT_APPS in app/lib/api.ts); the Windows
@@ -7972,11 +8057,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if path == '/api/utilities/openpuck/run':
-                variant = parse_qs(parsed.query).get('variant', ['pinned'])[0]
-                if variant not in ('pinned', 'latest'):
-                    self._send(400, {'ok': False, 'error': 'unknown firmware variant'}, started)
+                try:
+                    variant, expected = _op_flash_query(parsed.query)
+                except ValueError as exc:
+                    self._send(400, {'ok': False, 'error': str(exc)}, started)
                     return
-                self._send(200, mock_openpuck_flash(variant) if self.mock else real_openpuck_flash(variant), started)
+                result = (mock_openpuck_flash(variant) if self.mock
+                          else real_openpuck_flash(variant, expected))
+                self._send(200, result, started)
                 return
 
             prefix = "/api/actions/"

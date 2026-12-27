@@ -410,6 +410,7 @@ class flash_env:
             _openpuck_cache_path=(lambda c=cache: c),
             _openpuck_download=_offline,
             _op_usb_inventory=lambda: [],
+            _op_dfu_id=lambda mount: '0000000100000002',
         )
         self._p.__enter__()
         return self
@@ -485,11 +486,12 @@ def test_flash_clean_copy_is_success():
         return False if path == mount else original_exists(path)
     try:
         with Patch(_MEDIA_ROOTS=(ready,)), flash_env(fw), \
-                patch.object(cs, '_op_usb_inventory', side_effect=[[], [{'pid': 0x1304, 'serial': 'NEWPUCK'}]]), \
+                patch.object(cs, '_op_inspect', return_value=dict(serial='FXB9960200003', build='0.9.40', dirty=False)), \
                 patch.object(cs.os.path, 'exists', side_effect=exists), \
                 patch.object(cs.os, 'O_BINARY', binary_flag, create=True), \
                 patch.object(cs.os, 'open', side_effect=binary_open):
-            r = cs.real_openpuck_flash()
+            r = cs.real_openpuck_flash(expected_serial='FXB9960200003')
+            check('returns the verified serial', r.get('verified_serial'), 'FXB9960200003')
             check('full write + new USB -> verified success', r['ok'], True)
             check('firmware written under an exclusive filename', len([n for n in os.listdir(mount) if n.endswith('.UF2')]), 1)
         with Patch(_MEDIA_ROOTS=(ready,)), flash_env(fw), \
@@ -522,15 +524,35 @@ def test_flash_other_errno_is_failure():
         shutil.rmtree(ready, ignore_errors=True); os.unlink(fw)
 
 
+def test_flash_requires_same_physical_board():
+    ready, fw = _media_tree({'NICENANO': True}), _fw_file()
+    mount = os.path.join(ready, 'deck', 'NICENANO')
+    try:
+        with Patch(_MEDIA_ROOTS=(ready,)), flash_env(fw):
+            for label, ids, selected in (
+                ('wrong board', ['0000000100000002'], 'FXB9960200004'),
+                ('invalid USB identity', ['unknown'], None),
+                ('same volume and serial, different DEVICEID',
+                 ['0000000100000002', '0000000300000000'], 'FXB9960200003')):
+                with patch.object(cs, '_op_dfu_id', side_effect=ids):
+                    result = cs.real_openpuck_flash(expected_serial=selected)
+                    check(label, result['ok'], False)
+                    check('no UF2 created', [n for n in os.listdir(mount) if n.endswith('.UF2')], [])
+            with patch.object(cs, '_op_usb_inventory', return_value=[{'pid': 0x1304, 'serial': 'FXB9960200003'}]):
+                check('duplicate serial stopped', cs.real_openpuck_flash()['ok'], False)
+    finally:
+        shutil.rmtree(ready, ignore_errors=True); os.unlink(fw)
+
+
 def test_flash_target_is_not_client_supplied():
-    """§3: the ONLY thing a client can influence about the flash is the `variant`
-    enum (pinned|latest, allowlisted at the HTTP layer, tested there). The flash
+    """§3: the client can select an allowlisted variant and veto a serial mismatch.
+    The flash
     TARGET still comes from _openpuck_bootloader_mount() and the firmware URL/path/
     bytes are always agent-owned — never a client-supplied path, url, or blob."""
     print("test_flash_target_is_not_client_supplied")
     import inspect
     params = list(inspect.signature(cs.real_openpuck_flash).parameters)
-    check("flash's only client param is variant", params, ["variant"])
+    check("only variant + identity guard", params, ["variant", "expected_serial"])
     check("variant defaults to pinned",
           inspect.signature(cs.real_openpuck_flash).parameters["variant"].default,
           "pinned")
@@ -887,6 +909,7 @@ if __name__ == "__main__":
                test_flash_clean_copy_is_success,
                test_flash_early_device_yank_is_not_success,
                test_flash_other_errno_is_failure,
+               test_flash_requires_same_physical_board,
                test_flash_target_is_not_client_supplied,
                test_fw_valid_both_directions,
                test_pick_asset_prefers_standard_never_factory_reset,

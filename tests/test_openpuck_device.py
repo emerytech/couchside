@@ -402,8 +402,64 @@ def test_radio_query_retries_get_only():
         assert calls == [False, True, True, True]
 
 
+def test_flash_identity_and_firmware():
+    for m in (linux, windows):
+        serial = 'FXB99602FFFFF'
+        assert m._op_serial_from_device_id('ABCDE12300121edc') == serial
+        assert m._op_flash_query('') == ('pinned', None)
+        assert m._op_flash_query('variant=latest&expected_serial='+serial) == ('latest', serial)
+        for query in ('expected_serial=', 'expected_serial=ABC&expected_serial=DEF',
+                      'expected_serial=%2Ftmp', 'variant=latest&variant=pinned'):
+            try:
+                m._op_flash_query(query)
+            except ValueError:
+                continue
+            assert False, query
+        for reported, build, dirty, expected in (
+                (serial, '0.9.40', False, True), ('DIFFERENT', '0.9.40', False, False),
+                (serial, '0.9.39', False, False), (serial, '0.9.40', True, False)):
+            with patch.object(m, '_op_inspect', return_value=dict(serial=reported, build=build, dirty=dirty)) as probe:
+                assert m._op_confirm_return(serial, 'v0.9.40') == expected
+                probe.assert_called_once_with(serial)
+        with patch.object(m, '_op_inspect', side_effect=OSError('not ready')):
+            assert not m._op_confirm_return(serial, '0.9.40')
+
+
+def test_flash_physical_mount():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        usb = root / 'usb'
+        disk = usb / 'if' / 'block' / 'sda'
+        disk.mkdir(parents=True)
+        for node in (root, usb):
+            (node / 'idVendor').touch()
+            (node / 'idProduct').touch()
+        (root / 'serial').write_text('0000000000000000')
+        (usb / 'serial').write_text('abcd1234abcd1234\n')
+        with patch.object(linux.sys, 'platform', 'linux'), patch.object(linux.os.path, 'realpath', return_value=str(disk)):
+            assert linux._op_dfu_id(tmp) == 'ABCD1234ABCD1234'
+            (usb / 'serial').unlink()
+            try:
+                linux._op_dfu_id(tmp)
+            except OSError:
+                pass
+            else:
+                assert False, 'fell back to hub serial'
+    with patch.object(windows.sys, 'platform', 'win32'), patch.object(
+            windows.subprocess, 'check_output', return_value=b'abcd1234abcd1234\r\n') as ps:
+        assert windows._op_dfu_id('E:\\') == 'ABCD1234ABCD1234'
+        assert "DeviceID='E:'" in ps.call_args.args[0][-1] and ps.call_args.kwargs['timeout'] == 8
+        try:
+            windows._op_dfu_id('E:\\subfolder')
+        except ValueError:
+            pass
+        else:
+            assert False, 'non-root accepted'
+        ps.assert_called_once()
+
+
 if __name__ == '__main__':
     for fn in (test_shared_implementation, test_status_and_pairing, test_all_blocks_verified, test_write_reboot_error_requires_complete_transfer,
                test_rejections_and_locks, test_diagnostics_no_false_pass, test_pair_commit_and_partial_failure, test_http_auth,
-               test_advanced_pairings, test_radio_query_retries_get_only):
+               test_advanced_pairings, test_radio_query_retries_get_only, test_flash_identity_and_firmware, test_flash_physical_mount):
         fn(); print('PASS', fn.__name__)
