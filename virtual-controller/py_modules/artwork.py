@@ -30,7 +30,9 @@ def _ids(data, home):
     header = b"\0shortcuts\0"
     if data[:len(header)].lower() != header:
         return set()
-    paths = {os.fsencode(home/BASE/"Wi-Fi Pad"), os.fsencode(home/DESKTOP)}
+    from .handheld import home_aliases
+    paths = {os.fsencode(root/target) for root in home_aliases(home)
+             for target in (BASE/"Wi-Fi Pad", DESKTOP)}
     pos, depth = len(header), 1
     found = set()
     while pos < len(data):

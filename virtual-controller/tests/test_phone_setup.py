@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Real local controller identities and TLS with Steam and systemd simulated."""
+import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import shutil
 import ssl
@@ -9,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import phone_setup as setup
@@ -57,9 +61,42 @@ class PreflightTests(unittest.TestCase):
 
     def test_other_handhelds_require_inputplumber(self):
         self.run.side_effect = [Mock(returncode=0), Mock(returncode=3)]
-        with self.assertRaisesRegex(setup.SetupError, "Start InputPlumber"):
+        with patch.object(setup.handheld, "system_id", return_value="steamos"), \
+                self.assertRaisesRegex(setup.SetupError, "Start InputPlumber"):
             setup.preflight(Mock(key="go2"))
         self.assertEqual(self.run.call_args.args[0][-1], "inputplumber.service")
+
+    def test_bazzite_fallback_and_missing_inputplumber_guidance(self):
+        self.tools.side_effect = lambda cmd: None if cmd == "steamos-add-to-steam" else "/usr/bin/" + cmd
+        self.run.side_effect = [Mock(returncode=0), Mock(returncode=3)]
+        with patch.object(setup.handheld, "system_id", return_value="bazzite"), \
+                self.assertRaisesRegex(setup.SetupError, "Bazzite Deck 44"):
+            setup.preflight(Mock(key="go2"))
+        self.assertEqual(self.run.call_args.args[0][-1], "inputplumber.service")
+
+    def test_steam_tool_choice_and_native_fallback_marker(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        marker = root/"addnonsteamgamefile"
+        self.enterContext(patch.object(setup, "STEAM_MARKER", marker))
+        desktop = Path("/var/home/alex/Steam Games/Controller.desktop")
+        self.tools.return_value = "/bin/steamos-add-to-steam"
+        self.assertEqual(setup.shortcut_command(desktop), ["/bin/steamos-add-to-steam", str(desktop)])
+        self.assertFalse(marker.exists())
+        self.tools.side_effect = lambda cmd: "/bin/steam" if cmd == "steam" else None
+        expected = ["/bin/steam", "steam://addnonsteamgame/%2Fvar%2Fhome%2Falex%2FSteam%20Games%2FController.desktop"]
+        self.assertEqual(setup.shortcut_command(desktop), expected)
+        self.assertEqual(marker.read_bytes(), b"")
+        self.assertEqual(setup.shortcut_command(desktop), expected)
+        marker.write_bytes(b"foreign")
+        with self.assertRaises(setup.SetupError):
+            setup.shortcut_command(desktop)
+        self.assertEqual(marker.read_bytes(), b"foreign")
+        marker.rename(root/"elsewhere")
+        marker.symlink_to(root/"elsewhere")
+        with self.assertRaises(OSError):
+            setup.shortcut_command(desktop)
+        self.assertEqual((root/"elsewhere").read_bytes(), b"foreign")
+        self.run.assert_not_called()
 
     def test_missing_sender_dependencies(self):
         self.tools.return_value = None
@@ -70,6 +107,46 @@ class PreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(setup.SetupError, "GTK 3"):
             setup.preflight(Mock(key="go2"))
         self.run.assert_not_called()
+
+
+class InstalledSetupTests(unittest.TestCase):
+    def test_bazzite_signed_in_home_alias_and_rejected_accounts(self):
+        user = SimpleNamespace(pw_uid=1000, pw_name="alex", pw_dir="/home/alex")
+        home = Path("/var/home/alex")
+        base = home/".local/opt/couchside/wifi-pad"
+        declared = Mock()
+        declared.is_absolute.return_value = True
+        declared.is_symlink.return_value = False
+        declared.resolve.return_value = home
+        self.enterContext(patch.object(setup, "Path", return_value=declared))
+        self.enterContext(patch.object(Path, "is_dir", return_value=True))
+        stat = self.enterContext(patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=1000)))
+        self.enterContext(patch.object(setup, "HERE", base))
+        self.enterContext(patch.object(setup.pwd, "getpwuid", return_value=user))
+        self.enterContext(patch.object(setup.handheld, "system_id", return_value="bazzite"))
+        self.enterContext(patch.object(os, "umask"))
+        self.enterContext(patch.dict(os.environ))
+        self.enterContext(patch.object(os, "getuid", return_value=1000))
+        euid = self.enterContext(patch.object(os, "geteuid", return_value=1000))
+        handler = self.enterContext(patch.object(setup, "reply", return_value={"ok": True}))
+
+        def invoke():
+            stdin = SimpleNamespace(buffer=io.BytesIO(b'{"action":"prepare","role":"handheld"}'))
+            with patch.object(sys, "stdin", stdin), patch.object(sys, "stdout", new=io.StringIO()) as out:
+                setup.main()
+                return json.loads(out.getvalue())["ok"]
+
+        self.assertTrue(invoke())
+        handler.assert_called_once_with({"action": "prepare", "role": "handheld"}, home)
+        euid.return_value = 0
+        self.assertFalse(invoke())
+        euid.return_value = 1000
+        declared.is_symlink.return_value = True
+        self.assertFalse(invoke())
+        declared.is_symlink.return_value = False
+        stat.return_value = SimpleNamespace(st_uid=1001)
+        self.assertFalse(invoke())
+        handler.assert_called_once()
 
 
 class PhoneSetupTests(unittest.TestCase):
@@ -87,6 +164,7 @@ class PhoneSetupTests(unittest.TestCase):
         self.enterContext(patch.object(setup.routes, "addresses", return_value=[WIFI, CABLE]))
         self.enterContext(patch.object(setup.handheld, "detect", return_value=True))
         self.preflight = self.enterContext(patch.object(setup, "preflight"))
+        self.enterContext(patch.object(shutil, "which", return_value="/usr/bin/steamos-add-to-steam"))
         self.enterContext(patch.object(setup.bluetooth_link, "local_address", return_value=MAC))
         self.real_run = subprocess.run
         self.enterContext(patch.object(subprocess, "run", side_effect=self.command))
@@ -145,11 +223,11 @@ class PhoneSetupTests(unittest.TestCase):
         self.assertNotIn("PRIVATE", json.dumps(response))
         return response["card"]
 
-    def pair(self, role="receiver", backend="steam", peer=None):
+    def pair(self, role="receiver", backend="steam", peer=None, **options):
         target = self.sender if role == "handheld" else self.box
         card = self.receiver if role == "handheld" else self.hand
         return setup.reply(dict(action="pair", role=role, backend=backend,
-                                peer=card if peer is None else peer), target.home)
+                                peer=card if peer is None else peer, **options), target.home)
 
     def test_real_two_home_pair_and_retry(self):
         self.preflight.assert_called_once()
@@ -168,6 +246,102 @@ class PhoneSetupTests(unittest.TestCase):
         self.assertEqual(sum(c[0].endswith("steamos-add-to-steam") for c in self.calls), 1)
         self.assertFalse(any("restart" in str(c) for c in self.calls))
         verify_tls(a, b)
+
+    def test_verification_uses_saved_pair_only_and_reports_firewall_hint(self):
+        fresh = self.home("empty")
+        with patch.object(link, "verify_receiver") as verify, \
+                patch.object(link, "identity") as identity:
+            check = {"action": "verify"}
+            self.assertFalse(setup.reply({**check, "host": "other"}, fresh.home)["ok"])
+            verify.assert_not_called()
+            self.assertEqual(setup.reply(check, self.sender.home), {"ok": True})
+            verify.assert_called_once_with(self.sender.config)
+            for error in (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                verify.side_effect = error("sensitive details")
+                result = setup.reply(check, fresh.home)
+                self.assertFalse(result["ok"])
+                self.assertIn("48762", result["error"])
+                self.assertNotIn("sensitive details", result["error"])
+            identity.assert_not_called()
+            self.assertFalse(list(fresh.config.iterdir()))
+            self.assertFalse(self.calls)
+
+    def test_keyboard_grant_is_opt_in_for_one_paired_handheld(self):
+        from pad import _keyboard
+        grant = self.box.config/"keyboard-peer"
+        self.assertTrue(self.pair()["ok"])
+        self.assertFalse(grant.exists())
+        self.assertEqual(self.pair(keyboard=True), {"ok": True, "active": True, "keyboard": True})
+        digest = hashlib.sha256(self.hand["cert"].encode()).hexdigest()
+        self.assertEqual(grant.read_text(), digest+"\n")
+        self.assertIsNotNone(_keyboard(self.box.config, digest))
+        self.assertIn("/dev/uinput", [cmd[-1] for cmd in self.calls])
+        second = self.prepare(self.home("other"), "handheld")
+        self.assertTrue(self.pair(peer=second)["ok"])
+        self.assertEqual(grant.read_text(), digest+"\n")
+        self.assertTrue(self.pair(peer=second, keyboard=True)["ok"])
+        other = hashlib.sha256(second["cert"].encode()).hexdigest()
+        self.assertIsNone(_keyboard(self.box.config, digest))
+        self.assertIsNotNone(_keyboard(self.box.config, other))
+
+    def test_keyboard_rejects_extra_fields_or_invalid_types(self):
+        for flag in (1, 0, "true", False, None, {}, []):
+            self.assertFalse(self.pair(keyboard=flag)["ok"])
+        self.assertFalse(self.pair("handheld", keyboard=True)["ok"])
+        self.assertFalse(self.pair(keyboard=True, fingerprint="a"*64)["ok"])
+        for req in ({"action": "prepare", "role": "receiver", "backend": "steam", "keyboard": True},
+                    {"action": "disable-keyboard", "role": "receiver"}):
+            self.assertFalse(setup.reply(req, self.box.home)["ok"])
+        self.assertFalse((self.box.config/"keyboard-peer").exists())
+        self.assertFalse(self.calls)
+
+    def test_keyboard_never_granted_before_receiver_access_and_activation(self):
+        grant = self.box.config/"keyboard-peer"
+        with patch.object(setup, "backend_access", side_effect=[None, setup.SetupError()]):
+            self.assertIn("/dev/uinput", self.pair(keyboard=True)["error"])
+        self.assertFalse((self.box.config/"peer.pem").exists())
+        self.assertFalse(grant.exists())
+        self.start = False
+        self.assertFalse(self.pair(keyboard=True)["ok"])
+        self.assertFalse(grant.exists())
+        self.start = True
+        self.assertTrue(self.pair(backend="standard", keyboard=True)["keyboard"])
+
+    def test_keyboard_does_not_remove_or_replace_foreign_links(self):
+        outside = self.temp/"outside"
+        outside.write_text("keep")
+        grant = self.box.config/"keyboard-peer"
+        for link_type in ("symlink_to", "hardlink_to"):
+            getattr(grant, link_type)(outside)
+            self.assertFalse(self.pair(keyboard=True)["ok"])
+            self.assertTrue(grant.samefile(outside))
+            self.assertEqual(outside.read_text(), "keep")
+            grant.unlink()
+
+    def test_bazzite_existing_desktop_registration_and_unit_aliases(self):
+        alias = self.temp/"home"/"gamer"
+        desktop = self.sender.desktop(create=True)
+        original = desktop.read_bytes().replace(os.fsencode(self.sender.home), os.fsencode(alias))
+        desktop.write_bytes(original)
+        cfg = self.sender.home/".steam/steam/userdata/100/config"
+        cfg.mkdir(parents=True)
+        (cfg/"shortcuts.vdf").write_bytes(b'\x01Exe\0"' + os.fsencode(alias/".local/opt/couchside/wifi-pad/Wi-Fi Pad") + b'"\0')
+        with patch.object(setup.handheld, "home_aliases", side_effect=lambda h: (h, alias)):
+            self.assertTrue(self.pair("handheld")["ok"])
+            self.assertEqual(desktop.read_bytes(), original)
+            self.assertFalse(self.calls)
+            self.assertTrue(self.pair()["ok"])
+            enabled = self.unit.parent/"default.target.wants"/setup.UNIT
+            enabled.parent.mkdir()
+            alt = alias/".config/systemd/user"/setup.UNIT
+            enabled.symlink_to(alt)
+            with patch.object(setup, "ctl", return_value={"LoadState": "loaded", "ActiveState": "active",
+                                                        "FragmentPath": str(alt)}):
+                self.assertTrue(self.box.receiver())
+                enabled.unlink()
+                enabled.symlink_to(self.temp/"other"/setup.UNIT)
+                with self.assertRaises(setup.SetupError):
+                    self.box.receiver()
 
     def test_existing_cli_desktop_and_exact_steam_executables(self):
         desktop = self.sender.home/".local/share/applications/couchside-virtual-controller.desktop"
@@ -282,12 +456,33 @@ class PhoneSetupTests(unittest.TestCase):
         self.assertFalse((self.box.config/"peer.pem").exists())
         self.assertFalse(self.active)
 
+    def test_receiver_preflight_checks_access_before_generating_identity(self):
+        other = self.home("without-permission")
+        self.access = False
+        result = setup.reply({"action": "prepare", "role": "receiver", "backend": "standard"}, other.home)
+        self.assertIn("permissions", result["error"])
+        self.assertEqual(self.calls[-1][-1], "/dev/uinput")
+        self.assertFalse((other.config/"private.key").exists())
+
     def test_activation_failure_retries_without_losing_pin(self):
         self.start = False
         self.assertIn("Pairing saved", self.pair()["error"])
         self.assertEqual((self.box.config/"peer.pem").read_text(), self.hand["cert"])
         self.start = True
         self.assertTrue(self.pair()["ok"])
+
+    def test_bazzite_allows_only_its_system_wide_stop_timeout(self):
+        stock = "/usr/lib/systemd/user/service.d/10-timeout-abort.conf"
+        self.dropins = stock
+        with patch.object(setup.handheld, "system_id", return_value="steamos"):
+            self.assertFalse(self.pair()["ok"])
+        with patch.object(setup.handheld, "system_id", return_value="bazzite"):
+            self.assertTrue(self.pair()["ok"])
+            for custom in (stock + " /custom", stock.replace("/usr/lib", "/etc"), stock + ".bak"):
+                self.dropins = custom
+                self.assertFalse(self.pair()["ok"])
+            self.dropins = stock
+            self.assertTrue(setup.reply({"action": "stop"}, self.box.home)["ok"])
 
     def test_foreign_unit_dropins_or_links_are_rejected(self):
         self.unit.parent.mkdir(parents=True)

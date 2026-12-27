@@ -1,10 +1,12 @@
-# Couchside Virtual Controller (Beta) for SteamOS
+# Couchside Virtual Controller (Beta) for SteamOS and Bazzite
 
-Use a SteamOS handheld as a Steam Controller 2 or standard gamepad on a Steam Machine over the LAN or a direct Bluetooth connection. This optional SteamOS add-on runs alongside Couchside. Couchside discovers the handheld shortcut on its existing Launch tab. There is no Decky dependency or video stream.
+Use a handheld as a Steam Controller 2 or standard gamepad on a Steam Machine or living-room PC over your home network or Bluetooth. The Couchside add-on checks each device independently, so you can mix SteamOS and Bazzite. Launch the handheld shortcut from Steam or Couchside’s Launch tab. No Decky installation or video stream is required.
+
+Bazzite support is experimental. A SteamOS Legion Go 2 has sent neutral reports to a Bazzite Deck 44 PC in standard mode over the LAN. Bazzite handheld capture, Bluetooth, keyboard input and Steam Controller 2 output on Bazzite still need hardware tests.
 
 ## Handheld detection
 
-The same package runs on every listed handheld. At launch it reads the system vendor and model or board ID from Linux DMI, then matches the built-in controller. It does not rely on the hostname or select the first gamepad plugged in. Unknown machines cannot start capture. This is a SteamOS build. Windows needs a different sender.
+The same package runs on every listed handheld. At launch it reads the system vendor and model or board ID from Linux DMI, then matches the built-in controller. It does not rely on the hostname or select the first gamepad plugged in. Unknown machines cannot start capture. On Bazzite, managed capture needs InputPlumber. HHD alone cannot capture controls for this add-on. Windows needs a different sender.
 
 | Detected model | Hardware ID | Capture path |
 |---|---|---|
@@ -20,12 +22,14 @@ Hardware checks so far cover the Legion Go 2. Treat the other profiles as experi
 
 ## Enable from Couchside
 
-Use a phone build with **Actions → Virtual Controller (Beta)** and Couchside Linux agent **2.9.144 or newer** installed under the `deck` account on both devices. Once Couchside is installed you can stay in Game Mode. No Desktop Mode, SSH, terminal or administrator password is needed for phone setup.
+Open **Actions → Virtual Controller (Beta)** in Couchside. For mixed systems use the app, Linux agent and signed add-on with Bazzite support. The original 2.9.144 phone setup only supports the SteamOS `deck` account. Run the agent as `deck` on SteamOS or as the signed-in gaming user on Bazzite. Once Couchside is installed and the necessary device permissions are present, you can stay in Game Mode. Phone setup needs no SSH or administrator password.
 
 1. Wake both devices, sign in to Steam and connect them to the same trusted home network. In Couchside **Setup**, securely pair your phone with each device. If you paired before secure connections were available, pair again.
-2. On your phone, open **Actions → Virtual Controller**. Select the handheld first and the Steam Machine second. Tap **Check both devices**. This checks the handheld model and the receiver's existing permissions without installing anything.
-3. Review the controller type. Tap **Enable controller** and confirm. Each device downloads and verifies the signed add-on the first time, so both need internet access during setup. Your phone exchanges public certificates and local connection details between the two devices. Private keys stay on the device that created them. The Steam Machine starts the receiver now and at login.
+2. On your phone, open **Actions → Virtual Controller**. Select the handheld first and the living-room PC second. Tap **Check both devices**. This checks each operating system, the handheld model, required software and the receiver’s existing permissions without installing anything.
+3. Review the controller type. Tap **Enable controller** and confirm. Each device downloads and verifies the signed add-on the first time, so both need internet access during setup. Your phone exchanges public certificates and local connection details between the two devices. Private keys stay on the device that created them. The PC starts the receiver now and at login. Updated devices verify the paired connection before play, without capturing controls or sending gameplay input.
 4. Tap **Open on handheld**. If Steam asks to add the shortcut, confirm on the handheld and retry Open. Tap **Connect** on the handheld to send controls. For later sessions you can start the shortcut directly from Steam without the phone.
+
+If the connection check fails, close any active controller session, make sure your home network allows the handheld to reach the PC on TCP port 48762, then tap **Retry connection check**. Keep this port off the public internet. No firewall rules change during phone setup.
 
 Once Steam saves the shortcut, Couchside fills empty artwork slots at setup or launch. It also updates the original Couchside covers, banner and icon to match the Steam Controller design. Your custom artwork and existing shortcut stay in place. If the old artwork still appears, reopen the Steam library. Steam may cache it until its next restart.
 
@@ -61,7 +65,7 @@ When both devices support it and the Steam Machine has authorized this handheld,
 - **Shortcuts** has Adventure, Shooter and Hotbar presets. Each tile sends the key shown. Match the shortcuts to your game's bindings using **Edit keys** → a tile → a key → **Done**. Edits last until the launcher closes. Games that switch between gamepad and keyboard input may change their on-screen hints.
 - Taps are separate from the Steam Controller HID reports. They require a negotiated, authenticated connection, are rate-limited, and expire after 80 ms. Switching pages, losing focus, screen sleep and reconnecting cancel pending taps. There are no held keys, macros or arbitrary keycodes.
 
-Controller pairing alone leaves typing off. For the local preview, the Steam Machine must already have write access to `/dev/uinput`. To opt in, verify the SHA-256 fingerprint of the handheld's `~/.config/couchside/wifi-pad/local.pem` and run `python3 ~/.local/opt/couchside/wifi-pad/pad.py allow-keyboard --peer FINGERPRINT` on the Steam Machine before connecting. This authorizes one paired handheld to type into any focused window during its controller sessions. To revoke access, run `python3 ~/.local/opt/couchside/wifi-pad/pad.py disable-keyboard` on the Steam Machine. This blocks further taps without removing controller pairing.
+Typing is off by default. To authorize a handheld, check both devices and switch on **Grant keyboard and shortcut access** before you tap **Enable controller**. Confirm only if you trust that handheld to type into any focused window on the PC during controller sessions. The receiver needs write access to `/dev/uinput`. A new grant replaces the previous one. Leaving the switch off preserves existing access. Use **Revoke keyboard access** to stop typing without removing controller pairing.
 
 ## Connection options
 
@@ -75,11 +79,11 @@ Controller pairing alone leaves typing off. For the local preview, the Steam Mac
 
 This optional route enables Steam Controller 2 on machines that need a new UHID permission. It also works with older phone apps. Skip it if you used phone setup.
 
-Install the current Couchside Linux service on both devices under the `deck` account. Use a trusted home network. Disconnect any active controller and close the launcher before updating. Normal agent updates leave the add-on alone.
+Install the current Couchside Linux service on both devices under the gaming account. Use a trusted home network. Disconnect any active controller and close the launcher before updating. Normal agent updates leave the add-on alone.
 
 1. In Desktop Mode on the Steam Machine, make sure SSH is available to the handheld. If you need SSH just for setup, start it with `sudo systemctl start sshd` and stop it afterwards with `sudo systemctl stop sshd`. Only stop a service you started for this purpose. You can see the Steam Machine's IP in its network settings. Check its SSH host key fingerprint locally with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` for an Ed25519 key.
-2. On the handheld, leave Steam running and open Konsole in Desktop Mode. Run `couchside virtual-controller steam-machine.local`, replacing `steam-machine.local` with the Steam Machine's hostname or LAN IPv4 address. Use the same command to update the add-on or pair an additional handheld.
-3. On the first connection, compare the SSH key type and fingerprint with the Steam Machine before accepting. Authenticate as the Steam Machine's `deck` user. The installer checks both devices, copies the signed source distribution, exchanges public certificates and registers a non-Steam shortcut. Private keys stay on their own device.
+2. On the handheld, leave Steam running and open Konsole in Desktop Mode. Run `couchside virtual-controller steam-machine.local`, replacing `steam-machine.local` with the Steam Machine's hostname or LAN IPv4 address. The receiver account defaults to `deck`. For Bazzite, specify the actual login, for example `couchside virtual-controller alex@living-room.local`. Use the same command to update the add-on or pair an additional handheld.
+3. On the first connection, compare the SSH key type and fingerprint with the Steam Machine before accepting. Authenticate as the receiver's gaming user. The installer checks both devices, copies the signed source distribution, exchanges public certificates and registers a non-Steam shortcut. Private keys stay on their own device.
 4. Review the receiver permission prompt. Accept to enable it, then enter the **Steam Machine's** sudo password when prompted. If already running, setup offers to restart the receiver. Declining leaves the files and pairing in place and prints how to finish later.
 5. Return to Gaming Mode. Start the shortcut on the handheld, choose Wi-Fi and tap **Connect**. After the test, tap **Disconnect** and check that the handheld responds locally again.
 
@@ -93,9 +97,9 @@ You can also run `python3 install.py --local-handheld steam-machine.local` from 
 
 ### Permissions and requirements
 
-The command-line admin step grants the Steam Machine's **deck** user control of `/dev/uhid` through a udev rule. **Other programs running as deck can also create virtual input devices.** The receiver runs as deck and starts at login. It listens on IPv4 TCP 48762 using mutually authenticated TLS 1.3 with pinned certificates. Keep this port off the public internet. Setup leaves firewall settings, phone tokens, base services and persistent InputPlumber profiles unchanged. If a SteamOS update removes the device permission, repeat setup.
+The command-line admin step can grant the receiver's gaming user control of `/dev/uhid` through a udev rule. **Other programs running as this user can also create virtual input devices.** The receiver runs as the gaming user and starts at login. It listens on IPv4 TCP 48762 using mutually authenticated TLS 1.3 with pinned certificates. Keep this port off the public internet. Setup leaves firewall settings, phone tokens, base services and persistent InputPlumber profiles unchanged. If an OS update removes the device permission, repeat setup.
 
-Use current SteamOS with Python 3.11+, OpenSSL 3 and user systemd. Only the command-line setup needs OpenSSH. The handheld needs PyGObject, GTK 3, Cairo and Steam. InputPlumber capture requires the stock device profile, permission to switch targets and access to input devices. Native Steam Deck capture needs read/write permission on the 28de:1205 USB device. Steam Controller 2 mode needs UHID and Steam hidraw access on the Steam Machine. Setup stops if it detects a conflicting receiver unit or permission rule.
+Use SteamOS or Bazzite with Python 3.11+, OpenSSL 3 and user systemd. Only the command-line setup needs OpenSSH. The handheld needs PyGObject, GTK 3, Cairo and Steam. InputPlumber capture requires the stock device profile, permission to switch targets and access to input devices. Native Steam Deck capture needs read/write permission on the 28de:1205 USB device. Steam Controller 2 mode needs UHID and Steam hidraw access on the Steam Machine. Setup stops if it detects a conflicting receiver unit or permission rule.
 
 ### Pairing and revocation
 

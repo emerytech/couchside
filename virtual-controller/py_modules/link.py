@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, suppress
 import hashlib
 import inspect
+from ipaddress import IPv4Address, IPv4Network
 import json
 import os
 from pathlib import Path
@@ -304,6 +305,12 @@ def serve(listener, root, stop, factory, once=False, radio=None, keyboard_factor
                     sock.settimeout(1 if modern else 10)
                     sock.sendall(b"P")
                     request = sock.recv(1)
+                    if not request:
+                        # The phone's connectivity check stops here, before
+                        # requesting capture, a controller or a keyboard.
+                        if once:
+                            return
+                        continue
                     if request == b"Q" and modern:
                         hints = json.dumps(endpoints).encode()
                         sock.sendall(struct.pack("!H", len(hints)) + hints)
@@ -487,6 +494,30 @@ def _open(raw, root, ctx, route, *, alternate=False, remember=True):
         except BaseException:
             sock.close()
             raise
+
+
+def verify_receiver(root):
+    """Confirm both pins and the receiver's LAN listener without starting play."""
+    networks = tuple(IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+    host = str(IPv4Address((root/"host").read_text().strip()))
+    ctx = context(root, False)
+    deadline = time.monotonic() + 6
+    for item in routes.candidates(host, read_hints(root)):
+        ip = IPv4Address(item["address"])
+        if not any(ip in net for net in networks):
+            continue
+        for path in routes.sender_paths(str(ip)):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Receiver check timed out")
+            try:
+                with routes.open_sender((str(ip), PORT), path, .65) as raw, \
+                        connect(raw, root, False, ctx, timeout=1) as sock:
+                    sock.settimeout(1)
+                    if sock.recv(1) == b"P":
+                        return
+            except OSError:
+                continue
+    raise ConnectionError("No paired receiver answered")
 
 
 def bluetooth_address(root):

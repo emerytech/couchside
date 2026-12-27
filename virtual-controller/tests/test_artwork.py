@@ -31,6 +31,8 @@ def vdf(*entries):
 class ArtworkTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(phone_setup, "shortcut_tool",
+                                       return_value=("/usr/bin/steamos-add-to-steam", True)))
         self.app = phone_setup.Setup(self.home)
         self.app.base.mkdir(parents=True)
         self.app.config.mkdir(parents=True)
@@ -195,6 +197,15 @@ class ArtworkTests(unittest.TestCase):
         (self.app.base/"controller-logo.png").write_bytes(b"not an image")
         artwork.refresh(self.home)
         self.assertEqual(len(list(self.grid.iterdir())), 3)
+
+    def test_bazzite_uses_only_matching_system_home_aliases(self):
+        home = Path("/var/home/player")
+        entry = vdf(record(Path("/home/player") / artwork.BASE / "Wi-Fi Pad"))
+        with patch.object(Path, "samefile", return_value=True), patch.object(Path, "is_symlink", return_value=False):
+            self.assertEqual(artwork._ids(entry, home), {APP_ID})
+            self.assertEqual(artwork._ids(entry, Path("/var/home/other")), set())
+        with patch.object(Path, "samefile", return_value=False):
+            self.assertEqual(artwork._ids(entry, home), set())
 
     def test_first_registration_then_late_steam_write(self):
         with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as add:

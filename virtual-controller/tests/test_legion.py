@@ -501,6 +501,25 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(L.devices(), [])
             bus.assert_not_called()
 
+    def test_bazzite_saved_gamepad_target_is_restored_exactly(self):
+        profile, source = PROFILES[1]
+        for saved in (["ds5-edge","mouse","keyboard"], ["ds5"], ["hori-steam"],
+                      ["keyboard","mouse","ds5-bt"], ["ds5","deck"], ["unknown"]):
+            with self.subTest(targets=saved), \
+                    patch.object(L, "_bus", side_effect=['{"data":[true]}','{"data":[":1.5"]}',OBJ]), \
+                    patch.object(L, "_props", side_effect=[(profile.composite,[HID],0),(profile.composite,[HID])]), \
+                    patch.object(L, "_targets", side_effect=[saved,["xbox-elite","touchpad"]]), \
+                    patch.object(L, "_source_id", return_value=source), \
+                    patch.object(L, "_set_targets") as change, patch.object(L, "_wait_targets"):
+                if saved in (["ds5","deck"], ["unknown"]):
+                    with self.assertRaises(RuntimeError):
+                        L._snapshot(profile)
+                    change.assert_not_called()
+                else:
+                    with L._temporary_targets(profile, L._snapshot(profile)):
+                        pass
+                    change.assert_called_with(":1.5", OBJ, saved)
+
     def test_external_controller_and_wrong_source(self):
         profile, _ = PROFILES[1]
         for name, expected in (("Xbox Wireless Controller", False), (profile.composite, True)):

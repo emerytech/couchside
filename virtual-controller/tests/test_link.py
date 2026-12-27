@@ -67,6 +67,24 @@ class LinkTests(unittest.TestCase):
                     self.stop.set()
                     self.assertFalse(thread.is_alive())
 
+    def test_phone_verification_requires_both_pins_and_never_creates_input(self):
+        for root, trusted in ((self.local, True), (self.other, False)):
+            self.stop.clear()
+            (root/"host").write_text("10.0.0.5")
+            with self.server() as endpoint, patch.object(link.routes, "_links",return_value=[]), \
+                    patch.object(link.routes, "open_sender", side_effect=lambda *a: socket.create_connection(endpoint)) as dial:
+                if trusted:
+                    link.verify_receiver(root)
+                else:
+                    with self.assertRaises(ConnectionError):
+                        link.verify_receiver(root)
+                dial.assert_called_once_with(("10.0.0.5", link.PORT), None, .65)
+            self.assertFalse(self.hid.open or self.pad.open)
+        (self.local/"host").write_text("8.8.8.8")
+        with patch.object(link.routes, "open_sender") as dial, self.assertRaises(ConnectionError):
+            link.verify_receiver(self.local)
+        dial.assert_not_called()
+
     def test_stream_ack_and_cleanup(self):
         seen = []
         cancel = threading.Event()

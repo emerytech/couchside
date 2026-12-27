@@ -18,7 +18,7 @@ export function VirtualControllerCard() {
           <Text style={s.title}>Virtual Controller</Text>
           <Text style={s.beta}>Beta</Text>
         </View>
-        <Text style={s.detail}>Play on a Steam Machine with your SteamOS handheld.</Text>
+        <Text style={s.detail}>Use your handheld to control your living-room PC. Supports SteamOS and experimental Bazzite setups.</Text>
       </View>
       <Ionicons name="chevron-forward" size={18} color={t.textDim} />
     </Pressable>

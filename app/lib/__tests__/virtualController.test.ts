@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 
 import { connFromBox } from '../boxConn.ts';
 import {
-  backendLabel, controllerClient, controllerGate, runningReceiver, sameDevice, secureControllerBox,
-  type Backend, type ControllerCommand, type ControllerRequest,
+  backendLabel, canGrantKeyboard, controllerClient, controllerGate, runningReceiver, sameDevice, secureControllerBox, systemLabel,
+  ControllerVerificationError, type Backend, type ControllerCommand, type ControllerRequest,
 } from '../virtualController.ts';
 
 const first = { id: 'a', host: 'deck.local', name: 'Deck', token: 'only-for-deck',
@@ -81,6 +81,174 @@ for (const backend of ['steam', 'standard'] as const) {
   });
 }
 
+test('mixed systems are labeled independently, ignoring issues for the unused roles', async () => {
+  for (const [sender, receiver] of [['steamos', 'bazzite'], ['bazzite', 'steamos']]) {
+    const { client } = fixture({ backend: 'standard', hooks: (i, body) => body ? undefined : i === 0
+      ? { ...checked, model: 'Legion Go 2', os: sender, setupIssues: { receiver: 'No receiver access' } }
+      : { ...checked, backend: 'standard', os: receiver, setupIssues: { sender: 'No handheld input' } } });
+    const result = await client.check();
+    assert.equal(result.handheld?.os, sender);
+    assert.equal(result.receiver?.os, receiver);
+    assert.deepEqual(result.issues, []);
+    await client.enable(result, noop);
+  }
+  assert.equal(systemLabel('steamos'), 'SteamOS');
+  assert.equal(systemLabel('bazzite'), 'Bazzite (experimental)');
+  assert.equal(systemLabel('linux'), 'Linux');
+  assert.equal(systemLabel((await fixture().client.check()).receiver?.os), '');
+});
+
+test('only a fresh, explicit handheld capability triggers verification after receiver activation', async () => {
+  for (const capability of [true, false, undefined, 'true', 1]) {
+    let fresh = false;
+    const { client, calls } = fixture({ backend: 'steam', hooks: (i, body) => {
+      if (!body) return i === 0 ? { ...checked, model: 'ROG Ally', canVerify: fresh ? capability : capability !== true }
+        : { ...checked, backend: 'steam', canVerify: true };
+    } });
+    const approval = await client.check();
+    fresh = true;
+    const result = await client.enable(approval, noop);
+    assert.equal(result, capability === true ? 'verified' : 'enabled');
+    const receiver = calls.findIndex(([role, cmd]) => role === 1 && cmd?.action === 'pair');
+    assert.ok(receiver >= 0);
+    assert.deepEqual(calls.slice(receiver + 1), capability === true ? [[0, { action: 'verify' }]] : []);
+  }
+});
+
+test('failed handheld verify preserves pairing and retry only checks the pinned receiver', async () => {
+  let error = 'Check the receiver firewall.';
+  const { client, calls } = fixture({ backend: 'standard', hooks: (i, body) => {
+    if (i === 0 && !body) return { ...checked, model: 'Steam Deck OLED', canVerify: true };
+    if (body?.action === 'verify' && error) return { ok: false, error };
+  } });
+  await assert.rejects(client.enable(await client.check(), noop), (e: unknown) =>
+    e instanceof ControllerVerificationError && e.message === 'Pairing saved. Handheld · Check the receiver firewall.');
+  error = 'Pairing saved. Check the receiver firewall.';
+  await assert.rejects(client.verify(), (e: unknown) =>
+    e instanceof ControllerVerificationError && e.message === 'Handheld · Pairing saved. Check the receiver firewall.');
+  const before = calls.length;
+  error = '';
+  await client.verify();
+  assert.deepEqual(calls.slice(before), [[0, { action: 'verify' }]]);
+});
+
+test('verification timeout is separated from receiver startup failure and a retired pair', async () => {
+  for (const failure of ['timeout', 'inactive', 'retired']) {
+    const { client, calls, gate } = fixture({ backend: 'steam', hooks: (i, body) => {
+      if (i === 0 && !body) return { ...checked, model: 'Legion Go 2', canVerify: true };
+      if (i === 1 && body?.action === 'pair' && failure === 'inactive') return { ok: true, active: false };
+      if (body?.action === 'verify') {
+        if (failure === 'retired') gate.retire();
+        throw { kind: 'timeout' };
+      }
+    } });
+    await assert.rejects(client.enable(await client.check(), noop), failure === 'timeout'
+      ? /Pairing saved.*Handheld.*No reply/ : failure === 'inactive' ? /didn’t start/ : /selected pair changed/);
+    assert.equal(calls.filter(([, body]) => body?.action === 'verify').length, failure === 'inactive' ? 0 : 1);
+  }
+});
+
+test('only explicit authorization adds keyboard to a capable receiver pair, never to the handheld', async () => {
+  for (const grant of [undefined, false, true]) {
+    const { client, calls } = fixture({ backend: 'steam', hooks: (i, body) => {
+      if (!body) return { ...checked, model: i ? null : 'Steam Deck LCD', backend: i ? 'steam' : null,
+        canKeyboard: true, keyboardEnabled: true, keyboardAccess: !!i, canVerify: true };
+      if (i === 1 && body.action === 'pair') return { ok: true, active: true, keyboard: true };
+    } });
+    const approved = await client.check();
+    assert.equal(canGrantKeyboard(approved), true);
+    assert.equal(approved.handheld?.keyboardEnabled, undefined);
+    assert.equal(approved.receiver?.keyboardEnabled, true);
+    assert.equal(await client.enable(approved, noop, grant), 'verified');
+    assert.deepEqual(calls.slice(-3), [
+      [0, { action: 'pair', role: 'handheld', peer: cards[1], backend: 'steam' }],
+      [1, { action: 'pair', role: 'receiver', peer: cards[0], backend: 'steam', ...(grant ? { keyboard: true } : {}) }],
+      [0, { action: 'verify' }],
+    ]);
+  }
+});
+
+test('grant requires approved and rechecked support on both ends with unchanged receiver permission', async () => {
+  for (const missing of ['old sender', 'old receiver', 'wrong access', 'malformed', 'stale access', 'stale grant']) {
+    let fresh = false;
+    const { client, calls } = fixture({ backend: 'standard', hooks: (i, body) => {
+      if (body) return;
+      return { ...checked, backend: i ? 'standard' : null, model: i ? null : 'ROG Ally',
+        canKeyboard: missing !== (i ? 'old receiver' : 'old sender'),
+        keyboardAccess: missing === 'malformed' ? 'true' : !i || !(missing === 'wrong access' || fresh && missing === 'stale access'),
+        keyboardEnabled: fresh && missing === 'stale grant' };
+    } });
+    const approved = await client.check();
+    assert.equal(canGrantKeyboard(approved), missing.startsWith('stale'));
+    fresh = true;
+    await assert.rejects(client.enable(approved, noop, true), /Keyboard access changed/);
+    assert.equal(calls.some(([, body]) => body), false);
+  }
+});
+
+test('receiver must affirm a requested keyboard grant even when the controller is active', async () => {
+  for (const keyboard of [undefined, false, 'true']) {
+    const { client } = fixture({ backend: 'standard', hooks: (i, body) => {
+      if (!body) return { ...checked, backend: i ? 'standard' : null, model: i ? null : 'ROG Ally',
+        canKeyboard: true, keyboardAccess: true };
+      if (body.action === 'pair' && i === 1) return { ok: true, active: true, keyboard };
+    } });
+    await assert.rejects(client.enable(await client.check(), noop, true), /did not confirm keyboard access/);
+  }
+});
+
+test('keyboard access can be revoked from a receiver alone with explicit confirmation', async () => {
+  const calls: (ControllerCommand | undefined)[] = [];
+  let keyboard: unknown;
+  const client = controllerClient(undefined, second, async (conn, command) => {
+    assert.deepEqual(conn, connFromBox(second));
+    calls.push(command);
+    return command ? { ok: true, keyboard } : { ...checked, keyboardEnabled: true, keyboardAccess: false };
+  }, () => true);
+  const result = await client.check();
+  assert.equal(result.receiver?.keyboardEnabled, true);
+  assert.equal(canGrantKeyboard(result), false);
+  for (keyboard of [true, undefined, 'false']) await assert.rejects(client.disableKeyboard(), /confirm revocation/);
+  keyboard = false;
+  await client.disableKeyboard();
+  assert.deepEqual(calls, [undefined, ...Array(4).fill({ action: 'disable-keyboard' })]);
+});
+
+test('specific issues replace generic guidance and an installed receiver stays manageable', async () => {
+  const { client, calls } = fixture({ backend: null, hooks: (i, body) => body ? undefined : i === 0
+    ? { ...checked, os: 'bazzite', setupIssues: { sender: 'Check input capture.' } }
+    : { ...checked, os: 'linux', active: true, installed: true, setupIssues: { receiver: 'Check device permissions.' } } });
+  const result = await client.check();
+  assert.deepEqual(result.issues, ['Handheld · Check input capture.', 'Receiver · Check device permissions.']);
+  assert.equal(runningReceiver(result), 'managed');
+  await assert.rejects(client.enable(result, noop), /Check both/);
+  assert.equal(calls.length, 2);
+  await client.stop();
+  assert.deepEqual(calls.at(-1), [1, { action: 'stop' }]);
+});
+
+test('rechecking approval catches a new setup issue, malformed issue, or changed system before writes', async () => {
+  for (const change of [{ os: 'steamos' }, { setupIssues: { receiver: 'Update the receiver.' } },
+    { setupIssues: { receiver: true } }, { setupIssues: 'unexpected' }]) {
+    let changed = false;
+    const { client, calls } = fixture({ backend: 'steam', hooks: (i, body) => i === 1 && !body
+      ? { ...checked, backend: 'steam', os: 'bazzite', ...(changed ? change : {}) } : undefined });
+    const approved = await client.check();
+    changed = true;
+    await assert.rejects(client.enable(approved, noop), /system changed|Update the receiver|Unexpected setup/);
+    assert.equal(calls.some(([, body]) => body), false);
+  }
+});
+
+test('legacy deck account error points to updating the individual device', async () => {
+  const { client } = fixture({ backend: 'steam', hooks: i => ({ ok: false, error: i === 0
+    ? 'Use Couchside under the signed-in SteamOS deck account.'
+    : 'Use the SteamOS deck account or your signed-in Bazzite gaming account.' }) });
+  const result = await client.check();
+  assert.match(result.issues.join(' '), /Handheld · Update Couchside/);
+  assert.match(result.issues.join(' '), /Receiver · Use the SteamOS deck account or your signed-in Bazzite gaming account/);
+});
+
 test('missing backend or stale hardware approval never triggers installation', async () => {
   const options: Fixture = { backend: 'steam' };
   const { client, calls } = fixture(options);
@@ -89,7 +257,7 @@ test('missing backend or stale hardware approval never triggers installation', a
   await assert.rejects(client.enable(approval, noop), /changed/);
   options.backend = null;
   const unsupported = await client.check();
-  assert.match(unsupported.issues.join(' '), /Restart the Steam Machine once/);
+  assert.match(unsupported.issues.join(' '), /Restart the receiver once/);
   await assert.rejects(client.enable(unsupported, noop), /Check both/);
   assert.equal(calls.some(([, body]) => body), false);
 });
@@ -143,7 +311,7 @@ test('missing receiver permission after setup prompts a restart without switchin
   const { client } = fixture({ backend: 'steam', hooks: (index, command) =>
     index === 1 && command?.action === 'pair'
       ? { ok: false, error: 'Receiver did not start. Check controller permissions and retry.' } : undefined });
-  await assert.rejects(client.enable(await client.check(), noop), /Restart the Steam Machine once/);
+  await assert.rejects(client.enable(await client.check(), noop), /Restart the receiver once/);
 });
 
 test('single-flight lock rejects duplicate taps and retires a request after a pairing or focus change', async () => {

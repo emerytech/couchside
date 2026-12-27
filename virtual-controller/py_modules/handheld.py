@@ -1,7 +1,51 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Identify the built-in controls without relying on hostnames or USB enumeration."""
 from dataclasses import dataclass
+import os
 from pathlib import Path
+import platform
+import re
+
+
+def system_id():
+    """Use the installed OS, never a hostname, Steam app or handheld model."""
+    try:
+        name = platform.freedesktop_os_release().get("ID", "").lower()
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return name if name in ("steamos", "bazzite") else ""
+
+
+def stock_service_settings(dropins):
+    # Bazzite applies this Fedora shutdown policy to every user service.
+    # An override in /etc, a per-unit override or an extra path still fails.
+    return not dropins or (dropins == "/usr/lib/systemd/user/service.d/10-timeout-abort.conf"
+                           and system_id() == "bazzite")
+
+
+def account_supported(user):
+    """Keep in sync with the pre-download account check in couchsided.py."""
+    uid = user.pw_uid
+    if not uid or uid != os.getuid() or uid != os.geteuid():
+        return False
+    if user.pw_name == "deck":
+        return True
+    return (system_id() == "bazzite" and uid >= 1000 and uid != 65534
+            and bool(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,31}", user.pw_name))
+            and user.pw_name != "root"
+            and user.pw_dir in ("/home/" + user.pw_name, "/var/home/" + user.pw_name))
+
+
+def home_aliases(home):
+    """Match either spelling of an Atomic desktop's home, never an arbitrary link."""
+    if home.parent in (Path("/home"), Path("/var/home")):
+        try:
+            if not home.is_symlink() and Path("/home").samefile("/var/home"):
+                other = "/home" if home.parent == Path("/var/home") else "/var/home"
+                return home, Path(other)/home.name
+        except OSError:
+            pass
+    return (home,)
 
 
 @dataclass(frozen=True)

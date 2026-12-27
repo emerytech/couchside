@@ -59,7 +59,8 @@ _TOUCH = (0, 0xFFFF, "InputPlumber Touchpad")
 _HID = Path("/sys/class/hidraw")
 _COMPOSITE = "org.shadowblip.Input.CompositeDevice"
 _IP = "org.shadowblip.InputPlumber"
-_GAMEPADS = {"deck-uhid", "deck", "xb360", "gamepad", "xbox-elite", "xbox-series"}
+_GAMEPADS = {"deck-uhid", "deck", "xb360", "gamepad", "xbox-elite", "xbox-series",
+             "ds5", "ds5-edge", "ds5-usb", "ds5-edge-usb", "ds5-bt", "ds5-edge-bt", "hori-steam"}
 # Verify the sources behind InputPlumber's named composite, not just a
 # Microsoft VID shared by many unrelated physical and virtual controllers.
 _GO2 = {(0x17EF, pid) for pid in (0x61EB, 0x61EC, 0x61ED)}

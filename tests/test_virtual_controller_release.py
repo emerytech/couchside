@@ -116,6 +116,11 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.log.read_text(), "steam-machine.local")
         self.invoke("virtual-controller", "box;exit")
         self.invoke("virtual-controller", "-oProxyCommand=anything")
+        self.invoke("virtual-controller", "player_2@living-room.local", success=True)
+        self.assertEqual(self.log.read_text(), "player_2@living-room.local")
+        self.log.unlink()
+        for bad in ("root@box", "a@b@box", "username@-bad", "name;exit@box", "a@bad host"):
+            self.invoke("virtual-controller", bad)
         self.invoke("virtual-controller", "box", "extra")
         self.invoke("virtual-controller")
         self.sig.write_bytes(bytes(64))

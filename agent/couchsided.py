@@ -12206,6 +12206,55 @@ class _ControllerError(Exception):
     """Only user-facing, non-sensitive text can be returned to the phone."""
 
 
+def _vc_os():
+    # The optional package is not installed yet. Keep these checks aligned
+    # with virtual-controller/py_modules/handheld.py.
+    import platform
+    try:
+        name = platform.freedesktop_os_release().get("ID", "").lower()
+    except (OSError, ValueError, AttributeError):
+        return "linux"
+    return name if name in ("bazzite", "steamos") else "linux"
+
+
+def _vc_setup_issues(model, system):
+    """Report role-specific blockers before staging anything. No input capture."""
+    issues = {}
+    def missing(*names):
+        return [name for name in names if not shutil.which(name, path="/usr/bin:/bin")]
+    common = missing("ip", "openssl", "systemctl")
+    if common:
+        hint = "Update the system and check for " + ", ".join(common) + "."
+        return {"receiver": hint, "sender": hint}
+    if missing("systemd-run"):
+        issues["receiver"] = "The receiver needs systemd-run. Update the system and retry."
+    if not model:
+        return issues
+    if len(missing("steam", "steamos-add-to-steam")) == 2:
+        issues["sender"] = "Install native Steam and sign in on the handheld."
+    elif missing("pgrep", "busctl"):
+        issues["sender"] = "The handheld needs pgrep and busctl. Update the system and retry."
+    else:
+        def ready(*args):
+            try:
+                return subprocess.run(args, timeout=3, env=_vc_env(), stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                return False
+        if not ready("/usr/bin/pgrep", "-u", str(UID), "-x", "steam"):
+            issues["sender"] = "Start Steam on the handheld and check again."
+        elif not model.startswith("Steam Deck") and not ready(
+                "/usr/bin/systemctl", "is-active", "--quiet", "inputplumber.service"):
+            issues["sender"] = ("Use an updated Bazzite-Deck image with InputPlumber active. "
+                                "Older HHD-only setups cannot send controls." if system == "bazzite"
+                                else "Start InputPlumber on the handheld and check again.")
+        elif not ready("/usr/bin/python3", "-IB", "-c",
+                       "import gi,cairo;gi.require_version('Gtk','3.0');gi.require_foreign('cairo');"
+                       "from gi.repository import Gtk"):
+            issues["sender"] = "The handheld needs GTK 3, PyGObject and Cairo. Check the system image."
+    return issues
+
+
 def _vc_model(dmi="/sys/class/dmi/id"):
     # The optional package is not present yet at device selection time.
     def field(name):
@@ -12242,9 +12291,10 @@ def can(path, flags):
         return stat.S_ISCHR(os.lstat(path).st_mode) and os.access(path, flags)
     except OSError:
         return False
+keys = can('/dev/uinput', os.W_OK)
 if can('/dev/uhid', os.R_OK | os.W_OK):
-    print('steam')
-elif can('/dev/uinput', os.W_OK):
+    print('both' if keys else 'steam')
+elif keys:
     print('standard')
 """
     result = subprocess.run(
@@ -12252,9 +12302,10 @@ elif can('/dev/uinput', os.W_OK):
          "/usr/bin/python3", "-IB", "-c", probe], env=_vc_env(), timeout=5,
         stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if result.returncode:
-        raise _ControllerError("Sign in to SteamOS and check the device again.")
+        raise _ControllerError("Sign in to the gaming account and check the device again.")
     mode = result.stdout.strip()
-    return mode if mode in ("steam", "standard") else None
+    return ({"both": "steam", "steam": "steam", "standard": "standard"}.get(mode),
+            mode in ("both", "standard"))
 
 
 def _vc_active():
@@ -12378,20 +12429,31 @@ def _vc_card(card):
 def _vc_valid(req):
     if not isinstance(req, dict):
         return False
-    if req.get("action") in ("open", "stop"):
+    if req.get("action") in ("open", "stop", "verify", "disable-keyboard"):
         return set(req) == {"action"}
     if req.get("role") not in ("receiver", "handheld"):
         return False
     if req.get("action") == "prepare":
         return set(req) == {"action", "role"}
-    return (req.get("action") == "pair" and set(req) == {"action", "role", "backend", "peer"}
+    fields = {"action", "role", "backend", "peer"}
+    if req["role"] == "receiver" and req.get("keyboard") is True:
+        fields.add("keyboard")
+    return (req.get("action") == "pair" and set(req) == fields
             and req["backend"] in ("steam", "standard") and _vc_card(req["peer"]))
 
 
 def _vc_shortcut(home):
     # A renamed tile is fine. Never match a display name or a partial path.
-    allowed = {str(home / ".local/opt/couchside/wifi-pad/Wi-Fi Pad"),
-               str(home / ".local/share/applications/couchside-virtual-controller.desktop")}
+    from pathlib import Path
+    roots = {home}
+    if home.parent in (Path("/home"), Path("/var/home")):
+        try:
+            if not home.is_symlink() and Path("/home").samefile("/var/home"):
+                roots.update((Path("/home") / home.name, Path("/var/home") / home.name))
+        except OSError:
+            pass
+    allowed = {str(root / target) for root in roots for target in (
+        ".local/opt/couchside/wifi-pad/Wi-Fi Pad", ".local/share/applications/couchside-virtual-controller.desktop")}
     for path in (home / ".steam/steam/userdata").glob("*/config/shortcuts.vdf"):
         try:
             if path.is_symlink() or not path.is_file():
@@ -12454,6 +12516,8 @@ def _vc_setup(base, req):
         if isinstance(error, str) and 0 < len(error) <= 300 and error.isprintable() and "-----" not in error:
             raise _ControllerError(error)
     if isinstance(reply, dict) and reply.get("ok") is True:
+        if req["action"] == "verify":
+            return {"ok": True}
         if req["action"] == "prepare" and _vc_card(reply.get("card")):
             if req["role"] == "receiver" and not reply["card"]["routes"]:
                 raise _ControllerError("No private LAN address found. Check the Steam Machine's connection.")
@@ -12463,6 +12527,10 @@ def _vc_setup(base, req):
                 raise _ControllerError("Could not add the shortcut. Start Steam on the handheld and retry setup.")
             return {"ok": True}
         if req["action"] in ("stop", "pair") and reply.get("active") is (req["action"] == "pair"):
+            if req.get("keyboard") is True:
+                if reply.get("keyboard") is not True:
+                    raise _ControllerError("Keyboard access was not confirmed. Check both devices.")
+                return {"ok": True, "active": True, "keyboard": True}
             return {"ok": True, "active": reply["active"]}
     raise _ControllerError("Unexpected controller setup response. Check both devices and retry.")
 
@@ -12470,11 +12538,45 @@ def _vc_setup(base, req):
 def _vc_home():
     from pathlib import Path
     import pwd
-    if not sys.platform.startswith("linux") or not UID or os.geteuid() != UID or _agent_user() != "deck":
-        raise _ControllerError("Use Couchside under the signed-in SteamOS deck account.")
+    if not sys.platform.startswith("linux") or not UID or os.geteuid() != UID or os.getuid() != UID:
+        raise _ControllerError("Run Couchside as the signed-in gaming account.")
+    try:
+        account = pwd.getpwuid(UID)
+    except KeyError:
+        raise _ControllerError("Could not identify the signed-in account.") from None
+    name = account.pw_name
+    if name != "deck" and not (
+            _vc_os() == "bazzite" and UID >= 1000 and UID != 65534 and name != "root"
+            and re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,31}", name)
+            and account.pw_dir in ("/home/" + name, "/var/home/" + name)):
+        raise _ControllerError("Use the SteamOS deck account or your signed-in Bazzite gaming account.")
     if sys.version_info < (3, 11) or ssl.OPENSSL_VERSION_INFO[0] < 3:
-        raise _ControllerError("Update SteamOS on this device before enabling Virtual Controller.")
-    return Path(pwd.getpwuid(UID).pw_dir)
+        raise _ControllerError("Virtual Controller needs Python 3.11 and OpenSSL 3. Update this device.")
+    home = Path(account.pw_dir)
+    if not home.is_absolute() or home.is_symlink() or not home.is_dir() or home.stat().st_uid != UID:
+        raise _ControllerError("Check the gaming account’s home folder and ownership.")
+    return home.resolve(strict=True)
+
+
+def _vc_revoke_keyboard(config):
+    # A legacy receiver may have a grant from the CLI but no phone helper.
+    # Use the helper's directory lock and remove only the grant, even offline.
+    try:
+        fd = os.open(config, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            info = os.stat("keyboard-peer", dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_uid != os.geteuid() or info.st_size > 65):
+            raise _ControllerError("Check the keyboard permission file on the receiver.")
+        os.unlink("keyboard-peer", dir_fd=fd)
+    finally:
+        os.close(fd)
 
 
 def _vc_action(req):
@@ -12485,23 +12587,47 @@ def _vc_action(req):
                                     base / "py_modules", home / ".config", config.parent, config)):
         raise _ControllerError("Unexpected link in the controller folders.")
     if req is None:
-        return {"ok": True, "model": _vc_model(), "backend": _vc_backend(),
+        model, system = _vc_model(), _vc_os()
+        issues = _vc_setup_issues(model, system)
+        backend, keys = None, False
+        if "receiver" not in issues:
+            try:
+                backend, keys = _vc_backend()
+            except (_ControllerError, OSError, subprocess.SubprocessError):
+                issues["receiver"] = "Sign in to the receiver’s gaming account and check again."
+        try:
+            active = _vc_active()
+        except (OSError, subprocess.SubprocessError):
+            active = False
+            issues.setdefault("receiver", "Sign in to the receiver’s gaming account and check again.")
+        grant = config / "keyboard-peer"
+        return {"ok": True, "model": model, "os": system, "backend": backend,
+                "setupIssues": issues, "canVerify": True,
+                "canKeyboard": True, "keyboardAccess": keys,
+                "keyboardEnabled": not grant.is_symlink() and grant.is_file(),
                 "autostart": (home / ".config/systemd/user/default.target.wants" / _VC_UNIT).is_symlink(),
-                "active": _vc_active(), "installed": (base / "phone_setup.py").is_file(),
+                "active": active, "installed": (base / "phone_setup.py").is_file(),
                 "paired": (config / "peer.pem").is_file()}
+    if req["action"] == "disable-keyboard":
+        _vc_revoke_keyboard(config)
+        return {"ok": True, "keyboard": False}
     if req["action"] == "stop":
         return _vc_setup(base, req)
     if req.get("role") == "receiver":
-        backend = _vc_backend()
+        backend, keys = _vc_backend()
+        if req.get("keyboard") and not keys:
+            raise _ControllerError("Keyboard access changed. Check both devices again.")
         if not backend or req.get("backend", backend) != backend:
             raise _ControllerError("Available controller mode changed. Check both devices again.")
         if req["action"] == "prepare":
             req = dict(req, backend=backend)
     elif not _vc_model():
-        raise _ControllerError("Choose a supported SteamOS handheld.")
-    if req["action"] == "open":
+        raise _ControllerError("Choose a supported SteamOS or Bazzite handheld.")
+    if req["action"] in ("open", "verify"):
         if not (config / "peer.pem").is_file() or not (config / "host").is_file():
-            raise _ControllerError("Enable Virtual Controller before opening the handheld launcher.")
+            raise _ControllerError("Enable Virtual Controller before connecting the handheld.")
+        if req["action"] == "verify":
+            return _vc_setup(base, req)
         return _vc_open(home)
     if req["action"] == "prepare":
         _vc_stage(base)
@@ -12518,7 +12644,7 @@ def _vc_request(req):
     except _ControllerError as exc:
         return {"ok": False, "error": str(exc)}
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
-        return {"ok": False, "error": "Check the SteamOS session and controller installation, then retry."}
+        return {"ok": False, "error": "Check the gaming session and controller installation, then retry."}
     finally:
         if req is not None:
             _VC_LOCK.release()

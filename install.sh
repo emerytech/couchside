@@ -351,9 +351,9 @@ Usage: install.sh [--no-sudoers] [--no-decky|--decky] [--screensaver] [--no-scre
   --no-themes       disable themes and restore the normal Steam home
   --player          install the Couchside Player add-on (EXPERIMENTAL)
   --no-player       skip the Couchside Player add-on
-  --virtual-controller=HOST
-                    set up the SteamOS beta from a handheld over SSH to
-                    the Steam Machine. Run separately after installing Couchside.
+  --virtual-controller=[USER@]HOST
+                    set up the SteamOS or Bazzite beta over SSH from the
+                    handheld. Run separately after installing Couchside.
   --no-open         don't auto-open the on-screen pairing tutorial on a fresh
                     install (it only ever opens on a first install anyway)
   --show-token      print the bearer token and pairing link as plain text in
@@ -379,8 +379,9 @@ USAGE
 virtual_controller_setup() (
     set -euo pipefail
     umask 077
-    if [ "$#" -ne 1 ] || ! [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$ ]]; then
-        echo "Usage: couchside virtual-controller HOST  (Steam Machine hostname or IPv4 address)" >&2
+    if [ "$#" -ne 1 ] || [[ "$1" == root@* ]] ||
+       ! [[ "$1" =~ ^([a-zA-Z_][a-zA-Z0-9_.-]{0,31}@)?[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$ ]]; then
+        echo "Usage: couchside virtual-controller [USER@]HOST  (receiver login and hostname or IPv4 address)" >&2
         exit 2
     fi
     if [ "$(id -u)" = 0 ] || [ ! -f "$HOME/.local/opt/couchside/couchsided.py" ]; then
@@ -3048,7 +3049,7 @@ else:
 couchside — manage the Couchside agent on this box
   couchside update          show the release notes, then update on confirm
   couchside update -y       update without the prompt
-  couchside virtual-controller HOST   set up the SteamOS beta from the handheld
+  couchside virtual-controller [USER@]HOST   set up the SteamOS or Bazzite beta from the handheld
   couchside allow-updates on|off   let (or stop) the phone app trigger updates
   couchside allow-system-updates on|off   let the app run system package updates (root, via fixed wrappers)
   couchside allow-decky on|off|status     let the app install/manage Decky Loader + plugins (root; shows what it grants first)

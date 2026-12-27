@@ -2,6 +2,7 @@
 """Exercise the receiver setup in a fake home, with all system commands mocked."""
 import os
 from pathlib import Path
+import runpy
 import stat
 import subprocess
 import tempfile
@@ -29,6 +30,20 @@ class ReceiverSetup(unittest.TestCase):
         self.setup.update(RULE=self.rule, DEVICE=self.device, SYSFS=self.sysfs)
         self.account = SimpleNamespace(pw_uid=1000, pw_name="deck", pw_dir=str(self.home))
         self.enterContext(patch("pwd.getpwuid", return_value=self.account))
+        self.enterContext(patch("os.getuid", return_value=1000))
+        self.enterContext(patch("os.geteuid", return_value=1000))
+        self.platform = "steamos"
+        self.access = False
+        self.allowed = True
+        self.aliases = (self.home,)
+        settings = runpy.run_path(str(HERE/"py_modules/handheld.py"))["stock_service_settings"]
+        self.enterContext(patch("platform.freedesktop_os_release", side_effect=lambda: {"ID": self.platform}))
+        self.platform_loader = self.enterContext(patch("runpy.run_path", return_value={
+            "stock_service_settings": settings,
+            "account_supported": lambda account: self.allowed,
+            "system_id": lambda: self.platform,
+            "home_aliases": lambda home: self.aliases,
+        }))
         self.uid = 0
         self.gid = 0
         self.mode = 0o600
@@ -42,7 +57,11 @@ class ReceiverSetup(unittest.TestCase):
             if path == self.device and stat.S_ISREG(info.st_mode):
                 return SimpleNamespace(st_uid=self.uid, st_gid=self.gid,
                                        st_mode=stat.S_IFCHR | self.mode, st_rdev=os.makedev(10, 239))
+            if path in (self.home, self.helper):
+                return SimpleNamespace(st_uid=1000, st_mode=info.st_mode, st_nlink=info.st_nlink)
             return info
+        self.base = self.home/".local/opt/couchside/wifi-pad"
+        self.helper = self.base/"py_modules/handheld.py"
         self.enterContext(patch.object(Path, "stat", fake_stat))
         self.enterContext(patch.object(Path, "lstat", lambda path: fake_stat(path, follow_symlinks=False)))
         self.enterContext(patch.object(subprocess, "run", side_effect=self.command))
@@ -50,8 +69,8 @@ class ReceiverSetup(unittest.TestCase):
         self.unit = self.home/".config/systemd/user"/self.service
         self.link = self.unit.parent/"default.target.wants"/self.service
         self.link.parent.mkdir(parents=True)
-        self.base = self.home/".local/opt/couchside/wifi-pad"
-        self.base.mkdir(parents=True)
+        self.helper.parent.mkdir(parents=True)
+        self.helper.touch()
         self.template = (HERE/self.service).read_bytes()
         (self.base/self.service).write_bytes(self.template)
         (self.base/"pad.py").write_text("# sender")
@@ -67,6 +86,11 @@ class ReceiverSetup(unittest.TestCase):
 
     def command(self, args, **kwargs):
         self.calls.append(args)
+        if args[0] == "/usr/bin/systemd-run":
+            self.assertEqual(args[1:5], ["--user", "--quiet", "--wait", "--collect"])
+            self.assertEqual(args[-1], str(self.device))
+            compile(args[-2], "<access>", "exec")
+            return SimpleNamespace(returncode=0 if self.access else 1)
         if args[0] == "/usr/bin/systemctl":
             self.assertEqual(args[1], "--user")
             if args[2] == "show":
@@ -103,11 +127,11 @@ class ReceiverSetup(unittest.TestCase):
             if args[3] == "trigger":
                 self.assertEqual(args[4:], ["--action=change", "--settle", str(self.sysfs)])
                 if self.rule.exists():
-                    self.uid = 1000
+                    self.uid = self.account.pw_uid
             else:
                 self.assertEqual(args[3:], ["control", "--reload-rules"])
         elif args[2] == "/usr/bin/chown":
-            self.assertEqual(args[3:], ["--no-dereference", "--from=deck:root",
+            self.assertEqual(args[3:], ["--no-dereference", f"--from={self.account.pw_name}:root",
                                         "root:root", str(self.device)])
             self.uid = 0
         elif args[2] == "/usr/bin/rm":
@@ -139,6 +163,81 @@ class ReceiverSetup(unittest.TestCase):
         self.main("--enable")
         for path in self.config.iterdir():
             self.assertEqual(path.read_text(), path.name)
+        self.assertTrue(self.active)
+
+    def test_bazzite_uses_existing_uhid_access_without_admin_or_rule(self):
+        self.platform = "bazzite"
+        self.dropins = "/usr/lib/systemd/user/service.d/10-timeout-abort.conf"
+        self.account.pw_name = "player"
+        self.mode = 0o660
+        self.access = True
+        self.main("--enable")
+        self.assertTrue(self.active)
+        self.main("--restart")
+        self.main("--disable")
+        self.assertFalse(self.active)
+        self.assertFalse(self.rule.exists())
+        self.assertEqual(self.mode, 0o660)
+        self.assertFalse(any("sudo" in cmd[0] for cmd in self.calls))
+
+    def test_bazzite_custom_uhid_without_access_refused_before_changes(self):
+        self.platform = "bazzite"
+        self.account.pw_name = "player"
+        self.mode = 0o660
+        with self.assertRaisesRegex(SystemExit, "Custom"):
+            self.main("--enable")
+        self.assertFalse(self.unit.exists())
+        self.assertFalse(self.rule.exists())
+        self.assertFalse(any("sudo" in cmd[0] for cmd in self.calls))
+
+    def test_bazzite_grant_and_revocation_belong_to_the_login(self):
+        self.platform = "bazzite"
+        self.account.pw_name = "player"
+        self.main("--enable")
+        original = self.rule.read_text()
+        self.assertEqual(original, 'SUBSYSTEM=="misc", KERNEL=="uhid", OWNER="player", MODE="0600"\n')
+        self.account.pw_name = "someone"
+        with self.assertRaisesRegex(SystemExit, "Existing rule differs"):
+            self.main("--disable")
+        self.assertEqual(self.rule.read_text(), original)
+        self.account.pw_name = "player"
+        self.main("--disable")
+        self.assertEqual(self.uid, 0)
+        self.assertFalse(self.rule.exists())
+
+    def test_root_unexpected_login_and_linked_module_refused(self):
+        self.account.pw_uid = 0
+        with self.assertRaises(SystemExit):
+            self.main("--enable")
+        self.platform_loader.assert_not_called()
+        self.account.pw_uid = 1000
+        self.allowed = False
+        with self.assertRaises(SystemExit):
+            self.main("--enable")
+        self.allowed = True
+        self.account.pw_name = 'p", MODE="0666'
+        with self.assertRaises(SystemExit):
+            self.main("--enable")
+        self.account.pw_name = "deck"
+        self.helper.unlink()
+        self.helper.symlink_to(self.base/"pad.py")
+        with self.assertRaises(SystemExit):
+            self.main("--enable")
+        self.assertFalse(self.calls)
+
+    def test_systemd_links_may_use_verified_home_alias(self):
+        self.platform = "bazzite"
+        self.access = True
+        self.main("--enable")
+        alias = Path("/home/player")
+        self.aliases = (self.home, alias)
+        self.foreign = str(alias / self.unit.relative_to(self.home))
+        self.link.unlink()
+        self.link.symlink_to(self.foreign)
+        self.main("--restart")
+        self.aliases = (self.home,)
+        with self.assertRaisesRegex(SystemExit, "autostart"):
+            self.main("--disable")
         self.assertTrue(self.active)
 
     def test_conflicts_fail_before_changes(self):
