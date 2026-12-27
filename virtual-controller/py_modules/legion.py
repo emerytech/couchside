@@ -17,9 +17,10 @@ import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 
 if __package__:
     from . import handheld
@@ -36,6 +37,11 @@ else:
 _STATE = struct.Struct("<I4hBB4hHH6h")
 _EVENT = struct.Struct("@llHHi")  # struct input_event on SteamOS x86-64
 _EVIOCGRAB = 0x40044590
+_EV_FF, _FF_RUMBLE = 0x15, 0x50
+_EVIOCSFF, _EVIOCRMFF = 0x40304580, 0x40044581
+# x86-64 struct ff_effect: type, id, replay length (ms), strong and weak.
+_EFFECT = struct.Struct("=Hh6xH4xHH28x")
+_RUMBLE_MS = 100
 _STICKS = 0x8020
 _KEYS = {
     # xpad and InputPlumber map X to BTN_NORTH, Y to BTN_WEST.
@@ -392,11 +398,111 @@ def _encode(pad, touch):
                        lt, rt, 0, 0, x, y, 0, pressure, 0, 0, 0, 0, 0, 0)
 
 
+class _Rumble:
+    """One short, renewable effect. InputPlumber uploads can block, so keep
+    them off the input thread and retain only the most recent motor state.
+    """
+    def __init__(self, path, captured):
+        bits = _get(captured, 0x20 + _EV_FF, 16)
+        if not int.from_bytes(bits, "little") & (1 << _FF_RUMBLE):
+            raise OSError("Rumble unavailable")
+        self.condition = threading.Condition()
+        self.pending = None
+        self.closed = False
+        self.effect = -1
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        # A separate file description lets capture release EVIOCGRAB even
+        # if a driver stalls during cleanup. Never follow a recycled node.
+        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            if not os.path.samestat(os.fstat(captured), os.fstat(self.fd)):
+                raise OSError("Gamepad changed during connection")
+            self.thread.start()
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+    def set(self, strong, weak):
+        with self.condition:
+            if self.closed:
+                return False
+            self.pending = (time.monotonic(), (strong, weak))
+            self.condition.notify()
+            return True
+
+    def close(self):
+        with self.condition:
+            self.closed = True
+            self.condition.notify()
+        self.thread.join(.2)
+
+    def _play(self, value):
+        event = _EVENT.pack(0, 0, _EV_FF, self.effect, value)
+        if os.write(self.fd, event) != len(event):
+            raise OSError("Incomplete rumble command")
+
+    def _upload(self, levels):
+        data = bytearray(_EFFECT.pack(_FF_RUMBLE, self.effect, _RUMBLE_MS, *levels))
+        fcntl.ioctl(self.fd, _EVIOCSFF, data)
+        self.effect = _EFFECT.unpack(data)[1]
+        if self.effect < 0:
+            raise OSError("No rumble effect slot available")
+
+    def _run(self):
+        previous, expires = None, None
+        retried = False
+        try:
+            # Allocating the first InputPlumber effect on the Go 2 can
+            # take 300–400 ms. Reserve it silently during connection so a
+            # short first pulse needs only a fast in-place update.
+            self._upload((0, 0))
+            while True:
+                with self.condition:
+                    wait = None if expires is None else max(0, expires - time.monotonic())
+                    self.condition.wait_for(lambda: self.closed or self.pending is not None, wait)
+                    if self.closed:
+                        return
+                    received, levels = self.pending or (0, (0, 0))
+                    self.pending = None
+                if any(levels) and levels != previous:
+                    self._upload(levels)
+                    previous = levels
+                # Coalesce once. If levels keep changing faster than the
+                # driver uploads, play this fresh sample and catch up next.
+                # Stops and disconnects always take priority.
+                with self.condition:
+                    if self.closed:
+                        return
+                    if self.pending is not None and any(levels):
+                        if not any(self.pending[1]):
+                            levels = (0, 0)
+                        elif not retried:
+                            retried = True
+                            continue
+                retried = False
+                if any(levels) and time.monotonic() - received < .050:
+                    self._play(1)
+                    expires = received + _RUMBLE_MS / 1000
+                elif expires is not None:
+                    self._play(0)
+                    expires = None
+        except OSError:
+            pass  # Loss of feedback must not interrupt gamepad capture.
+        finally:
+            self.closed = True
+            if self.effect >= 0:
+                with suppress(OSError):
+                    self._play(0)
+                with suppress(OSError):
+                    fcntl.ioctl(self.fd, _EVIOCRMFF, self.effect)
+            os.close(self.fd)
+
+
 class Pad:
     def __init__(self, path):
         self.path = path
         self.stack = ExitStack()
-        self.guard = self.touch = self.hold = None
+        self.guard = self.touch = self.hold = self._rumble = None
         self.heartbeat = 0
 
     def __enter__(self):
@@ -410,6 +516,9 @@ class Pad:
             if touch:
                 self.touch = _Evdev(self.stack, touch, touch=True)
             self.pad = _Evdev(self.stack, path)
+            with suppress(OSError, RuntimeError):
+                self._rumble = _Rumble(path, self.pad.fd)
+                self.stack.callback(self._rumble.close)
             return self
         except BaseException:
             self.stack.close()
@@ -417,6 +526,13 @@ class Pad:
 
     def __exit__(self, *exc):
         self.stack.close()
+
+    @property
+    def rumble_available(self):
+        return self._rumble is not None and not self._rumble.closed
+
+    def rumble(self, strong, weak):
+        return self.rumble_available and self._rumble.set(strong, weak)
 
     def read(self):
         now = time.monotonic()

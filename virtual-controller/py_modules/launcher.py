@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Couchside Virtual Controller launcher and live input diagrams."""
+from dataclasses import dataclass
 import math
 from pathlib import Path
 import signal
+import struct
 import threading
+import time
 
 try:
     import cairo  # GTK on the handheld
@@ -22,11 +25,108 @@ CLOSE = (1090, 28, 130, 58)
 WIFI = (698, 28, 148, 58)
 BLUETOOTH = (852, 28, 194, 58)
 TRANSPORTS = {WIFI: "wifi", BLUETOOTH: "bluetooth"}
+RUMBLE = (572, 28, 171, 58)
+AUTO_SLEEP = (755, 28, 161, 58)
+SLEEP = (928, 28, 150, 58)
+_DELAYS = {60: "1 min", 300: "5 min", 0: "off", 30: "30 s"}
+_FADE = .45
+_STEAM_X, _STEAM_Y, _STEAM_SCALE = 889, 144, .57
+# Pad center X, rotation, touch bit (the next bit is click).
+_PADS = {"l": (306, .154, 0x02000000), "r": (654, -.154, 0x00200000)}
 
 
 def _layout(width, height):
     scale = min(width / 1280, height / 720)
     return scale, (width - 1280 * scale) / 2, (height - 720 * scale) / 2
+
+
+def _pad_point(side, x, y):
+    """Undo the diagram's scale and tilt, in the same space as the drawn pad."""
+    cx, angle, _ = _PADS[side]
+    dx = (x - _STEAM_X) / _STEAM_SCALE + 480 - cx
+    dy = (y - _STEAM_Y) / _STEAM_SCALE - 390
+    co, si = math.cos(angle), math.sin(angle)
+    return dx * co + dy * si, dy * co - dx * si
+
+
+def _pad_axis(value):
+    return max(-32768, min(32767, round(value * 32768 / 94)))
+
+
+@dataclass(frozen=True)
+class _Contact:
+    sequence: object
+    origin: tuple
+    point: tuple
+    until: float
+    tap_until: float
+    click: bool = False
+
+
+class TouchPads:
+    """Publish immutable contacts so the input worker never waits for GTK."""
+    def __init__(self):
+        self.rumble_enabled = True
+        self.clear()
+
+    def clear(self):
+        self._contacts = {}
+
+    def active(self):
+        now = time.monotonic()
+        return any(now < c.until for c in self._contacts.values())
+
+    def gesture(self, sequence, action, x, y):
+        """One finger per pad. Drags clamp at the original pad's edge."""
+        now = time.monotonic()
+        # Publish once per event. Never mutate a dictionary the worker can see.
+        contacts = {s: c for s, c in self._contacts.items() if c.until > now}
+        for side, c in list(contacts.items()):
+            if c.click or c.sequence != sequence:
+                continue
+            del contacts[side]
+            point = _pad_point(side, x, y)
+            tap_until = c.tap_until if math.dist(point, c.origin) < 16 else 0
+            if action == "update":
+                contacts[side] = _Contact(sequence, c.origin, point, now+10, tap_until)
+            elif action == "end" and now < tap_until:
+                # Keep even a sub-frame tap visible to Steam Input.
+                contacts[side] = _Contact(sequence, c.origin, point, now+.060, 0, True)
+        if action == "begin":
+            for side in _PADS:
+                point = _pad_point(side, x, y)
+                # Hit-test the rounded 188 × 188 surface.
+                if math.hypot(*(max(0, abs(v)-60) for v in point)) <= 34:
+                    if side not in contacts or contacts[side].click:
+                        # A missed release must not leave a permanent touch.
+                        contacts[side] = _Contact(sequence, point, point, now+10, now+.220)
+                    break
+        self._contacts = contacts
+
+    def apply(self, payload):
+        contacts = self._contacts
+        if not contacts:
+            return payload
+        now = time.monotonic()
+        buttons, = struct.unpack_from("<I", payload)
+        out = None
+        for side, contact in contacts.items():
+            if now >= contact.until:
+                continue
+            mask = _PADS[side][2]
+            pressure = 22 if side == "l" else 24
+            if buttons & (mask | mask << 1) or struct.unpack_from("<H", payload, pressure)[0]:
+                continue  # Never overwrite a physical touch or click.
+            if out is None:
+                out = bytearray(payload)
+            x, y = contact.point
+            struct.pack_into("<hh", out, 14 if side == "l" else 18, _pad_axis(x), _pad_axis(-y))
+            struct.pack_into("<H", out, pressure, 32767 if contact.click else 8192)
+            buttons |= mask | (mask << 1 if contact.click else 0)
+        if out is None:
+            return payload
+        struct.pack_into("<I", out, 0, buttons)
+        return bytes(out)
 
 
 class _Canvas:
@@ -293,16 +393,15 @@ def _steam_shell(d, state):
 
 
 def _steam_trackpad(d, state, side):
-    left = side == "l"
-    mask = 0x02000000 if left else 0x00200000
+    cx, angle, mask = _PADS[side]
     keys = state.get("buttons", 0)
     clicked = bool(keys & (mask << 1))
     pressure = max(0, min(1, state.get(side+"p_pressure", 0)/32767))
     touched = bool(keys & mask or pressure)
     c = d.c
     c.save()
-    c.translate(306 if left else 654, 390)
-    c.rotate(.154 if left else -.154)
+    c.translate(cx, 390)
+    c.rotate(angle)
     d.box(-99, -98, 198, 200, 38, "0b0f16", "515b68", 2)
     d.box(-94, -94, 188, 188, 34,
           d.gradient((-30, -94, 18, 94), "383e47", "303640", "292e37") if not clicked else "19584d",
@@ -434,6 +533,17 @@ def _symbol(d, name, x, y, color):
         d.circle(0, 8, 2.7, color)
     elif name == "bluetooth":
         stroke((-8, -7), (8, 7), (0, 14), (0, -14), (8, -7), (-8, 7))
+    elif name == "rumble":
+        d.box(-5, -9, 10, 18, 3, None, color, 2)
+        for side in (-1, 1):
+            stroke((9*side, -5), (11*side, 0), (9*side, 5))
+            stroke((14*side, -8), (17*side, 0), (14*side, 8))
+    elif name == "sleep":
+        d.path([(-3, -11), (-6, 2, 2, 8, 11, 5),
+                (6, 16, -12, 12, -12, 0), (-12, -5, -8, -10, -3, -11)], color)
+    elif name == "clock":
+        d.circle(0, 0, 10, None, color, 2.5)
+        stroke((0, -5), (0, 0), (4, 2))
     elif name == "play":
         d.path([(-7, -11), (10, 0), (-7, 11)], color)
     elif name == "stop":
@@ -483,8 +593,9 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
     d.box(end+21, 42, 2, 30, 1, BORDER)
     end += 44
     end += d.text(end, 57, "Virtual Controller", 22, bold=True, limit=230)
-    d.box(end+14, 43, 60, 28, 7, "12372f")
-    d.text(end+44, 57, "BETA", 15, GREEN, bold=True, center=True)
+    badge_x, badge_y = (260, 170) if live else (end+44, 57)
+    d.box(badge_x-30, badge_y-14, 60, 28, 7, "12372f")
+    d.text(badge_x, badge_y, "BETA", 15, GREEN, bold=True, center=True)
     button(CLOSE, "Close", "close", CARD, INK, BORDER)
     d.box(64, 110, 1156, 1.5, 0, BORDER)
     if not handheld_name:
@@ -495,12 +606,21 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
         c.restore()
         return
 
-    for bounds, key in TRANSPORTS.items():
-        selected = key == transport
-        enabled = idle and (bounds == WIFI or bluetooth_available)
-        button(bounds, "Wi-Fi" if bounds == WIFI else "Bluetooth", key,
-               "143831" if selected else NAVY, GREEN if selected else INK if enabled else MUTED,
-               GREEN if selected else None)
+    if live:
+        delay = state.get("sleep_delay", 60)
+        if state.get("rumble_available"):
+            enabled = state.get("rumble_enabled", True)
+            button(RUMBLE, "Rumble on" if enabled else "Rumble off", "rumble",
+                   "143831" if enabled else CARD, GREEN if enabled else MUTED, GREEN if enabled else BORDER)
+        button(AUTO_SLEEP, "Auto " + _DELAYS[delay], "clock", CARD, INK if delay else MUTED, BORDER)
+        button(SLEEP, "Sleep now", "sleep", CARD, INK, BORDER)
+    else:
+        for bounds, key in TRANSPORTS.items():
+            selected = key == transport
+            enabled = idle and (bounds == WIFI or bluetooth_available)
+            button(bounds, "Wi-Fi" if bounds == WIFI else "Bluetooth", key,
+                   "143831" if selected else NAVY, GREEN if selected else INK if enabled else MUTED,
+                   GREEN if selected else None)
 
     if blocked:
         status, accent, action = "Pairing required", BLUE, "Connect"
@@ -510,7 +630,9 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
         detail = state.get("error", "Check the Steam Machine and try again.")
     elif live:
         status, accent, action = "Connected", GREEN, "Disconnect"
-        detail = "Your controls are routed to the Steam Machine. Touch stays on this handheld."
+        detail = ("Drag on either trackpad or tap to click. " if output == "steam" else
+                  "Your controls go to the Steam Machine. ")
+        detail += "Tap anywhere to wake the screen."
     elif phase == "idle":
         status, accent, action = "Ready to connect", GREEN, "Connect"
         detail = ("Connect directly over Bluetooth." if bluetooth else
@@ -557,8 +679,8 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
         c.scale(.977, .977)
         _gamepad(d, state)
     else:
-        c.translate(889, 144)
-        c.scale(.57, .57)
+        c.translate(_STEAM_X, _STEAM_Y)
+        c.scale(_STEAM_SCALE, _STEAM_SCALE)
         c.translate(-480, 0)
         _steam_controller(d, state)
     c.restore()
@@ -620,9 +742,38 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
     focus = None
     transport = "wifi"
     held_keys = set()
+    pads = TouchPads()
+    sleep_delay, last_touch, fading = 60, None, None
+    black = False
+
+    def screen(asleep):
+        # Only blank this window. Suspending the device would drop the
+        # controller and changing the backlight could affect other apps.
+        nonlocal last_touch, fading, black
+        last_touch, black = time.monotonic(), False
+        if asleep == (fading is not None):
+            return
+        fading = last_touch if asleep else None
+        pads.clear()
+        surface = canvas.get_window()
+        if surface:
+            cursor = (Gdk.Cursor.new_for_display(surface.get_display(), Gdk.CursorType.BLANK_CURSOR)
+                      if asleep else None)
+            surface.set_cursor(cursor)
+        canvas.queue_draw()
+
+    def live():
+        return stop is not None and not stop.is_set() and state.get("phase") == "live"
+
+    def options():
+        return ((RUMBLE,) if state.get("rumble_available") else ()) + (AUTO_SLEEP, SLEEP)
 
     def finish(error):
-        nonlocal stop, closing
+        nonlocal stop, closing, focus
+        if focus in (RUMBLE, AUTO_SLEEP, SLEEP):
+            focus = ACTION
+        screen(False)
+        pads.clear()
         state.clear()
         if error:
             # Disconnect and Close both set stop before the guard restores
@@ -637,13 +788,15 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
 
     def update(delta):
         with lock:
+            if delta.get("phase", "live") != "live":
+                pads.clear()
             state.update(delta)
         changed.set()
 
     def worker(cancel, selected):
         error = ""
         try:
-            start(cancel, update, selected)
+            start(cancel, update, selected, pads)
         except Exception as exc:
             if not (cancel.is_set() and isinstance(exc, ConnectionAbortedError)):
                 error = str(exc) or type(exc).__name__
@@ -651,16 +804,29 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
             GLib.idle_add(finish, error)
 
     def activate(target):
-        nonlocal closing, stop, transport, focus
+        nonlocal closing, stop, transport, focus, sleep_delay
         if not handheld_name and target != CLOSE:
+            return True
+        if target in (RUMBLE, AUTO_SLEEP, SLEEP):
+            if live():
+                if target == RUMBLE and state.get("rumble_available"):
+                    pads.rumble_enabled = not pads.rumble_enabled
+                if target == AUTO_SLEEP:
+                    choices = tuple(_DELAYS)
+                    sleep_delay = choices[(choices.index(sleep_delay)+1) % len(choices)]
+                screen(target == SLEEP)
+                changed.set()
             return True
         if target in TRANSPORTS:
             if stop is None and transport != TRANSPORTS[target]:
+                pads.clear()
                 transport = TRANSPORTS[target]
                 focus = None if focus is None else ACTION
                 state.clear()
                 changed.set()
             return True
+        pads.clear()
+        screen(False)
         closing = closing or target == CLOSE
         if stop is not None:
             stop.set()
@@ -678,28 +844,69 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
         return True
 
     def draw(widget, c):
+        if fading is not None and black and live():
+            c.set_source_rgb(0, 0, 0)
+            c.paint()
+            return
         with lock:
             snapshot = state.copy()
+        if snapshot.get("phase") == "live":
+            snapshot.update(sleep_delay=sleep_delay, rumble_enabled=pads.rumble_enabled)
         if stop and stop.is_set():
             snapshot["phase"] = "stopping"
         _draw(c, widget.get_allocated_width(), widget.get_allocated_height(), host, snapshot,
               focus, transport, bluetooth_available, handheld_name, output)
+        if fading is not None and live():
+            c.set_source_rgba(0, 0, 0, min(1, (time.monotonic()-fading)/_FADE))
+            c.paint()
+
+    def pointer(widget, event, sequence, action):
+        if fading is not None:
+            if action == "begin":
+                screen(False)
+            # The entire wake tap is inert, even directly over Disconnect.
+            return True
+        screen(False)
+        scale, left, top = _layout(widget.get_allocated_width(), widget.get_allocated_height())
+        x, y = (event.x-left)/scale, (event.y-top)/scale
+        if action == "begin":
+            for target in (ACTION, CLOSE) + (options() if live() else (WIFI, BLUETOOTH)):
+                bx, by, bw, bh = target
+                if bx <= x <= bx+bw and by <= y <= by+bh:
+                    return activate(target)
+        with lock:
+            if output == "steam" and live():
+                pads.gesture(sequence, action, x, y)
+        # Consume native touch events so GTK won't also synthesize a click.
+        return True
+
+    def touch(widget, event):
+        action = {Gdk.EventType.TOUCH_BEGIN: "begin", Gdk.EventType.TOUCH_UPDATE: "update",
+                  Gdk.EventType.TOUCH_END: "end", Gdk.EventType.TOUCH_CANCEL: "cancel"}[event.type]
+        return pointer(widget, event, event.get_event_sequence(), action)
 
     def click(widget, event):
         if event.button != 1:
             return False
-        scale, left, top = _layout(widget.get_allocated_width(), widget.get_allocated_height())
-        x, y = (event.x-left)/scale, (event.y-top)/scale
-        for target in (ACTION, CLOSE, WIFI, BLUETOOTH):
-            bx, by, bw, bh = target
-            if bx <= x <= bx+bw and by <= y <= by+bh:
-                return activate(target)
+        # GTK delivers double/triple clicks in addition to normal presses.
+        if getattr(event, "type", Gdk.EventType.BUTTON_PRESS) != Gdk.EventType.BUTTON_PRESS:
+            return True
+        return pointer(widget, event, None, "begin")
+
+    def lost_focus(*_):
+        held_keys.clear()
+        pads.clear()
         return False
 
     def key(_widget, event):
         nonlocal focus
         if event.keyval == Gdk.KEY_Escape:
             return activate(CLOSE)
+        if fading is not None:
+            screen(False)
+            held_keys.add(event.keyval)
+            return True
+        screen(False)
         if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
             # A held Enter must not immediately cancel its own connection.
             if event.keyval in held_keys:
@@ -710,6 +917,8 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
             return False
         if event.keyval in (Gdk.KEY_Tab, Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
             targets = (ACTION, WIFI, BLUETOOTH, CLOSE) if stop is None else (ACTION, CLOSE)
+            if live():
+                targets += options()
             step = -1 if event.keyval in (Gdk.KEY_Left, Gdk.KEY_Up) else 1
             focus = targets[(targets.index(focus) + step) % len(targets)] if focus in targets else ACTION
             canvas.queue_draw()
@@ -717,17 +926,39 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
         return False
 
     def refresh():
+        nonlocal last_touch, black
+        now = time.monotonic()
+        if not live():
+            if fading is not None:
+                screen(False)
+            last_touch = None
+        elif fading is not None:
+            # Do not redraw the diagram at the input refresh rate in sleep.
+            if not black:
+                black = now - fading >= _FADE
+                canvas.queue_draw()
+            return True
+        elif last_touch is None or pads.active():
+            last_touch = now
+        elif sleep_delay and now - last_touch >= sleep_delay:
+            screen(True)
         if changed.is_set():
             changed.clear()
             canvas.queue_draw()
         return True
 
-    canvas.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+    for mask in (Gdk.EventMask.TOUCH_MASK, Gdk.EventMask.BUTTON_PRESS_MASK,
+                 Gdk.EventMask.BUTTON_RELEASE_MASK, Gdk.EventMask.BUTTON1_MOTION_MASK):
+        canvas.add_events(mask)
     canvas.connect("draw", draw)
+    canvas.connect("touch-event", touch)
     canvas.connect("button-press-event", click)
+    canvas.connect("button-release-event", lambda w, e: e.button == 1 and pointer(w, e, None, "end"))
+    canvas.connect("motion-notify-event", lambda w, e: pointer(w, e, None, "update"))
+    canvas.connect("grab-broken-event", lost_focus)
     window.connect("key-press-event", key)
     window.connect("key-release-event", lambda _, e: held_keys.discard(e.keyval))
-    window.connect("focus-out-event", lambda *_: held_keys.clear())
+    window.connect("focus-out-event", lost_focus)
     window.connect("delete-event", lambda *_: activate(CLOSE))
     window.connect("destroy", lambda *_: Gtk.main_quit())
     window.show_all()
@@ -739,6 +970,7 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
     try:
         Gtk.main()
     finally:
+        pads.clear()
         GLib.source_remove(timer)
         for source in sources:
             GLib.source_remove(source)

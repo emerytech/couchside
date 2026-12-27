@@ -111,6 +111,81 @@ class LinkTests(unittest.TestCase):
                 link.send(host,self.other,self.stop,lambda s:None,lambda:self.pad,port)
         self.assertFalse(self.pad.open or self.hid.open)
 
+    def test_rumble_and_touch_share_the_paired_stream(self):
+        from pad import InteractivePad
+        from py_modules.launcher import TouchPads
+        surface = TouchPads()
+        surface.gesture("finger", "begin", 790, 366)
+        self.pad.read = lambda: link.NEUTRAL
+        self.pad.rumble_available = True
+        played = []
+        cancel = threading.Event()
+        self.hid.rumble_state = lambda: (18765, 7384)
+
+        def vibrate(*pair):
+            played.append(pair)
+            if pair != (0, 0):
+                surface.rumble_enabled = False
+            else:
+                cancel.set()
+        self.pad.rumble = vibrate
+        timer = threading.Timer(2, cancel.set)
+        timer.start()
+        try:
+            with self.server() as (host,port):
+                source = lambda: contextlib.nullcontext(InteractivePad(self.pad, surface))
+                link.send(host, self.local, cancel, lambda s: None, source, port)
+        finally:
+            timer.cancel()
+        self.assertEqual(played, [(18765, 7384), (0, 0), (0, 0)])
+        self.assertEqual(link._visual_input(self.hid.states[0])["buttons"], 0x02000000)
+        self.assertTrue(self.hid.closed)
+
+    def test_v3_pair_and_non_rumbling_receiver_keep_ordinary_acks(self):
+        self.pad.rumble_available = True
+        self.pad.rumble = Mock()
+        for version in (link.V3, link.PROTOCOL):
+            self.stop.clear()
+            with self.server() as addr:
+                ctx = link.context(self.local, False)
+                ctx.set_alpn_protocols([version])
+                with socket.create_connection(addr) as raw, link.connect(raw,self.local,False,ctx) as sock:
+                    self.assertEqual(sock.recv(1), b"P")
+                    route, _ = link._route(sock, self.local)
+                    cancel = threading.Event()
+                    trace = []
+                    def done(state):
+                        trace.append(state)
+                        if state.get("rtt_ms") is not None:
+                            cancel.set()
+                    link.stream(sock, self.pad, cancel, done, route)
+                    self.assertFalse(trace[-1]["rumble_available"])
+        self.pad.rumble.assert_not_called()
+
+    def test_motor_ack_freshness_expiry_and_teardown(self):
+        for route in ("Bluetooth", "Ethernet"):
+            now = [100.]
+            sock = Mock()
+            sock.selected_alpn_protocol.return_value = link.PROTOCOL
+            sock.recv.return_value = b"V"
+            self.pad.rumble_available = True
+            self.pad.rumble = Mock()
+            def ack(s, buf, fmt, wait):
+                self.assertIs(fmt, link.MOTOR_ACK)
+                n = sock.sendall.call_count - 1
+                if n == 4:
+                    raise BrokenPipeError
+                now[0] += .095 if n == 2 else max(0, wait)
+                return n, 3, 1, 12000 + n, 100
+            with patch.object(link.time, "monotonic", side_effect=lambda: now[0]), \
+                 patch.object(link, "receive", side_effect=ack), self.assertRaises(BrokenPipeError):
+                link.stream(sock, self.pad, self.stop, lambda s: None, route)
+            self.assertEqual(sock.sendall.call_args_list[0].args[0], b"V")
+            expected = link.FRAME if route == "Bluetooth" else link.ECHO_FRAME
+            self.assertEqual(len(sock.sendall.call_args_list[1].args[0]), expected.size)
+            self.assertEqual([call.args for call in self.pad.rumble.call_args_list],
+                             [(12001, 100), (0, 0), (12003, 100), (0, 0)])
+
     def test_stalled_link_neutralizes_then_removes(self):
         with self.server() as addr:
             with socket.create_connection(addr) as raw:

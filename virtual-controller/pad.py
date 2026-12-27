@@ -41,6 +41,27 @@ def _receiver(root):
     return Controller
 
 
+class InteractivePad:
+    """Merge local touchscreen gestures with the selected controller only."""
+
+    def __init__(self, pad, surface):
+        self.pad, self.surface = pad, surface
+
+    def read(self):
+        return self.surface.apply(self.pad.read())
+
+    @property
+    def rumble_available(self):
+        return getattr(self.pad, "rumble_available", False)
+
+    @property
+    def rumble_enabled(self):
+        return self.surface.rumble_enabled
+
+    def rumble(self, strong, weak):
+        self.pad.rumble(strong, weak)
+
+
 class CheckDevice:
     """Neutral-only network check. Never opens /dev/uhid or grabs input."""
     handshakes = heartbeats = 0
@@ -130,7 +151,7 @@ def main():
     from py_modules import launcher, legion
     profile = handheld.detect()
 
-    def start(cancel, update, transport):
+    def start(cancel, update, transport, surface):
         if profile is None or handheld.detect() != profile:
             raise RuntimeError("Unrecognized handheld. No controls have been captured.")
 
@@ -143,7 +164,7 @@ def main():
                 raise RuntimeError("Multiple built-in controllers detected. Disconnect extra controllers first.")
             update(dict(device=profile.name))
             with legion.Pad(pads[0]["path"]) as pad:
-                yield pad
+                yield InteractivePad(pad, surface)
 
         try:
             link.send(host, root, cancel, update, source, transport=transport)

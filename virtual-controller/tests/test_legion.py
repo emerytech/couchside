@@ -1,10 +1,13 @@
 """Linux controller capture tests. No devices, D-Bus or Steam required."""
 import os
+import queue
 import subprocess
 import sys
 import struct
+import threading
+import time
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
@@ -99,6 +102,183 @@ class EncodingTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     L._Evdev(stack, path)
             opened.assert_not_called()
+
+
+class RumbleTests(unittest.TestCase):
+    def setUp(self):
+        pad = pad_state()
+        pad.fd = 10
+        self.path = "/dev/input/event19"
+        self.enterContext(patch.object(L, "_watch", return_value=nullcontext(
+            (None, (self.path, None)))))
+        self.enterContext(patch.object(L, "_Evdev", return_value=pad))
+        self.open = self.enterContext(patch.object(os, "open", return_value=11))
+        self.close = self.enterContext(patch.object(os, "close"))
+        self.node = SimpleNamespace(st_ino=111, st_dev=1)
+        self.stat = self.enterContext(patch.object(os, "fstat", return_value=self.node))
+        self.caps = self.enterContext(patch.object(
+            L, "_get", return_value=(1 << 0x50).to_bytes(16, "little")))
+        self.uploads = []
+        self.events = queue.Queue()
+
+        def ioctl(fd, op, data):
+            if op == 0x40304580:
+                self.uploads.append(bytes(data))
+                struct.pack_into("=h", data, 2, 7)
+
+        def write(fd, data):
+            self.events.put((fd, L._EVENT.unpack(data)))
+            return len(data)
+
+        self.ioctl = self.enterContext(patch.object(L.fcntl, "ioctl", side_effect=ioctl))
+        self.write = self.enterContext(patch.object(os, "write", side_effect=write))
+
+    def expect(self, value):
+        self.assertEqual(self.events.get(timeout=1), (11, (0, 0, 0x15, 7, value)))
+
+    def test_renews_effect_without_reupload_and_expires_without_updates(self):
+        with L.Pad("mock") as pad:
+            self.assertTrue(pad.rumble_available)
+            self.caps.assert_called_once_with(10, 0x35, 16)
+            self.open.assert_called_once_with(self.path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+            self.assertTrue(pad.rumble(65535, 123))
+            self.expect(1)
+            time.sleep(.025)
+            refresh = time.monotonic()
+            pad.rumble(65535, 123)
+            self.expect(1)
+            self.expect(0)
+            self.assertGreaterEqual(time.monotonic() - refresh, .09)
+            self.assertEqual(self.uploads, [
+                struct.pack("=HhHHHHHHHH", 0x50, -1, 0, 0, 0, 100, 0, 0, 0, 0) + bytes(28),
+                struct.pack("=HhHHHHHHHH", 0x50, 7, 0, 0, 0, 100, 0, 0, 65535, 123)
+                + bytes(28)])
+            pad.rumble(0, 765)
+            self.expect(1)
+            self.assertEqual(struct.unpack_from("=h", self.uploads[-1], 2), (7,))
+            pad.rumble(0, 0)
+            self.expect(0)
+            self.assertEqual(pad.read(), bytes(38))
+            pad.rumble(123, 0)
+            self.expect(1)
+        self.expect(0)
+        self.assertFalse(pad.rumble_available)
+        self.ioctl.assert_called_with(11, 0x40044581, 7)
+        self.close.assert_called_once_with(11)
+
+    def test_silent_allocation_allows_a_short_first_pulse(self):
+        # On the Legion the initial allocation can outlast a short pulse.
+        allocated = threading.Event()
+        original = self.ioctl.side_effect
+        now = [1.]
+        def warm_up(fd, op, data):
+            original(fd, op, data)
+            if op == L._EVIOCSFF and len(self.uploads) == 1:
+                now[0] += .35
+                allocated.set()
+        self.ioctl.side_effect = warm_up
+        with patch.object(L, "time", SimpleNamespace(monotonic=lambda: now[0])), L.Pad("mock") as pad:
+            self.assertTrue(allocated.wait(1))
+            self.assertEqual(struct.unpack_from("=HH", self.uploads[0], 16), (0, 0))
+            self.assertTrue(self.events.empty())
+            pad.rumble(20500, 14500)
+            self.expect(1)
+            self.assertEqual(struct.unpack_from("=h", self.uploads[1], 2), (7,))
+            pad.rumble(0, 0)
+            self.expect(0)
+
+    def test_no_feedback_does_not_block_capture(self):
+        self.caps.return_value = bytes(16)
+        with L.Pad("mock") as pad:
+            self.assertFalse(pad.rumble_available)
+            self.assertFalse(pad.rumble(250, 100))
+            self.assertEqual(pad.read(), bytes(38))
+        self.open.assert_not_called()
+        self.caps.return_value = (1 << 0x50).to_bytes(16, "little")
+        self.open.side_effect = PermissionError()
+        with L.Pad("mock") as pad:
+            self.assertFalse(pad.rumble_available)
+            self.assertEqual(pad.read(), bytes(38))
+        self.open.side_effect = None
+        self.stat.side_effect = [self.node, SimpleNamespace(st_ino=112, st_dev=1)]
+        with L.Pad("mock") as pad:
+            self.assertFalse(pad.rumble_available)
+            self.assertEqual(pad.read(), bytes(38))
+        self.close.assert_called_once_with(11)
+        self.write.assert_not_called()
+
+    def test_upload_failure_disables_only_rumble(self):
+        self.ioctl.side_effect = OSError()
+        with L.Pad("mock") as pad:
+            pad.rumble(1, 2)
+            pad._rumble.thread.join(1)
+            self.assertFalse(pad.rumble_available)
+            self.assertFalse(pad.rumble(3, 4))
+            self.assertEqual(pad.read(), bytes(38))
+        self.write.assert_not_called()
+        self.close.assert_called_once_with(11)
+
+    def test_blocked_upload_never_plays_superseded_levels(self):
+        entered, resume = threading.Event(), threading.Event()
+        upload = self.ioctl.side_effect
+
+        def block(*args):
+            entered.set()
+            resume.wait(1)
+            upload(*args)
+
+        self.ioctl.side_effect = block
+        with L.Pad("mock") as pad:
+            pad.rumble(10, 11)
+            self.assertTrue(entered.wait(1))
+            self.assertEqual(pad.read(), bytes(38))
+            pad.rumble(20, 21)
+            pad.rumble(30, 31)
+            resume.set()
+            self.expect(1)
+            self.assertEqual([struct.unpack_from("=HH", u, 16) for u in self.uploads],
+                             [(0, 0), (30, 31)])
+        self.expect(0)
+        self.assertTrue(self.events.empty())
+
+    def test_continuous_changes_do_not_starve_playback_and_stop_wins(self):
+        # Simulate a fresh update 13 ms into every 18 ms driver upload.
+        upload = self.ioctl.side_effect
+        now = 1.0
+
+        def changing(fd, op, data):
+            nonlocal now
+            upload(fd, op, data)
+            if op == 0x40304580 and len(self.uploads) > 1:
+                now += .013
+                pad.rumble(len(self.uploads) if len(self.uploads) < 7 else 0, 0)
+                now += .005
+
+        self.ioctl.side_effect = changing
+        with patch.object(L, "time", SimpleNamespace(monotonic=lambda: now)), L.Pad("mock") as pad:
+            pad.rumble(1, 0)
+            self.expect(1)
+            self.expect(1)
+            self.expect(0)  # Stop received during the sixth upload.
+            self.assertEqual(len(self.uploads), 7)
+        self.expect(0)
+        self.assertTrue(self.events.empty())
+
+    def test_slow_upload_cannot_restart_expired_effect(self):
+        checked = threading.Event()
+
+        def now():
+            if len(self.uploads) > 1:
+                checked.set()
+                return 1.2
+            return 1.0
+
+        with patch.object(L, "time", SimpleNamespace(monotonic=now)), L.Pad("mock") as pad:
+            pad.rumble(100, 200)
+            self.assertTrue(checked.wait(1))
+        self.expect(0)
+        self.assertTrue(self.events.empty())
+
 
 PROFILES = [
     (Profile("go", "Legion Go", "Lenovo Legion Go", True), (0x17EF, 0x6182)),
