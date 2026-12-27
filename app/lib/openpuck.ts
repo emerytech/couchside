@@ -28,6 +28,15 @@ export function puckCheckMessage(r: PuckResult) {
   return `${r.usb_ok ? 'USB replies passed' : 'USB check incomplete'} (${r.responses ?? 0}). ${r.wireless_ok ? 'Wireless input stream confirmed.' : 'Wireless input not confirmed. Turn on a paired controller and retry.'} This does not verify every button, axis, or game.`;
 }
 
+// A successful write can finish before the status poll observes the USB reboot.
+// Only carry an existing success through that transition. A poll never proves a flash.
+export function keepPuckFlashResult(previous: string | undefined, next: string, tone?: string) {
+  return tone === 'ok' && (
+    (previous === 'board_ready' && (next === 'no_board' || next === 'puck_present')) ||
+    (previous === 'no_board' && next === 'puck_present')
+  );
+}
+
 export type PairingSlot = { slot: number; used: boolean; name: string; active: boolean };
 export type PairingDevice = {
   id: string; serial: string; kind: 'puck' | 'controller'; via?: string; link_slot?: number;

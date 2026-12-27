@@ -10,8 +10,8 @@ import { useConfirm } from './ConfirmDialog';
 
 /** Adds device operations inside the existing Utilities card. Firmware selection,
  * download, flash, batch mode and upstream configurator remain in that card. */
-export function OpenpuckDeviceTools({ busy, setBusy, latest, afterBootloader, children, autoflash }: {
-  busy: boolean; setBusy: (value: boolean) => void;
+export function OpenpuckDeviceTools({ busy, flashing, setBusy, latest, afterBootloader, children, autoflash }: {
+  busy: boolean; flashing: boolean; setBusy: (value: boolean) => void;
   latest: OpenpuckLatest | null; afterBootloader: () => void; children: ReactNode; autoflash: boolean;
 }) {
   const { settings } = useSettings();
@@ -22,6 +22,12 @@ export function OpenpuckDeviceTools({ busy, setBusy, latest, afterBootloader, ch
   const [section, setSection] = useState<string | null>(null);
   const epoch = useRef(0);
   const pending = useRef(false);
+  useEffect(() => {
+    if (flashing) {
+      // The firmware controls now own progress and the final result.
+      setMessage(''); setInfo(null); setPlan(null);
+    }
+  }, [flashing]);
   useEffect(() => {
     epoch.current++; setInfo(null); setPlan(null);
     return () => { epoch.current++; };
@@ -104,6 +110,6 @@ export function OpenpuckDeviceTools({ busy, setBusy, latest, afterBootloader, ch
       {info && !autoflash && button('Enter bootloader for update or reinstall', 'bootloader')}
       {children}
     </>)}
-    {section !== 'advanced' && <Text accessibilityLiveRegion="polite" style={{ color: t.textFaint, fontSize: 12, lineHeight: 17, marginTop: 8 }}>{message}</Text>}
+    {section !== 'advanced' && !!message && !flashing && <Text accessibilityLiveRegion="polite" style={{ color: t.textFaint, fontSize: 12, lineHeight: 17, marginTop: 8 }}>{message}</Text>}
   </View>;
 }

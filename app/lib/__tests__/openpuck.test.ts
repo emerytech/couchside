@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { comparePuckFirmware, puckCheckMessage, pairingNameValid, pairingDeviceLabel, pairingSlotLabel, pairingSlotSummary } from '../openpuck.ts';
+import { comparePuckFirmware, keepPuckFlashResult, puckCheckMessage, pairingNameValid, pairingDeviceLabel, pairingSlotLabel, pairingSlotSummary } from '../openpuck.ts';
+
+test('a confirmed flash survives the USB reboot, including a temporary disconnect', () => {
+  for (const [from, to] of [
+    ['board_ready', 'puck_present'], ['board_ready', 'no_board'], ['no_board', 'puck_present'],
+  ]) {
+    assert.ok(keepPuckFlashResult(from, to, 'ok'));
+    for (const tone of ['err', 'info', undefined]) assert.equal(keepPuckFlashResult(from, to, tone), false);
+  }
+  assert.equal(keepPuckFlashResult('puck_present', 'board_ready', 'ok'), false);
+  assert.equal(keepPuckFlashResult('puck_present', 'no_board', 'ok'), false);
+  assert.equal(keepPuckFlashResult('no_board', 'board_ready', 'ok'), false);
+  assert.equal(keepPuckFlashResult(undefined, 'puck_present', 'ok'), false);
+});
 test('installed device build determines update need, not the agent pin', () => {
   assert.equal(comparePuckFirmware('0.9.39', '0.9.40'), 'older');
   assert.equal(comparePuckFirmware('0.9.40', '0.9.40'), 'current');

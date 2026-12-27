@@ -27,6 +27,7 @@ import { ActivityIndicator, AppState, Pressable, StyleSheet, Switch, Text, View 
 
 import { useConfirm } from './ConfirmDialog';
 import { OpenpuckDeviceTools } from './OpenpuckDeviceTools';
+import { keepPuckFlashResult } from '@/lib/openpuck';
 import {
   confirmDeckyLoaderInstall, confirmRestartDecky, toneColor, useDeckyLoaderOp,
 } from '@/components/DeckyCard';
@@ -62,22 +63,27 @@ function present(u: Utility): { line: string; icon: string; tone: 'good' | 'acti
   return { line: u.state, icon: 'construct-outline', tone: 'idle' };
 }
 
-export function UtilitiesSection({
-  caps,
-  context = 'setup',
-}: {
+type UtilitiesProps = {
   caps?: BoxCaps;
   /** 'setup' = the full utilities list under Setup (all utilities). 'actions'
    *  = a slimmed OpenPuck-only card surfaced on the Actions tab for quick
    *  reach, with its own heading. Same poll + flash + auto-flash logic. */
   context?: 'setup' | 'actions';
-}) {
+};
+
+// Keep pending requests, batch consent and flash results on their original box.
+export function UtilitiesSection(props: UtilitiesProps) {
+  const { boxKey } = useSettings();
+  return <BoxUtilities key={boxKey} {...props} />;
+}
+
+function BoxUtilities({ caps, context = 'setup' }: UtilitiesProps) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const confirm = useConfirm();
   const { settings } = useSettings();
   const [utils, setUtils] = useState<Utility[] | null>(null);
-  const [busy, setBusy] = useState<string | null>(null); // utility id being run
+  const [busy, setBusy] = useState<'device' | 'flash' | null>(null);
   const [note, setNote] = useState<Record<string, { tone: 'ok' | 'err' | 'info'; msg: string }>>({});
   // Opt-in "check for newer firmware": null = not checked, then the box's answer.
   const [latest, setLatest] = useState<OpenpuckLatest | null>(null);
@@ -106,18 +112,21 @@ export function UtilitiesSection({
     }
     if (!live.current) return;
     const next = res ? res.utilities : null;
-    // A state flip makes any old flash note stale — the fresh status line is the
-    // truth now. (Hardware-observed: a stale "No board in DFU mode" error sat
-    // under a fresh "A Steam Controller Puck is connected" after the row updated.)
+    // Drop obsolete errors on state changes, but keep the agent's confirmed
+    // flash result when the bootloader becomes a running receiver.
     const prev = lastUtils.current;
     if (prev && next) {
       const changed = next
-        .filter((u) => prev.find((p) => p.id === u.id)?.state !== u.state)
-        .map((u) => u.id);
+        .filter((u) => prev.find((p) => p.id === u.id)?.state !== u.state);
       if (changed.length) {
         setNote((n) => {
           const c = { ...n };
-          for (const id of changed) delete c[id];
+          for (const { id, state } of changed) {
+            if (id === 'openpuck' && keepPuckFlashResult(
+              prev.find(p => p.id === id)?.state, state, n[id]?.tone,
+            )) continue;
+            delete c[id];
+          }
           return c;
         });
       }
@@ -129,7 +138,6 @@ export function UtilitiesSection({
 
   useEffect(() => {
     live.current = true;
-    setBusy(null);
     setLatest(null);
     setProbed(false); // a new box (or a caps flip) re-probes from scratch
     if (!canProbe) { setUtils(null); return; }
@@ -165,7 +173,7 @@ export function UtilitiesSection({
     async (variant: 'pinned' | 'latest', opts?: { silent?: boolean }) => {
       const silent = opts?.silent ?? false;
       hapticLight();
-      setBusy('openpuck');
+      setBusy('flash');
       setNote((n) => { const c = { ...n }; delete c.openpuck; return c; });
       try {
         const r = await api.runUtility(settings, 'openpuck', variant);
@@ -242,7 +250,7 @@ export function UtilitiesSection({
     const st = utils?.find((u) => u.id === 'openpuck')?.state;
     if (!st) return;
     if (st !== 'board_ready') { armed.current = true; return; }
-    if (armed.current && busy !== 'openpuck') {
+    if (armed.current && !busy) {
       armed.current = false;           // sync latch: blocks re-entry before setBusy lands
       void doFlash('pinned', { silent: true });
     }
@@ -267,7 +275,7 @@ export function UtilitiesSection({
         message: q,
         confirmText: 'Flash',
       });
-      if (!ok) return;
+      if (!ok || !live.current) return;
       void doFlash(variant);
     })();
   }, [latest, doFlash, confirm]);
@@ -521,7 +529,7 @@ export function UtilitiesSection({
         const p = present(u);
         const color = p.tone === 'good' ? t.green : p.tone === 'action' ? t.blue : t.textFaint;
         const canFlash = u.id === 'openpuck' && u.state === 'board_ready';
-        const running = busy === u.id;
+        const running = u.id === 'openpuck' && busy !== null;
         const n = note[u.id];
         return (
           <View key={u.id} style={styles.row}>
@@ -542,8 +550,11 @@ export function UtilitiesSection({
               <Text style={[styles.status, { color }]}>{p.line}</Text>
               {u.id === 'decky' ? renderDecky() : null}
               {u.id === 'openpuck' ? <OpenpuckDeviceTools
-                key={JSON.stringify(settings)} busy={running} latest={latest} autoflash={autoflash}
-                setBusy={(value) => setBusy(value ? 'openpuck' : null)}
+                busy={running} flashing={busy === 'flash'} latest={latest} autoflash={autoflash}
+                setBusy={(value) => {
+                  if (value) setNote(n => { const c = { ...n }; delete c.openpuck; return c; });
+                  setBusy(value ? 'device' : null);
+                }}
                 afterBootloader={() => { void refresh(); setTimeout(() => { void refresh(); }, 3000); }}
               >
               {/* Manual flash — hidden while auto-flash is armed (it fires on
@@ -670,7 +681,7 @@ export function UtilitiesSection({
               ) : null}
               </OpenpuckDeviceTools> : null}
               {n ? (
-                <Text style={[styles.note, {
+                <Text accessibilityLiveRegion="polite" style={[styles.note, {
                   color: n.tone === 'ok' ? t.green : n.tone === 'err' ? t.red : t.blue,
                 }]}>{n.msg}</Text>
               ) : null}
