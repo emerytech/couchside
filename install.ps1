@@ -56,6 +56,8 @@ param(
     [ValidateNotNullOrEmpty()]
     [ValidatePattern('\A(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./+-]*\z')]
     [string]$Ref = 'main',   # explicit developer override (unsigned)
+    [ValidatePattern('\AS-1-[0-9]+(?:-[0-9]+)+\z')]
+    [string]$InstallingUserSid,  # internal, checked across UAC, never used to grant access
     [switch]$FromInstaller   # set by CouchsideSetup.exe: the elevated relaunch must
                              # WAIT (so the installer's Exec() tracks the real
                              # install) and must NOT keep a -NoExit window open
@@ -95,9 +97,13 @@ function Test-Admin {
 }
 
 # --- self-elevate (works whether run from a file OR piped via irm|iex) -------
-# The firewall rule + scheduled task need admin, so relaunch under UAC. The
-# elevated instance keeps the SAME user (UAC elevation doesn't switch users),
-# so the logon task still targets the person installing.
+# The task, Startup shortcut and per-user files must agree on one account.
+# UAC can prompt a standard user for a different administrator's credentials.
+# Check before installing or uninstalling anything in the wrong profile.
+$currentUserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+if ($InstallingUserSid -and $InstallingUserSid -ne $currentUserSid) {
+    throw 'Couchside setup requires the same Windows account before and after elevation. Sign in with an administrator account and run setup there.'
+}
 if (-not (Test-Admin)) {
     Write-Host 'Couchside needs administrator rights (firewall + scheduled task). Elevating via UAC...'
     $fwd = @()
@@ -122,6 +128,7 @@ if (-not (Test-Admin)) {
     # (and everything winget prints into it) across the user's screen for the whole
     # install. The wizard already shows its own progress; the elevated half should be
     # invisible. A human running install.ps1 by hand still gets the visible window.
+    $fwd += "-InstallingUserSid $currentUserSid"
     $base = @('-NoProfile','-ExecutionPolicy','Bypass')
     if ($FromInstaller) { $base += @('-WindowStyle','Hidden') } else { $base += '-NoExit' }
     if ($PSCommandPath) {
@@ -135,21 +142,19 @@ if (-not (Test-Admin)) {
     }
     try {
         if ($FromInstaller) {
-            # -Wait blocks the outer process so the caller sees the install finish
-            # rather than the async RunAs handoff returning instantly; -PassThru
-            # lets us mirror the child's exit code outward.
-            # This exit code is LOAD-BEARING as of couchside-windows 896d4be:
-            # CouchsideSetup.exe runs this script from Inno's PrepareToInstall and
-            # aborts the wizard (exit code 7, error on screen, nothing installed)
-            # when it is non-zero. Before that it ran from a [Run] entry, which
-            # never inspects exit codes -- a failed install still showed "Setup
-            # completed successfully". So do not swallow a failure here.
-            $child = Start-Process powershell -Verb RunAs -ArgumentList $a -Wait -PassThru
-            exit $child.ExitCode
+            # Wait for the elevated installer itself. PowerShell's -Wait can
+            # also wait for its GUI descendants, which may live until logout.
+            $child = Start-Process powershell -Verb RunAs -ArgumentList $a -PassThru
+            $null = $child.Handle # retain a handle even if the elevated child exits immediately
+            $child.WaitForExit()
+            $childExit = $child.ExitCode
+            if ($null -eq $childExit) { throw 'Elevated installer did not provide an exit code; refusing to report success.' }
+            exit $childExit
+            # END elevated installer wait
         }
         Start-Process powershell -Verb RunAs -ArgumentList $a
     }
-    catch { throw 'Elevation was declined. Re-run from an elevated PowerShell (Run as administrator).' }
+    catch { throw "Could not complete elevated installation: $_ Re-run from an elevated PowerShell if necessary." }
     return
 }
 
@@ -738,6 +743,33 @@ Write-Host "Scheduled task '$TaskName' registered and started."
 # interpreter to run it, so it is skipped there. Runs windowless under
 # pythonw.exe, in the interactive user session (a Startup shortcut, like any
 # tray app) - never elevated.
+function Start-LimitedTray {
+    param([string]$Python, [string]$Arguments, [string]$Directory)
+    # The elevated installer must never run a GUI from a user-writable
+    # directory as admin. Let Task Scheduler create a separate limited process.
+    # The on-demand task has no trigger. Startup remains the only logon path.
+    $name = "$TrayName Launch " + [guid]::NewGuid().ToString('N')
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $who = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
+    $what = New-ScheduledTaskAction -Execute $Python -Argument $Arguments -WorkingDirectory $Directory
+    $opts = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit (New-TimeSpan -Seconds 0)
+    Register-ScheduledTask -TaskName $name -Action $what -Principal $who -Settings $opts -ErrorAction Stop | Out-Null
+    try {
+        Start-ScheduledTask -TaskName $name -ErrorAction Stop
+        # Wait only for launch. Deleting a task leaves its running action alone.
+        foreach ($attempt in 1..40) {
+            if ((Get-ScheduledTask -TaskName $name -ErrorAction Stop).State -eq 'Running') {
+                return
+            }
+            Start-Sleep -Milliseconds 150
+        }
+        throw 'Tray did not start within six seconds.'
+    } finally {
+        Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction Stop
+    }
+}
+
 $trayPy = Join-Path $InstallDir 'couchside-tray.pyw'
 if ($usePython -and (Test-Path $trayPy)) {
     # Prefer pythonw.exe (no console flash); fall back to whatever we resolved.
@@ -746,11 +778,12 @@ if ($usePython -and (Test-Path $trayPy)) {
         $sib = Join-Path (Split-Path $pyPath) 'pythonw.exe'
         if (Test-Path $sib) { $pyw = $sib }
     }
+    $trayArgs = '"{0}"' -f $trayPy
     try {
         $ws = New-Object -ComObject WScript.Shell
         $lnk = $ws.CreateShortcut($StartupLnk)
         $lnk.TargetPath = $pyw
-        $lnk.Arguments = '"{0}"' -f $trayPy
+        $lnk.Arguments = $trayArgs
         $lnk.WorkingDirectory = $InstallDir
         $lnk.WindowStyle = 7           # minimized (belt-and-suspenders; pythonw is windowless)
         $lnk.Description = 'Couchside tray widget'
@@ -761,7 +794,11 @@ if ($usePython -and (Test-Path $trayPy)) {
     Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -like '*couchside-tray.pyw*' } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    try { Start-Process $pyw -ArgumentList ('"{0}"' -f $trayPy) -WorkingDirectory $InstallDir } catch {}
+    try {
+        Start-LimitedTray -Python $pyw -Arguments $trayArgs -Directory $InstallDir
+    } catch {
+        Write-Warning "Tray startup or temporary task cleanup failed. Check Startup and Task Scheduler. $_"
+    }
 }
 
 # --- 8. pairing --------------------------------------------------------------

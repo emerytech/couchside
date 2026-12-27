@@ -20,6 +20,30 @@ function Slice([string]$from, [string]$until) {
     if ($start -lt 0 -or $end -le $start) { throw "Invalid boundaries $from ... $until" }
     return $src.Substring($start, $end-$start)
 }
+# Verify the profile guard before any elevated side effects.
+if ($env:OS -eq 'Windows_NT') {
+    $identityGuard = [scriptblock]::Create(
+        (Slice '[CmdletBinding()]' '$ErrorActionPreference =') +
+        (Slice '$currentUserSid =' 'if (-not (Test-Admin)) {') +
+        'return $currentUserSid')
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if ((& $identityGuard) -ne $sid -or (& $identityGuard -InstallingUserSid $sid) -ne $sid) {
+        throw 'Self-elevation must preserve the current profile'
+    }
+    foreach ($mode in @(@{}, @{Uninstall=$true})) {
+        try { $null = & $identityGuard -InstallingUserSid 'S-1-0-0' @mode }
+        catch {
+            if ($_.Exception.Message -like 'Couchside setup requires the same Windows account*') { continue }
+            throw
+        }
+        throw 'Alternate-account elevation accepted'
+    }
+    if ((Slice '$currentUserSid =' 'if ($PSCommandPath) {') -notlike '*$fwd += "-InstallingUserSid $currentUserSid"*') {
+        throw 'Installer and web elevation must both forward the original identity'
+    }
+    'PASS installing account and alternate-account rejection'
+}
+
 # Execute the real parameter binder and UAC argument construction, never UAC.
 $forward = [scriptblock]::Create(
     (Slice '[CmdletBinding()]' '$ErrorActionPreference =') +

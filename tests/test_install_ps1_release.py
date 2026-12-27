@@ -106,5 +106,148 @@ class InstallerRelease(unittest.TestCase):
                        check=True, timeout=100)
 
 
+class InstallerLaunch(unittest.TestCase):
+    WAIT = SCRIPT[SCRIPT.index("$child = Start-Process powershell -Verb RunAs"):
+                  SCRIPT.index("# END elevated installer wait")]
+    TRAY = SCRIPT[SCRIPT.index("function Start-LimitedTray {"):SCRIPT.index("$trayPy = Join-Path")]
+    TRAY_CALL = SCRIPT[SCRIPT.index("$trayPy = Join-Path"):SCRIPT.index("# --- 8. pairing")]
+
+    def test_limited_launch_and_startup_share_arguments(self):
+        self.assertIn("-LogonType Interactive -RunLevel Limited", self.TRAY)
+        self.assertNotIn("-Trigger", self.TRAY)
+        self.assertNotIn("-Force", self.TRAY)
+        self.assertNotIn("Start-Process", self.TRAY + self.TRAY_CALL)
+        self.assertIn("finally {", self.TRAY)
+        self.assertIn("Unregister-ScheduledTask -TaskName $name", self.TRAY)
+        self.assertIn("$lnk.Arguments = $trayArgs", self.TRAY_CALL)
+        self.assertIn("Start-LimitedTray -Python $pyw -Arguments $trayArgs -Directory $InstallDir",
+                      self.TRAY_CALL)
+        self.assertIn("if ($usePython -and (Test-Path $trayPy))", self.TRAY_CALL)
+        self.assertLess(SCRIPT.index("if ($Uninstall) { Uninstall-Couchside; exit 0 }"),
+                        SCRIPT.index("function Start-LimitedTray"))
+
+    def test_only_wait_for_child(self):
+        self.assertNotIn("-Wait", self.WAIT)
+        self.assertIn("-PassThru", self.WAIT)
+        self.assertLess(self.WAIT.index("$null = $child.Handle"), self.WAIT.index("$child.WaitForExit()"))
+        self.assertLess(self.WAIT.index("if ($null -eq $childExit)"), self.WAIT.index("exit $childExit"))
+
+    def powershell(self, script, timeout=20):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "fixture.ps1")
+            path.write_text("$ErrorActionPreference='Stop'\n" + script, encoding="utf-8-sig")
+            result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive",
+                                     "-ExecutionPolicy", "Bypass", "-File", str(path)],
+                                    capture_output=True, text=True, timeout=timeout)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell required")
+    def test_missing_exit_fails_with_handle_cached(self):
+        # Adapted from couchside-windows/tests/test_installer_firewall.py.
+        wait = self.WAIT.replace("exit $childExit", "throw 'unexpected exit'")
+        self.powershell("""
+$script:readHandle=$false
+function Start-Process {
+    $p=[pscustomobject]@{ExitCode=$null}
+    $p | Add-Member ScriptProperty Handle { $script:readHandle=$true; return 42 }
+    $p | Add-Member ScriptMethod WaitForExit { if (!$script:readHandle) { throw 'no handle' } }
+    return $p
+}
+try {
+""" + wait + """
+} catch {
+    if ($script:readHandle -and $_.Exception.Message -like '*did not provide an exit code*') { exit 0 }
+    throw
+}
+exit 1
+""")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell required")
+    def test_wait_returns_before_descendant(self):
+        # A child returns 7 while its own harmless descendant is still waiting.
+        # No elevation, desktop, task creation or kill-by-PID in this fixture.
+        def encoded(text):
+            return base64.b64encode(text.encode("utf-16-le")).decode("ascii")
+        with tempfile.TemporaryDirectory() as folder:
+            literal = folder.replace("'", "''")
+            grandchild = encoded(f"""
+for ($i=0; $i -lt 120 -and (Test-Path -LiteralPath '{literal}'); $i++) {{ Start-Sleep -Milliseconds 200 }}
+""")
+            child = encoded(f"""
+$p = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile -NonInteractive -EncodedCommand {grandchild}'
+$p.Id | Set-Content -LiteralPath '{literal}\\pid.txt'
+exit 7
+""")
+            wait = self.WAIT.replace("-Verb RunAs ", "").replace(
+                "exit $childExit", "Write-Output \"CHILD_EXIT=$childExit\"")
+            result = self.powershell(
+                f"$a=@('-NoProfile','-NonInteractive','-EncodedCommand','{child}')\n" +
+                wait + f"\nGet-Process -Id (Get-Content -LiteralPath '{literal}\\pid.txt') | Out-Null",
+                timeout=15)
+            self.assertIn("CHILD_EXIT=7", result)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell required")
+    def test_on_demand_tray_cleanup(self):
+        # Exercise the real helper with all scheduler operations intercepted.
+        self.powershell(self.TRAY + r"""
+$TrayName = 'Fixture only'
+$python = 'C:\Test Folder\pythonw.exe'
+$arguments = '"C:\Test Folder\tray.pyw"'
+$directory = 'C:\Test Folder'
+function New-ScheduledTaskPrincipal {
+    param($UserId,$LogonType,$RunLevel)
+    if ($UserId -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or
+        $LogonType -ne 'Interactive' -or $RunLevel -ne 'Limited') { throw 'principal mismatch' }
+    return 'principal'
+}
+function New-ScheduledTaskAction {
+    param($Execute,$Argument,$WorkingDirectory)
+    if ($Execute -ne $script:python -or $Argument -ne $script:arguments -or $WorkingDirectory -ne $script:directory) { throw 'action mismatch' }
+    return 'action'
+}
+function New-ScheduledTaskSettingsSet { return 'settings' }
+function Register-ScheduledTask {
+    param($TaskName,$Action,$Principal,$Settings,$Trigger,$ErrorAction)
+    if ($TaskName -notmatch '^Fixture only Launch [0-9a-f]{32}$' -or $Action -ne 'action' -or
+        $Principal -ne 'principal' -or $Settings -ne 'settings' -or $Trigger) { throw 'registration mismatch' }
+    if ($case -eq 'register') { throw 'register' }
+    $script:registered = $TaskName
+}
+function Start-ScheduledTask {
+    param($TaskName,$ErrorAction)
+    if ($TaskName -ne $script:registered) { throw 'start mismatch' }
+    if ($case -eq 'start') { throw 'start' }
+}
+function Get-ScheduledTask {
+    param($TaskName,$ErrorAction)
+    if ($TaskName -ne $script:registered) { throw 'query mismatch' }
+    if ($case -eq 'query') { throw 'query' }
+    $script:polls++
+    if ($case -eq 'timeout' -or $script:polls -eq 1) { return [pscustomobject]@{State='Queued'} }
+    return [pscustomobject]@{State='Running'}
+}
+function Start-Sleep { param($Milliseconds) }
+function Unregister-ScheduledTask {
+    param($TaskName,[switch]$Confirm,$ErrorAction)
+    if ($TaskName -ne $script:registered -or $Confirm -or $ErrorAction -ne 'Stop') { throw 'cleanup mismatch' }
+    $script:cleanups++
+    if ($case -eq 'cleanup') { throw 'cleanup' }
+}
+foreach ($case in 'ok','register','start','query','timeout','cleanup') {
+    $script:registered = $null
+    $script:polls = $script:cleanups = 0
+    $message = 'ok'
+    try { Start-LimitedTray -Python $python -Arguments $arguments -Directory $directory }
+    catch { $message = $_.Exception.Message }
+    if ($case -eq 'timeout') {
+        if ($message -notlike '*did not start*' -or $script:polls -ne 40) { throw 'timeout mismatch' }
+    } elseif ($message -ne $case) { throw "unexpected error in $case - $message" }
+    if ($case -eq 'ok' -and $script:polls -ne 2) { throw 'missing startup check' }
+    if ($script:cleanups -ne [int]($case -ne 'register')) { throw "wrong cleanup count for $case" }
+}
+""")
+
+
 if __name__ == "__main__":
     unittest.main()
