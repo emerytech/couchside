@@ -47,7 +47,9 @@ import {
 import { hapticError, hapticSelection, hapticSuccess, hapticWarning } from '@/lib/haptics';
 import {
   SCAN_FORMS,
+  PairLinkVerificationError,
   pairCollision,
+  pairVerificationMessage,
   parsePairLink,
   type PairLink,
   type PairRejectReason,
@@ -82,7 +84,7 @@ type Phase =
   | { k: 'confirm'; link: PairLink; name: string }
   | { k: 'pairing' }
   | { k: 'done'; name: string }
-  | { k: 'failed' };
+  | { k: 'failed'; verification: boolean };
 
 /** Hold a reject banner long enough to read, then resume scanning. */
 const REJECT_HOLD_MS = 2500;
@@ -95,6 +97,10 @@ const DONE_HOLD_MS = 600;
 const HINT_AFTER_MS = 6000;
 
 const REJECT_COPY: Record<PairRejectReason, { title: string; sub: string }> = {
+  'bad-tls': {
+    title: 'Incomplete security details',
+    sub: 'Show a fresh pairing code on your computer and scan it again.',
+  },
   'store-code': {
     title: "That's the install code",
     sub: 'You already have the app. The pairing code is the big one, under "Pair your phone".',
@@ -222,9 +228,9 @@ function ScannerModal({ onClose }: { onClose: () => void }) {
           onClose();
           navigateAfterPair(added);
         }, DONE_HOLD_MS);
-      } catch {
+      } catch (error) {
         hapticError();
-        setPhase({ k: 'failed' });
+        setPhase({ k: 'failed', verification: error instanceof PairLinkVerificationError });
       }
     },
     [addBox, later, onClose],
@@ -289,6 +295,9 @@ function ScannerModal({ onClose }: { onClose: () => void }) {
   } else if (phase.k === 'done') {
     cardTitle = `Paired ${phase.name}`;
     cardSub = 'Opening the remote.';
+  } else if (phase.k === 'failed' && phase.verification) {
+    cardTitle = "Couldn't verify that computer";
+    cardSub = pairVerificationMessage;
   } else if (phase.k === 'failed') {
     cardTitle = "Couldn't save that box";
     cardSub =

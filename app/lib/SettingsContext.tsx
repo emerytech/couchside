@@ -16,7 +16,7 @@ import { pairingKey, patchBox } from './boxConn';
 import { readTlsAdvert } from './boxDiscovery';
 import { resolveTlsPin } from './boxTlsPair';
 import { getPref } from './prefs';
-import { isAllowedPairHost } from './pairLink';
+import { isAllowedPairHost, PairLinkVerificationError } from './pairLink';
 import {
   Box,
   BoxesState,
@@ -42,13 +42,13 @@ export type AddBoxInput = {
   /** Fallback IP (e.g. from the pairing QR's &ip= param). */
   lastIp?: string;
   /**
-   * TLS advert from the pairing QR (agent >= P2): the HTTPS port + DER-cert
-   * SHA-256. When both are present, addBox derives + verifies the pin
-   * (resolveTlsPin) and stores `secure` — otherwise the box pairs over plaintext,
-   * exactly as before. Only the QR/deep-link paths supply these.
+   * A link advertising TLS must verify its certificate before saving any box
+   * fields. Legacy links omit both values. Discovery has a separate trust model.
    */
   tlsPort?: number;
   fp?: string;
+  /** Only the LAN discovery + PIN flow may supply an untrusted advert. */
+  fromDiscovery?: true;
   /**
    * The user personally typed this host into the manual add form. ONLY that
    * form may set it. Every other producer of a host string is a machine
@@ -178,11 +178,11 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
 
       // TLS pin (spec §2): when the QR advertised a tls_port + fp, fetch the cert
       // over plaintext, verify SHA-256(DER)==fp (the QR-delivered anchor), and
-      // derive the modulus to pin. Null on any failure/mismatch -> the box pairs
-      // over plaintext (no regression). This is the ONE place a pin is enabled.
+      // derive the modulus to pin. Refuse the entire link if this fails, including
+      // changes to the saved token, address and active box on a re-pair.
       // Fetch the cert over the IP when we have one (a QR/discovery `ip=`): an
       // mDNS `.local` host may not resolve on the phone (observed on iOS), which
-      // would silently drop the box to plaintext. The pin binds to the cert (its
+      // would prevent verification. The pin binds to the cert (its
       // modulus), not the address, so fetching by IP is equivalent + reliable.
       function checkTarget() {
         if (!access.current.ready) throw new Error('Pairing is loading. Try again in a moment.');
@@ -192,10 +192,14 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         return { cur, existing };
       }
       checkTarget();
+      const advertised = input.tlsPort !== undefined || input.fp !== undefined;
       const pin =
-        typeof input.tlsPort === 'number' && input.fp
+        typeof input.tlsPort === 'number' && Number.isInteger(input.tlsPort) &&
+        input.tlsPort >= 1 && input.tlsPort <= 65535 &&
+        typeof input.fp === 'string' && /^[0-9a-f]{64}$/i.test(input.fp)
           ? await resolveTlsPin(inputIp || host, port, input.tlsPort, input.fp)
           : null;
+      if (advertised && !input.fromDiscovery && !pin) throw new PairLinkVerificationError();
       const pinFields = pin
         ? { secure: true as const, tlsPort: pin.tlsPort, fp: pin.fp, pinModulus: pin.pinModulus }
         : {};

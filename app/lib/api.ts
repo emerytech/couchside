@@ -39,6 +39,8 @@ export type Ping = {
    *  (agent >= 2.9.88). Its ABSENCE on a box we hold a TLS pin for is the
    *  tell that the box fell back to plaintext. */
   tls_port?: number;
+  /** Current certificate fingerprint. Only a pinned response can refresh a shared code. */
+  tls_fp?: string;
   /** Present (and false) only when the box's config.json failed to load
    *  (agent >= 2.9.108) — the one state that also turns its HTTPS off. */
   config_ok?: boolean;
