@@ -197,7 +197,7 @@ export function AirMouseControls(props: Props) {
     }).catch(()=>{if(!retired){setMessage('Large pointer unavailable on this box. Air Mouse still works.');timer=setTimeout(renew,4000);}});};
     renew();
     return ()=>{retired=true;if(timer)clearTimeout(timer);void request(false).catch(()=>{});};
-  }, [holding,toggleOn,largeCursor,props.targetKey,cursorSize,cursorBoost]);
+  }, [holding,toggleOn,largeCursor,props.targetKey,cursorSize,cursorBoost,!!props.onCursor]);
   const touch = useRef({ x: 0, y: 0, started: 0, scrolled: false, epoch: 0 });
   const [pad] = useState(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,

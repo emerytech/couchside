@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { canStartUpdate, manualUpdateHint, updateSummary } from '../agentUpdate.ts';
+
+const win = { installed: '0.4.17-win', latest: '0.4.18-win', checked_at: 1, tag: null, notes: null,
+  available: true, apply_enabled: true };
+test('disabled and inconclusive checks never claim the installed agent is current', () => {
+  assert.match(updateSummary({ ...win, disabled: true, available: false }), /off/);
+  assert.match(updateSummary({ ...win, error: 'offline', available: false }), /Couldn/);
+  assert.match(updateSummary({ ...win, latest: null, available: false }), /Couldn/);
+  assert.match(updateSummary({ ...win, available: false, latest: win.installed }), /Up to date/);
+  assert.match(updateSummary(win), /0.4.18-win/);
+});
+test('blocked Windows builds get installer guidance and no update action', () => {
+  const blocked = { ...win, apply_blocked: 'preview' };
+  assert.equal(canStartUpdate(win), true);
+  assert.equal(canStartUpdate(blocked), false);
+  assert.equal(canStartUpdate({ ...win, disabled: true }), false);
+  assert.equal(canStartUpdate({ ...win, apply_enabled: false }), false);
+  assert.match(manualUpdateHint(blocked), /couchside.tv\/windows/);
+  assert.doesNotMatch(manualUpdateHint(win), /couchside update/);
+  assert.match(manualUpdateHint({ ...win, installed: '2.9.142' }), /couchside update/);
+});
+test('a Windows installer already in progress cannot be started again', () => {
+  for (const state of ['running', 'launched', 'completed']) {
+    const pending = { ...win, apply_state: { state } };
+    assert.equal(canStartUpdate(pending), false);
+    assert.match(manualUpdateHint(pending), /Check the installer/);
+  }
+});

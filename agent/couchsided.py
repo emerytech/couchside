@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 APP_NAME = "couchside-agent"
-VERSION = "2.9.142"
+VERSION = "2.9.143"
 UID = os.getuid()
 XDG_RUNTIME_DIR = "/run/user/%d" % UID
 
@@ -13897,9 +13897,8 @@ _MEDIA_ROOTS = ("/run/media", "/media")
 
 _UTILITY_META = {
     "openpuck": {
-        "label": "OpenPuck receiver",
-        "description": "Flash a plugged-in nRF52840 board into a Steam Controller 2 "
-                       "wireless receiver.",
+        "label": "OpenPuck receiver", "serial_guard": True,
+        "description": "Inspect, pair, test and flash your OpenPuck receiver.",
     },
     "cec": {
         "label": "TV control over HDMI-CEC",
@@ -13918,6 +13917,7 @@ def _openpuck_bootloader_mount():
     """Path to a mounted nRF52840 UF2 bootloader volume (INFO_UF2.TXT present), or
     None. Read-only; never raises. This is the flash TARGET, matched by a known
     label + the UF2 marker file, never a client-supplied path."""
+    matches = []
     for root in _MEDIA_ROOTS:
         try:
             users = os.listdir(root)
@@ -13934,10 +13934,10 @@ def _openpuck_bootloader_mount():
                     p = os.path.join(d, vol)
                     try:
                         if os.path.isfile(os.path.join(p, "INFO_UF2.TXT")):
-                            return p
+                            matches.append(p)
                     except OSError:
                         continue
-    return None
+    return matches[0] if len(matches) == 1 else None
 
 
 def _usb_present(vid, pid):
@@ -17684,23 +17684,7 @@ def _sha256_file(path):
 
 
 def _openpuck_fw_valid(path, want_sha=None):
-    """True if `path` is a trustworthy OpenPuck firmware image: it passes _is_uf2
-    (UF2 magic + whole 512-byte blocks), its size is in the sane [MIN, MAX] window,
-    and — when want_sha is given — its sha256 matches EXACTLY. Degrades closed: any
-    error, wrong size, or hash mismatch -> False, so a bad image is never flashed."""
-    try:
-        if not path or not os.path.isfile(path):
-            return False
-        if not _is_uf2(path):
-            return False
-        size = os.path.getsize(path)
-        if size < _OPENPUCK_FW_MIN_SIZE or size > _OPENPUCK_FW_MAX_SIZE:
-            return False
-        if want_sha is not None and _sha256_file(path) != want_sha:
-            return False
-        return True
-    except OSError:
-        return False
+    return _op_validate_firmware(path, want_sha)
 
 
 def _openpuck_download(url, dest, timeout=60):
@@ -17743,19 +17727,9 @@ def _openpuck_download(url, dest, timeout=60):
 
 
 def _openpuck_pick_asset(assets):
-    """From a GitHub release 'assets' list, pick the STANDARD OpenPuck UF2: prefer a
-    name matching OpenPuck-*-standard*.uf2; otherwise the first *.uf2 that is NOT a
-    *-factory-reset* variant (a release may ship a factory-reset image we must never
-    default to). Returns the asset dict or None."""
-    uf2 = [a for a in (assets or []) if isinstance(a, dict)
-           and (a.get("name") or "").lower().endswith(".uf2")]
-    non_reset = [a for a in uf2
-                 if "factory-reset" not in (a.get("name") or "").lower()]
-    for a in non_reset:
-        n = (a.get("name") or "").lower()
-        if n.startswith("openpuck-") and "standard" in n:
-            return a
-    return non_reset[0] if non_reset else None
+    """Only exact standard application builds; never reset/bootloader variants."""
+    return next((a for a in assets if isinstance(a, dict) and
+                 re.fullmatch(r'OpenPuck-[\w.-]+-standard\.uf2', a.get('name', ''))), None)
 
 
 def _openpuck_resolve_pinned():
@@ -17799,8 +17773,8 @@ def _openpuck_resolve_latest():
         tag = meta.get("tag_name") or "latest"
         asset = _openpuck_pick_asset(meta.get("assets") or [])
         url = asset.get("browser_download_url") if asset else None
-        if not url:
-            return None, None, "no standard .uf2 asset in the latest release."
+        if not url or not url.startswith("https://github.com/emerytech/openpuck/releases/download/"):
+            return None, None, "no trusted standard .uf2 asset in the latest release."
         safe = "".join(c for c in tag if c.isalnum() or c in "._-") or "latest"
         dest = os.path.join(os.path.dirname(_openpuck_cache_path()),
                             "OpenPuck-latest-%s.uf2" % safe)
@@ -17860,78 +17834,1038 @@ def mock_openpuck_latest():
             "is_newer": True, "pinned_tag": _OPENPUCK_FW_TAG}
 
 
-def real_openpuck_flash(variant="pinned"):
-    """Flash OpenPuck firmware onto a plugged-in nRF52840 board that is in its UF2
-    bootloader. Returns the standard ActionResult (ok/exit_code/stdout/stderr/
-    duration_ms).
+# ---- OpenPuck native transport (stdlib only; shared with Windows agent) ----
+# Inspection uses vendor bulk. Pairing uses only vendor HID feature reports.
+# No client supplies a path, USB command, firmware bytes, or pairing secret.
+_OP_LOCK = threading.Lock()
+_OP_PAIR_PLANS = {}
+_OP_SYSUSB = '/sys/bus/usb/devices'
+_OP_HIDRAW = '/sys/class/hidraw'
 
-    `variant` is the allowlisted {pinned|latest} enum (validated by the caller):
-      - 'pinned' (default): the fork build pinned in source, resolved by
-        _openpuck_resolve_pinned() (cache -> fork download -> seed, sha-verified).
-      - 'latest': the fork's newest standard release, fetched + verified on demand
-        (opt-in only). Never reached without an explicit client request.
 
-    §3-safe: the flash TARGET is _openpuck_bootloader_mount() (a label + UF2-marker
-    match, never client input) and the firmware is agent-owned — the client supplies
-    neither a URL, a path, nor the bytes; it only selects the id + variant enum. The
-    copy is shutil.copyfile into the desktop user's own automount: no sudo, no shell.
+def _op_status(p):
+    if len(p) < 51 or p[0] < 1:
+        raise ValueError('Unsupported OpenPuck status protocol.')
+    return {'protocol': p[0], 'mode': p[1], 'connected': p[11] == 1,
+            'reports': int.from_bytes(p[12:14], 'little'),
+            'new_reports': int.from_bytes(p[15:17], 'little'),
+            'battery': p[36] or None, 'rssi': -p[37] if p[37] else None,
+            'dirty': bool(p[38]), 'build': p[39:51].split(b'\0')[0].decode('ascii', 'replace'),
+            'slots': [{'slot': i + 1, 'connected': p[61+i*3] == 1,
+                       'battery': p[62+i*3] or None, 'rssi': -p[63+i*3] if p[63+i*3] else None}
+                      for i in range(4)] if p[0] >= 8 and len(p) >= 73 else []}
 
-    The resolved firmware is ALWAYS verified (UF2 magic + size, and sha256 for the
-    pinned build) before it is written — a bootloader silently ignores a truncated /
-    non-UF2 image and never reboots, so copying garbage would falsely read as
-    success. The board then reboots the instant the UF2 lands and yanks its USB
-    mass-storage mid-write, so the copy errors (ENXIO/EIO) even on a SUCCESSFUL
-    flash; that specific errno is treated as success (both directions are tested)."""
-    start = time.monotonic()
 
-    def _done(ok, exit_code, stdout, stderr):
-        return {"ok": ok, "exit_code": exit_code, "stdout": stdout,
-                "stderr": stderr,
-                "duration_ms": int((time.monotonic() - start) * 1000)}
+def _op_serial(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[A-Z0-9]{1,16}', value):
+        raise ValueError('Missing or unsupported USB serial. Reconnect the device.')
+    return value
 
-    mount = _openpuck_bootloader_mount()
-    if mount is None:
-        # Degrade closed: no board in DFU -> nothing to flash, no guessed path.
-        return _done(False, -1, "",
-                     "No board in DFU mode. Plug in an nRF52840 board (or "
-                     "double-tap its reset button) and try again.")
 
-    if variant == "latest":
-        fw, tag, err = _openpuck_resolve_latest()
-        if tag:
-            # Carry the AGPL §6 corresponding-source offer WITH the conveyed build:
-            # a latest flash conveys a tag other than the app-pinned one, so the
-            # static NOTICE/licenses offer (0.9.40) would not cover it — name this
-            # build's own source here.
-            ok_msg = ("Flashed OpenPuck %s. The board is rebooting as a Steam "
-                      "Controller Puck. Source: "
-                      "https://github.com/emerytech/openpuck/releases/tag/%s"
-                      % (tag, tag))
-        else:
-            ok_msg = "Flashed. The board is rebooting as a Steam Controller Puck."
+def _op_usb_inventory(pairing=False):
+    """Trusted local USB discovery; an official puck has no matching vendor pipes."""
+    if sys.platform == 'win32':
+        return _op_win_inventory(pairing)
+    result = []
+    for name in os.listdir(_OP_SYSUSB):
+        root = os.path.join(_OP_SYSUSB, name)
+        def read(n):
+            with open(os.path.join(root, n)) as f:
+                return f.read().strip()
+        try:
+            if read('idVendor').lower() != '28de':
+                continue
+            pid = int(read('idProduct'), 16)
+            if pid not in (0x1304, 0x1301, 0x1302, 0x1303, 0x1205) and not (pairing and pid == 0x1305):
+                continue
+            serial = _op_serial(read('serial'))
+            item = {'serial': serial, 'pid': pid, 'root': os.path.realpath(root)}
+            if pid == 0x1304 and not pairing:
+                with open(os.path.join(root, 'descriptors'), 'rb') as f:
+                    descriptors = f.read(16384)
+                iface, endpoints, match = None, {}, None
+                off = 0
+                while off + 2 <= len(descriptors):
+                    size, kind = descriptors[off:off+2]
+                    if size < 2 or off + size > len(descriptors):
+                        break
+                    d = descriptors[off:off+size]
+                    if kind == 4 and size >= 9:
+                        iface = d[2] if d[5] == 255 and d[6] != 0x5d and d[3] == 0 else None
+                        endpoints = {}
+                    if kind == 5 and size >= 7 and iface is not None and d[3] & 3 == 2:
+                        endpoints['in' if d[2] & 128 else 'out'] = d[2]
+                        if len(endpoints) == 2:
+                            match = (iface, dict(endpoints))
+                    off += size
+                if not match:
+                    continue
+                item.update(interface=match[0], endpoints=match[1],
+                            path='/dev/bus/usb/%03d/%03d' % (int(read('busnum')), int(read('devnum'))))
+            result.append(item)
+        except (OSError, ValueError):
+            continue
+    return result
+
+
+class _OpUSB:
+    def __init__(self, item):
+        self.item, self.handle = item, None
+        if sys.platform == 'win32':
+            self.native = _OpWinUSB(item)
+            return
+        import ctypes as c
+        import fcntl
+        self.c, self.ioctl = c, fcntl.ioctl
+        self.fd = os.open(item['path'], os.O_RDWR | os.O_CLOEXEC)
+        try:
+            # USBDEVFS_CLAIMINTERFACE; do not detach kernel drivers.
+            self.ioctl(self.fd, 0x8004550f, struct.pack('I', item['interface']))
+            class Control(c.Structure):
+                _fields_ = [('type', c.c_ubyte), ('request', c.c_ubyte), ('value', c.c_ushort),
+                            ('index', c.c_ushort), ('length', c.c_ushort), ('timeout', c.c_uint), ('data', c.c_void_p)]
+            def descriptor(kind, index, language, size):
+                buf = c.create_string_buffer(size)
+                query = Control(0x80, 6, (kind << 8) | index, language, size, 1000, c.addressof(buf))
+                got = self.ioctl(self.fd, 0xc0005500 | (c.sizeof(query) << 16), query)
+                return buf.raw[:got]
+            desc = descriptor(1, 0, 0, 18)
+            if len(desc) != 18 or desc[8:12] != bytes([0xde, 0x28, 4, 0x13]) or not desc[16]:
+                raise ValueError('Connected USB device changed.')
+            raw = descriptor(3, desc[16], 0x409, 255)
+            if len(raw) < 2 or _op_serial(raw[2:].decode('utf-16-le')) != item['serial']:
+                raise ValueError('Connected puck serial changed.')
+            control = Control(0x21, 0x22, 1, item['interface'], 0, 1000, None)
+            self.ioctl(self.fd, 0xc0005500 | (c.sizeof(control) << 16), control)
+        except BaseException:
+            self.close()
+            raise
+
+    def transfer(self, data=None):
+        if sys.platform == 'win32':
+            return self.native.transfer(data)
+        c = self.c
+        class Bulk(c.Structure):
+            _fields_ = [('ep', c.c_uint), ('length', c.c_uint), ('timeout', c.c_uint), ('data', c.c_void_p)]
+        buf = c.create_string_buffer(data, len(data)) if data is not None else c.create_string_buffer(256)
+        bulk = Bulk(self.item['endpoints']['out' if data is not None else 'in'], len(buf), 700, c.addressof(buf))
+        size = self.ioctl(self.fd, 0xc0005502 | (c.sizeof(bulk) << 16), bulk)
+        if data is not None and size != len(data):
+            raise OSError('Short USB command write.')
+        return buf.raw[:size]
+
+    def request(self, command, marker=0xa5):
+        self.transfer(bytes(command))
+        deadline, pending = time.monotonic() + 3, b''
+        while time.monotonic() < deadline:
+            try:
+                pending += self.transfer()
+            except OSError as e:
+                if getattr(e, 'errno', None) == 110:
+                    continue
+                raise
+            while len(pending) >= 2:
+                if pending[0] not in (0xa5, 0xa7) or pending[1] < 51:
+                    pending = pending[1:]
+                    continue
+                size = pending[1] + 2
+                if len(pending) < size:
+                    break
+                frame, pending = pending[:size], pending[size:]
+                if frame[0] == marker:
+                    return frame[2:]
+        raise OSError('OpenPuck did not reply. Close other configurators and reconnect it.')
+
+    def close(self):
+        if sys.platform == 'win32':
+            self.native.close()
+        elif getattr(self, 'fd', None) is not None:
+            try:
+                self.ioctl(self.fd, 0x80045510, struct.pack('I', self.item['interface']))
+            except OSError:
+                pass
+            os.close(self.fd)
+            self.fd = None
+
+
+def _op_one_puck(serial=None):
+    items = [d for d in _op_usb_inventory() if d['pid'] == 0x1304]
+    if serial is not None:
+        _op_serial(serial)
+        items = [d for d in items if d['serial'] == serial]
+    if len(items) != 1:
+        raise ValueError('Connect exactly one OpenPuck in Steam mode; close other configurators.')
+    return items[0]
+
+
+class _OpHID:
+    def __init__(self, item):
+        self.item, self.fd, self.native = item, None, None
+        if sys.platform == 'win32':
+            self.native = _OpWinHID(item)
+            return
+        import fcntl
+        self.ioctl = fcntl.ioctl
+        if 'receiver_path' in item:
+            self.fd = os.open(item['receiver_path'], os.O_RDWR | os.O_CLOEXEC)
+            return
+        # Only HID interfaces below the exact USB device discovered above.
+        paths = []
+        for name in os.listdir(_OP_HIDRAW):
+            root = os.path.join(_OP_HIDRAW, name, 'device')
+            if not os.path.realpath(root).startswith(item['root'] + '/'):
+                continue
+            try:
+                with open(os.path.join(root, 'report_descriptor'), 'rb') as f:
+                    desc = f.read(8192)
+                if b'\x06\x00\xff' in desc:  # vendor usage page FF00
+                    paths.append('/dev/' + name)
+            except OSError:
+                pass
+        for path in paths:
+            try:
+                self.fd = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+                if self.command(0xae, b'\x01', True)[1:].split(b'\0')[0].decode('ascii') == item['serial']:
+                    return
+            except (OSError, ValueError, UnicodeError):
+                pass
+            self.close()
+        raise OSError('Cannot access USB controller. Close Steam and check USB permissions/data cable.')
+
+    def command(self, opcode, payload=b'', read=False, rid=1):
+        if len(payload) > 61:
+            raise ValueError('Oversize HID command.')
+        def feature(buf, receive):
+            if self.native:
+                self.native.feature(buf, receive)
+            else:
+                n = self.ioctl(self.fd, 0xc0404807 if receive else 0xc0404806, buf, True)
+                if receive and n > 0:
+                    del buf[n:]
+        relay = rid == 1 and getattr(self, 'item', {}).get('receiver_path')
+        # Re-sending SET on each RF stall resets the pending query. Poll GET
+        # until the controller answers or the bounded retry budget runs out.
+        armed = False
+        for _ in range((20 if relay else 3) if read else 1):
+            if not armed:
+                feature(bytearray(bytes([rid, opcode, len(payload)]) + payload + bytes(61-len(payload))), False)
+                armed = True
+            time.sleep(.06 if relay else .03)
+            if not read:
+                return b''
+            buf = bytearray([rid] + [0]*63)
+            try:
+                feature(buf, True)
+            except OSError:
+                if relay:
+                    continue
+                raise
+            off = 1 if buf and buf[0] == rid else 0
+            if len(buf) >= off+2 and buf[off] == opcode and buf[off+1] <= len(buf)-off-2:
+                return bytes(buf[off+2:off+2+buf[off+1]])
+            if any(buf[off:]):
+                armed = False
+        raise OSError('No valid device reply. Close Steam and reconnect the device.')
+
+
+    def close(self):
+        if self.native:
+            self.native.close()
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+def _op_bonds(payload):
+    if len(payload) != 98 or payload[0] != 1 or payload[1] > 15:
+        raise ValueError('Unsupported puck pairing table.')
+    return [{'slot': i, 'used': bool(payload[1] & (1 << i)), 'record': payload[2+24*i:26+24*i]}
+            for i in range(4)]
+
+
+def _op_controller_bonds(hid):
+    result = []
+    for i, key in enumerate((b'esb/bond\0', b'esb/bond_2\0')):
+        raw = hid.command(0xed, key, True)
+        if len(raw) not in (0, 24):
+            raise ValueError('Unsupported controller pairing record.')
+        record = raw.ljust(24, b'\0')
+        result.append({'slot': i, 'used': any(record[:8]), 'record': record})
+    return result
+
+
+def _op_pair_plan(puck, controller, pb, cb):
+    # Either label can be renamed. Only a shared bond identifies both devices.
+    p, c = _op_common_pair(pb, cb)
+    if p is None:
+        for rows, serial in ((pb, controller), (cb, puck)):
+            if any(r['used'] and r['record'][8:].split(b'\0')[0] == serial.encode() for r in rows):
+                raise ValueError('A name matches but the pairing records differ. Review Advanced pairing.')
+        p = next((r for r in pb if not r['used']), None)
+        c = next((r for r in cb if not r['used']), None)
+        if p is None or c is None:
+            raise ValueError('No free pairing slot. Existing pairings have not been replaced.')
+        key = secrets.token_bytes(8)
     else:
-        fw, err = _openpuck_resolve_pinned()
-        ok_msg = "Flashed. The board is rebooting as a Steam Controller Puck."
+        key = p['record'][:8]
+    if not any(key):
+        raise ValueError('Invalid pairing key.')
+    return {'puck_slot': p['slot'], 'controller_slot': c['slot'],
+            'puck_record': p['record'] if p['used'] else key + _op_serial(controller).encode().ljust(16, b'\0'),
+            'controller_record': c['record'] if c['used'] else key + _op_serial(puck).encode().ljust(16, b'\0')}
 
-    if fw is None:
-        # Degrade closed: no verified firmware from any source. Surface the reason
-        # and how to recover (network, or re-run the installer to seed it).
-        return _done(False, -1, "",
-                     "Couldn't get the OpenPuck firmware — %s Connect the box to "
-                     "the internet and try again, or re-run the Couchside "
-                     "installer." % (err or "no source available."))
 
-    # fw is already fully verified by the resolver; write it onto the board.
-    dst = os.path.join(mount, os.path.basename(fw))
+def _op_common_pair(pb, cb):
+    matches = [(p, c) for p in pb for c in cb if p['used'] and c['used']
+               and any(p['record'][:8]) and p['record'][:8] == c['record'][:8]]
+    if len(matches) > 1:
+        raise ValueError('Multiple matching pairings. Review the slots in Advanced pairing.')
+    return matches[0] if matches else (None, None)
+
+
+_OP_EDIT_PLANS = {}
+_OP_BOND_NAMES = (b'esb/bond\0', b'esb/bond_2\0')
+_OP_TRANSPORT = b'user/wireless_transport\0'
+
+
+def _op_hid_id(hid, rid):
+    raw = hid.command(0xae, b'\x01', True, rid)
+    if raw[:1] != b'\x01':
+        raise ValueError('Unexpected identity reply.')
+    return _op_serial(raw[1:].split(b'\0')[0].decode('ascii'))
+
+
+def _op_receiver_paths(item):
+    # USB interface order identifies the slot. hidraw numbers can change on replug.
+    if sys.platform == 'win32':
+        return _op_win_receiver_paths(item)
+    paths, full = [], []
+    for name in os.listdir(_OP_HIDRAW):
+        root = os.path.realpath(os.path.join(_OP_HIDRAW, name, 'device'))
+        if not root.startswith(item['root'] + '/') or not re.fullmatch(r'hidraw\d+', name):
+            continue
+        try:
+            iface = os.path.dirname(root)
+            with open(os.path.join(root, 'report_descriptor'), 'rb') as f:
+                desc = f.read(8192)
+            if b'\x06\x00\xff' not in desc or b'\x85\x02' not in desc or b'\x85\x01' not in desc:
+                continue
+            with open(os.path.join(iface, 'bInterfaceNumber')) as f:
+                item_path = (int(f.read(), 16), '/dev/' + name)
+            paths.append(item_path)
+            if b'\x05\x01' in desc:
+                full.append(item_path)
+        except (OSError, ValueError):
+            continue
+    # OpenPuck has four composite slots. Ignore an extra vendor-only
+    # control interface. Valve hardware can use all vendor-only slots.
+    return sorted(full if full else paths)
+
+
+def _op_receiver(item, owned):
+    slots = {}
+    for number, path in _op_receiver_paths(item):
+        try:
+            hid = _OpHID(dict(item, receiver_path=path))
+            owned.append(hid)
+            if _op_hid_id(hid, 2) != item['serial']:
+                continue
+            raw = hid.command(0xa3, b'', True, 2)
+            if len(raw) != 24:
+                continue
+        except (ValueError, OSError):
+            continue
+        if number in slots:
+            raise ValueError('Ambiguous receiver interfaces. Connect one receiver at a time.')
+        slots[number] = hid
+    if len(slots) != 4:
+        raise ValueError('Could not verify all four receiver slots. Close Steam and check HID access.')
+    return [slots[n] for n in sorted(slots)]
+
+
+def _op_read_receiver(handles):
+    rows = []
+    for i, hid in enumerate(handles):
+        raw = hid.command(0xa3, b'', True, 2)
+        linked = hid.command(0xb4, b'', True, 2)
+        if len(raw) != 24 or len(linked) != 1:
+            raise ValueError('Incomplete receiver reply. Refresh before making changes.')
+        rows.append(dict(slot=i, record=raw, used=any(raw[:8]), active=linked == b'\x02'))
+    return rows
+
+
+def _op_read_controller(hid):
+    serial = _op_hid_id(hid, 1)
+    mode = hid.command(0xed, _OP_TRANSPORT, True)
+    if len(mode) != 1:
+        raise ValueError('Wireless transport unavailable. Connect the controller by USB.')
+    rows = _op_controller_bonds(hid)
+    for row in rows:
+        row['active'] = mode[0] == row['slot'] + 2
+    return serial, rows
+
+
+def _op_discover_pairings():
+    # Handles are scoped to one locked request. Confirmation retains snapshots,
+    # never device paths supplied by a remote client or open HID connections.
+    owned, devices, notices = [], {}, []
     try:
-        shutil.copyfile(fw, dst)
-    except OSError as e:
-        if e.errno in (errno.ENXIO, errno.EIO):
-            # Expected: the board rebooted and pulled its drive mid-write. Success.
-            return _done(True, 0, ok_msg, "")
-        return _done(False, e.errno or -1, "", "Flash failed: %s" % e)
-    # Some kernels finish the copy before the board yanks the drive. Also success.
-    return _done(True, 0, ok_msg, "")
+        items = _op_usb_inventory(pairing=True)
+        for item in items:
+            serial = item['serial']
+            if sum(1 for x in items if x['serial'] == serial) != 1:
+                notices.append('Duplicate USB identity. Disconnect the duplicate device.')
+                continue
+            try:
+                if item['pid'] not in (0x1304, 0x1305):
+                    hid = _OpHID(item)
+                    owned.append(hid)
+                    ident, rows = _op_read_controller(hid)
+                    if ident != serial:
+                        raise ValueError('Controller changed.')
+                    devices['u:' + serial] = (dict(kind='controller', serial=serial, slots=rows), [hid])
+                    continue
+                handles = _op_receiver(item, owned)
+                rows = _op_read_receiver(handles)
+                devices['p:' + serial] = (dict(kind='puck', serial=serial, slots=rows), handles)
+                for row, hid in zip(rows, handles):
+                    if not row['active'] or not row['used']:
+                        continue
+                    try:
+                        ident, bonds = _op_read_controller(hid)
+                        if not any(b['used'] and b['record'][:8] == row['record'][:8] for b in bonds):
+                            raise ValueError('Controller no longer linked.')
+                        name = 'r:%s:%d' % (serial, row['slot']+1)
+                        devices[name] = (dict(kind='controller', serial=ident, via=serial,
+                                              link_slot=row['slot']+1, slots=bonds), [hid])
+                    except (OSError, ValueError):
+                        notices.append('Wireless controller unavailable on %s slot %d. Use USB or update the receiver.' % (serial, row['slot']+1))
+            except (OSError, ValueError):
+                notices.append('Could not read %s. Close Steam and check USB permissions.' % serial)
+        return devices, notices, owned
+    except Exception:
+        for hid in owned:
+            hid.close()
+        raise
+
+
+def _op_public_device(ident, data, devices):
+    slots = []
+    for r in data['slots']:
+        label = r['record'][8:].split(b'\0')[0].decode('ascii', 'replace')
+        slots.append(dict(slot=r['slot']+1, used=r['used'], active=r['active'],
+                          name=re.sub(r'[^ -~]', '?', label) if r['used'] else ''))
+    result = dict(data, id=ident, slots=slots)
+    if data['kind'] == 'controller':
+        # Publish only the relationship, never the underlying pairing records.
+        keys = {r['record'][:8] for r in data['slots'] if r['used']}
+        result['paired_receivers'] = [d for d, (p, _) in devices.items() if p['kind'] == 'puck'
+                                      and any(r['used'] and r['record'][:8] in keys for r in p['slots'])]
+    return result
+
+
+def _op_validate_edit(body):
+    action = body.get('action')
+    names = {'rename': {'name'}, 'forget': set(), 'swap': set(), 'restore': set(),
+             'pair': {'controller', 'controller_slot'}, 'reboot': set()}
+    if not isinstance(action, str) or action not in names:
+        return False
+    if set(body) != {'action', 'device', 'slot', 'confirmation'} | names[action]:
+        return False
+    def valid_id(key):
+        return isinstance(key, str) and re.fullmatch(r'(?:[pu]:[A-Z0-9]{1,16}|r:[A-Z0-9]{1,16}:[1-4])', key)
+    def slot(value, n):
+        return type(value) is int and 1 <= value <= n
+    if not valid_id(body['device']) or not slot(body['slot'], 4 if body['device'].startswith('p:') else 2):
+        return False
+    if action == 'rename':
+        name = body['name']
+        return isinstance(name, str) and name == name.strip() and bool(re.fullmatch(r'[ -~]{1,15}', name))
+    if action == 'pair':
+        return (body['device'].startswith('p:') and valid_id(body['controller'])
+                and not body['controller'].startswith('p:') and slot(body['controller_slot'], 2))
+    return action == 'forget' or not body['device'].startswith('p:')
+
+
+def _op_edit_steps(before, body):
+    device, i, action = body['device'], body['slot']-1, body['action']
+    rows = before[device]['slots']
+    row = rows[i]
+    if action == 'reboot':
+        return []
+    if action == 'pair':
+        other, j = body['controller'], body['controller_slot']-1
+        ctrl = before[other]
+        if row['used'] or ctrl['slots'][j]['used']:
+            raise ValueError('Choose two empty slots. No existing pairing was replaced.')
+        if _op_common_pair(rows, ctrl['slots'])[0]:
+            raise ValueError('Already paired. Move the controller pairing instead.')
+        key = secrets.token_bytes(8)
+        if not any(key):
+            raise ValueError('Invalid pairing key.')
+        return [(device, i, key + ctrl['serial'].encode().ljust(16, b'\0')),
+                (other, j, key + before[device]['serial'].encode().ljust(16, b'\0'))]
+    if not row['used']:
+        raise ValueError('This slot is empty. Refresh the list.')
+    if action == 'rename':
+        return [(device, i, row['record'][:8] + body['name'].encode().ljust(16, b'\0'))]
+    if action == 'forget':
+        return [(device, i, bytes(24))]
+    if action == 'swap':
+        return [(device, 1-i, row['record']), (device, i, rows[1-i]['record'])]
+    raise ValueError('Unsupported pairing action.')
+
+
+def _op_swap_path(serial):
+    return os.path.join(os.path.dirname(_openpuck_cache_path()), 'pairing-backups',
+                        'pending-swap-' + _op_serial(serial) + '.json')
+
+
+def _op_save_swap(data, target):
+    """Durably save both records before the first write can displace a bond."""
+    path = _op_swap_path(data['serial'])
+    folder = os.path.dirname(path)
+    records = [r['record'] for r in data['slots']]
+    checksum = hashlib.sha256(data['serial'].encode() + bytes([target]) + b''.join(records)).hexdigest()
+    fd, temp = tempfile.mkstemp(dir=folder)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(dict(serial=data['serial'], target=target, checksum=checksum,
+                           records=[r.hex() for r in records]), f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, path)
+        if sys.platform.startswith('linux'):
+            directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def _op_swap_recovery(data):
+    # Use the HID serial across wireless/USB reconnects. Only the exact
+    # duplicated intermediate table permits restoring the one displaced slot.
+    if data['kind'] != 'controller':
+        return None
+    current = [r['record'] for r in data['slots']]
+    if current[0] != current[1] or not any(current[0][:8]):
+        return None
+    try:
+        with open(_op_swap_path(data['serial']), 'rb') as f:
+            payload = f.read(512)
+            if len(payload) >= 512:
+                return None
+            pending = json.loads(payload)
+        target = pending['target']
+        if (pending['serial'] != data['serial'] or type(target) is not int or target not in (0, 1)
+                or not isinstance(pending['records'], list) or len(pending['records']) != 2):
+            return None
+        original = [bytes.fromhex(r) for r in pending['records']]
+        checksum = hashlib.sha256(data['serial'].encode() + bytes([target]) + b''.join(original)).hexdigest()
+        if (all(len(r) == 24 and any(r[:8]) for r in original)
+                and checksum == pending['checksum']
+                and original[0][:8] != original[1][:8] and current == [original[1-target]] * 2):
+            return target, original[target]
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return None
+
+
+def _op_backup(data):
+    folder = os.path.join(os.path.dirname(_openpuck_cache_path()), 'pairing-backups')
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    with os.fdopen(os.open(os.path.join(folder, secrets.token_hex(12)+'.json'),
+                           os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600), 'w') as f:
+        json.dump(data, f, default=lambda b: list(b))
+
+
+def _op_apply_edit(devices, before, body, mock, recoveries):
+    ids = {body['device']}
+    if body['action'] == 'pair':
+        ids.add(body['controller'])
+    if any(d not in before or d not in devices or devices[d][0] != before[d] for d in ids):
+        raise ValueError('Devices or pairing slots changed. Refresh and review again.')
+    device, action = body['device'], body['action']
+    data = before[device]
+    recovery = None if mock else _op_swap_recovery(data)
+    if recovery != recoveries.get(device):
+        raise ValueError('Recovery changed. Refresh and review again.')
+    if action == 'restore':
+        if not recovery or body['slot'] != recovery[0] + 1:
+            raise ValueError('No matching interrupted swap. Refresh and review again.')
+        steps = [(device, recovery[0], recovery[1])]
+    else:
+        if recovery and action != 'reboot':
+            raise ValueError('Restore the interrupted swap before editing these slots.')
+        steps = _op_edit_steps(before, body)
+    if not steps:
+        if not mock:
+            d, handles = devices[body['device']]
+            handles[0].command(0x95, b'\x52\xaf\x27\xa4' if d.get('via') else b'')
+        return {'message': 'Controller restart requested. Refresh after it reconnects.'}
+    swapping = action == 'swap' and all(r['used'] for r in data['slots'])
+    if swapping and steps[0][2][:8] == steps[1][2][:8]:
+        raise ValueError('These slots already contain the same pairing.')
+    if not mock:
+        _op_backup({d: before[d] for d in ids})
+        if swapping:
+            _op_save_swap(data, steps[0][1])
+    expected = {d: [dict(r) for r in before[d]['slots']] for d in ids}
+    try:
+        for d, i, value in steps:
+            data, handles = devices[d]
+            expected[d][i].update(record=value, used=any(value[:8]))
+            if mock:
+                data['slots'][i].update(record=value, used=any(value[:8]))
+                continue
+            if data['kind'] == 'puck':
+                handles[i].command(0xa2, value, False, 2)
+                time.sleep(.08)
+                actual = _op_read_receiver(handles)
+            else:
+                hid, name = handles[0], _OP_BOND_NAMES[i]
+                hid.command(0xee, name + value)
+                time.sleep(.06)
+                hid.command(0xef, name)
+                time.sleep(.12)
+                serial, actual = _op_read_controller(hid)
+                if serial != data['serial']:
+                    raise OSError('Controller changed.')
+            if [r['record'] for r in actual] != [r['record'] for r in expected[d]]:
+                raise OSError('Slot readback did not match.')
+    except (ValueError, OSError) as e:
+        if swapping or recovery:
+            raise OSError('Swap incomplete. Reconnect by USB and read slots. If offered, choose Restore interrupted swap.') from e
+        raise OSError('Change incomplete. A private backup was saved. Reconnect by USB and refresh both devices before retrying.') from e
+    if not mock and (swapping or recovery):
+        try:
+            os.unlink(_op_swap_path(before[device]['serial']))
+        except FileNotFoundError:
+            pass
+    return {'message': {'forget': 'Slot cleared on this device only. The other device still remembers it.',
+                        'rename': 'Pairing name saved and verified.',
+                        'restore': 'Original controller pairings restored and verified. Restart the controller.',
+                        'swap': 'Controller slots updated. Power cycle the controller to use the new order.',
+                        'pair': 'Both records verified. Power on with Steam + A + %s to use this puck.' %
+                                ('R1' if body.get('controller_slot') == 1 else 'L1')}[body['action']]}
+
+
+_OP_DEMO_PAIRINGS = None
+
+
+def _op_advanced(op, body, mock):
+    global _OP_DEMO_PAIRINGS
+    if op == 'edit_pairing':
+        plan = _OP_EDIT_PLANS.pop(body['confirmation'], None)
+        if not plan or plan['mock'] != mock or plan['expires'] <= time.monotonic():
+            raise ValueError('This list expired. Refresh pairings and try again.')
+    owned = []
+    try:
+        if mock:
+            if _OP_DEMO_PAIRINGS is None:
+                def demo(kind, serial, names):
+                    rows = [dict(slot=i, used=bool(s), active=i == 0 and bool(s),
+                                 record=(bytes([i+1])*8 + s.encode()).ljust(24, b'\0') if s else bytes(24))
+                            for i, s in enumerate(names)]
+                    return (dict(kind=kind, serial=serial, slots=rows), [])
+                _OP_DEMO_PAIRINGS = {'p:TESTPUCK': demo('puck', 'TESTPUCK', ['Living room', '', '', '']),
+                                     'u:TESTCONTROLLER': demo('controller', 'TESTCONTROLLER', ['Couchside', 'Valve puck'])}
+            devices, notices = _OP_DEMO_PAIRINGS, []
+        else:
+            devices, notices, owned = _op_discover_pairings()
+        if op == 'edit_pairing':
+            return _op_apply_edit(devices, plan['before'], body, mock, plan['recoveries'])
+        token = secrets.token_urlsafe(24)
+        for old in list(_OP_EDIT_PLANS):
+            if _OP_EDIT_PLANS[old]['expires'] <= time.monotonic():
+                del _OP_EDIT_PLANS[old]
+        if len(_OP_EDIT_PLANS) >= 8:
+            del _OP_EDIT_PLANS[next(iter(_OP_EDIT_PLANS))]
+        import copy
+        recoveries = {} if mock else {d: _op_swap_recovery(data) for d, (data, _) in devices.items()}
+        public = [_op_public_device(d, data, devices) for d, (data, _) in devices.items()]
+        for item in public:
+            recovery = recoveries.get(item['id'])
+            if recovery:
+                item['restore_slot'] = recovery[0] + 1
+        _OP_EDIT_PLANS[token] = dict(expires=time.monotonic()+120, mock=mock, recoveries=recoveries,
+                                     before={d: copy.deepcopy(data) for d, (data, _) in devices.items()})
+        return {'devices': public,
+                'notices': notices, 'confirmation': token, 'expires_in': 120}
+    finally:
+        for hid in owned:
+            hid.close()
+
+
+
+def _op_inspect(serial=None):
+    item = _op_one_puck(serial)
+    usb = _OpUSB(item)
+    try:
+        result = _op_status(usb.request([1]))
+        return dict(result, serial=item['serial'])
+    finally:
+        usb.close()
+
+
+def _op_check(serial):
+    item = _op_one_puck(serial)
+    usb = _OpUSB(item)
+    responses = active = 0
+    try:
+        for _ in range(20):
+            start = time.monotonic()
+            s = _op_status(usb.request([1]))
+            responses += 1
+            if (s['connected'] or any(r['connected'] for r in s['slots'])) and s['new_reports'] > 0:
+                active += 1
+            time.sleep(max(0, .5 - (time.monotonic() - start)))
+        return {'responses': responses, 'active_samples': active, 'usb_ok': responses == 20,
+                'wireless_ok': active >= 15,
+                'message': 'USB replies checked. Wireless activity does not verify every button or axis.'}
+    finally:
+        usb.close()
+
+
+def _op_prepare(serial):
+    puck = _op_one_puck(serial)
+    controllers = [d for d in _op_usb_inventory() if d['pid'] != 0x1304]
+    if len(controllers) != 1:
+        raise ValueError('Connect exactly one powered-on controller by USB to this computer and close Steam.')
+    controller = controllers[0]
+    usb, hid = _OpUSB(puck), None
+    try:
+        hid = _OpHID(controller)
+        verified = hid.command(0xae, b'\x01', True)[1:].split(b'\0')[0].decode('ascii')
+        if verified != controller['serial']:
+            raise ValueError('Controller identity changed.')
+        pb, cb = _op_bonds(usb.request([9], 0xa7)), _op_controller_bonds(hid)
+        plan = _op_pair_plan(puck['serial'], controller['serial'], pb, cb)
+        token = secrets.token_urlsafe(24)
+        _OP_PAIR_PLANS.clear()
+        _OP_PAIR_PLANS[token] = dict(plan, puck=puck['serial'], controller=controller['serial'],
+                                     before_puck=pb, before_controller=cb, expires=time.monotonic()+90)
+        return {'confirmation': token, 'puck_serial': puck['serial'], 'controller_serial': controller['serial'],
+                'puck_slot': plan['puck_slot']+1, 'controller_slot': plan['controller_slot']+1, 'expires_in': 90}
+    finally:
+        if hid:
+            hid.close()
+        usb.close()
+
+
+def _op_pair(token):
+    plan = _OP_PAIR_PLANS.pop(token, None)
+    if not plan or plan['expires'] < time.monotonic():
+        raise ValueError('Pairing confirmation expired. Find the USB controller again.')
+    puck = _op_one_puck(plan['puck'])
+    controllers = [d for d in _op_usb_inventory() if d['pid'] != 0x1304 and d['serial'] == plan['controller']]
+    if len(controllers) != 1:
+        raise ValueError('Controller disconnected or changed. Find it again.')
+    usb, hid, wrote = _OpUSB(puck), None, False
+    try:
+        hid = _OpHID(controllers[0])
+        if hid.command(0xae, b'\x01', True)[1:].split(b'\0')[0].decode('ascii') != plan['controller']:
+            raise ValueError('Controller identity changed.')
+        if _op_bonds(usb.request([9], 0xa7)) != plan['before_puck'] or _op_controller_bonds(hid) != plan['before_controller']:
+            raise ValueError('Pairing records changed. Find the USB controller again.')
+        wireless = hid.command(0xed, b'user/wireless_transport\0', True)
+        # Private, agent-local backup; secrets never enter a response or log.
+        _op_backup(dict(plan, wireless=wireless))
+        # An existing shared bond only needs its transport selected.
+        fresh = not plan['before_puck'][plan['puck_slot']]['used']
+        if fresh:
+            wrote = True
+            usb.transfer(bytes([0x0d, plan['puck_slot'], 1]) + plan['puck_record'])
+        after = _op_bonds(usb.request([9], 0xa7))
+        expected = [dict(r) for r in plan['before_puck']]
+        expected[plan['puck_slot']] = {'slot': plan['puck_slot'], 'used': True, 'record': plan['puck_record']}
+        if after != expected:
+            raise OSError('Puck pairing verification failed.')
+        changes = [(b'user/wireless_transport\0', bytes([plan['controller_slot']+2]))]
+        if fresh:
+            changes.insert(0, (b'esb/bond_2\0' if plan['controller_slot'] else b'esb/bond\0', plan['controller_record']))
+        for key, value in changes:
+            wrote = True
+            hid.command(0xee, key+value)
+            hid.command(0xef, key)
+            if hid.command(0xed, key, True).ljust(len(value), b'\0') != value:
+                raise OSError('Controller pairing verification failed.')
+        expected = [dict(r) for r in plan['before_controller']]
+        expected[plan['controller_slot']] = {'slot': plan['controller_slot'], 'used': True, 'record': plan['controller_record']}
+        if _op_controller_bonds(hid) != expected:
+            raise OSError('Controller pairing slots changed unexpectedly.')
+        # A retry may see bonds staged in RAM just before an interrupted commit.
+        # Persist the verified table and reboot even when no slot needed writing.
+        usb.transfer(bytes([0x0e, 0xff]))
+        try:
+            hid.command(0x95, bytes([0x52, 0xaf, 0x27, 0xa4]))
+        except OSError:
+            pass  # expected reboot; both records were verified first
+        return {'message': 'Pairing records verified. Unplug only the controller USB cable, keep it on, then inspect and run the wireless check.'}
+    except Exception as e:
+        if wrote:
+            raise OSError('Pairing incomplete; records may be partly written. Private backups saved on this computer. Reconnect both devices and find the controller again. ' + str(e)) from e
+        raise
+    finally:
+        if hid:
+            hid.close()
+        usb.close()
+
+
+def _op_action(op, body, mock=False):
+    """All requests stay under normal bearer auth. Unknown fields fail before USB."""
+    fields = {'pairings': set(), 'inspect': set(), 'test': {'serial'}, 'prepare_pair': {'serial'},
+              'pair': {'confirmation'}, 'bootloader': {'serial'}}
+    if op == 'edit_pairing' and isinstance(body, dict) and _op_validate_edit(body):
+        fields[op] = set(body)
+    if op not in fields or not isinstance(body, dict) or set(body) != fields[op]:
+        return 400, {'ok': False, 'error': 'Unknown OpenPuck action or fields.'}
+    if 'serial' in body:
+        try:
+            _op_serial(body['serial'])
+        except ValueError as e:
+            return 400, {'ok': False, 'error': str(e)}
+    if 'confirmation' in body and (not isinstance(body['confirmation'], str) or not re.fullmatch(r'[A-Za-z0-9_-]{32}', body['confirmation'])):
+        return 400, {'ok': False, 'error': 'Invalid pairing confirmation.'}
+    if not _OP_LOCK.acquire(blocking=False):
+        return 409, {'ok': False, 'error': 'Another OpenPuck operation is running.'}
+    try:
+        if op in ('pairings', 'edit_pairing'):
+            return 200, dict(_op_advanced(op, body, mock), ok=True)
+        if mock:
+            return 200, dict(_op_mock(op, body), ok=True)
+        if op == 'inspect':
+            result = _op_inspect()
+        elif op == 'test':
+            result = _op_check(body['serial'])
+        elif op == 'prepare_pair':
+            result = _op_prepare(body['serial'])
+        elif op == 'pair':
+            result = _op_pair(body['confirmation'])
+        else:
+            usb = _OpUSB(_op_one_puck(body['serial']))
+            try:
+                _op_status(usb.request([1]))  # prove OpenPuck before a reset
+                usb.transfer(bytes([0x0c]))
+            finally:
+                usb.close()
+            result = {'expected_serial': body['serial'], 'message': 'Bootloader requested. Mount NICENANO in your file manager if needed, then use the existing Flash button.'}
+        return 200, dict(result, ok=True)
+    except (OSError, ValueError) as e:
+        return 200, {'ok': False, 'error': str(e)}
+    finally:
+        _OP_LOCK.release()
+
+
+def _op_mock(op, body):
+    if op == 'bootloader':
+        return {'expected_serial': body['serial'], 'message': 'Mock bootloader requested.'}
+    if op == 'inspect':
+        return {'serial': 'TESTPUCK', 'build': '0.9.40', 'protocol': 19, 'dirty': False,
+                'connected': True, 'new_reports': 250,
+                'slots': [{'slot': 1, 'connected': True, 'battery': 95, 'rssi': -47}]}
+    if op == 'test':
+        return {'responses': 20, 'active_samples': 20, 'usb_ok': True, 'wireless_ok': True}
+    if op == 'prepare_pair':
+        return {'confirmation': 'M'*32, 'puck_serial': 'TESTPUCK', 'controller_serial': 'TESTCONTROLLER',
+                'puck_slot': 1, 'controller_slot': 2, 'expires_in': 90}
+    return {'message': 'Mock operation complete.'}
+# ---- End OpenPuck native transport ----
+
+
+def _op_board_identity(mount):
+    marker = os.path.join(mount, 'INFO_UF2.TXT')
+    if os.path.islink(marker) or os.path.realpath(mount) != os.path.abspath(mount):
+        raise ValueError('Bootloader mount must not be a symlink.')
+    with open(marker) as f:
+        info = f.read(8193)
+    if len(info) > 8192 or 'UF2 Bootloader' not in info or not re.search(r'Board-ID:\s*nRF52840-(?:nicenano|feather|pca10056)\b', info, re.I):
+        raise ValueError('Unsupported bootloader board. Nothing was written.')
+    return os.stat(mount).st_dev, info
+
+
+def _op_reboot_write_error(err, written, total, phase, platform):
+    # Windows CRT reports EBADF when the UF2 device disappears during _commit.
+    # Only after ALL bytes were written may sync/close errors enter USB verification.
+    return written == total and (err in (5, 6, 19) or
+        (platform == 'win32' and phase == 'syncing' and err in (9, 22)))
+
+
+def _op_serial_from_device_id(device_id):
+    # nRF52 UF2 advertises both DEVICEID words. OpenPuck/identity.cpp
+    # generates its Steam serial from the low 20 bits of their XOR.
+    if not re.fullmatch(r'[0-9A-Fa-f]{16}', device_id):
+        raise ValueError('Cannot identify the USB bootloader. Reconnect the board and retry.')
+    return 'FXB99602%05X' % ((int(device_id[:8], 16) ^ int(device_id[8:], 16)) & 0xfffff)
+
+
+def _op_dfu_id(mount):
+    """Resolve only the USB device backing this mount, never a sibling or a hub."""
+    if sys.platform == 'win32':
+        if not re.fullmatch(r'[A-Za-z]:\\', mount):
+            raise ValueError('Expected a removable drive letter.')
+        # USBSTOR instance IDs on composite nice!nano boards are not serials.
+        # Follow the selected disk to its USB parent, past the MI_nn interface.
+        script = r"""
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$drive = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='@DRIVE@:'"
+$disks = @($drive | Get-CimAssociatedInstance -Association Win32_LogicalDiskToPartition |
+    Get-CimAssociatedInstance -Association Win32_DiskDriveToDiskPartition)
+if ($disks.Count -ne 1 -or $disks[0].PNPDeviceID -notlike 'USBSTOR\*') { exit 1 }
+$id = $disks[0].PNPDeviceID
+for ($i=0; $i -lt 2; $i++) {
+    $id = (Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_Parent).Data
+    if ($id -match '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\\([0-9A-F]{16})$') {
+        $Matches[1]; exit 0
+    }
+    if ($id -notmatch '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}&MI_[0-9A-F]{2}\\') { break }
+}
+exit 1
+"""
+        ps = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32',
+                          'WindowsPowerShell', 'v1.0', 'powershell.exe')
+        try:
+            return subprocess.check_output(
+                [ps, '-NoProfile', '-NonInteractive', '-Command', script.replace('@DRIVE@', mount[0])],
+                stderr=subprocess.DEVNULL, timeout=8, creationflags=0x08000000
+            ).decode('ascii').strip().upper()
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            raise ValueError('Cannot identify the bootloader drive. Reconnect it and retry.') from None
+    dev = os.stat(mount).st_dev
+    path = os.path.realpath('/sys/dev/block/%d:%d' % (os.major(dev), os.minor(dev)))
+    while path != '/':
+        if os.path.isfile(os.path.join(path, 'idVendor')) and os.path.isfile(os.path.join(path, 'idProduct')):
+            with open(os.path.join(path, 'serial'), encoding='ascii') as serial:
+                return serial.read(64).strip().upper()
+        path = os.path.dirname(path)
+    raise ValueError('Cannot identify the bootloader. Mount the USB drive on this computer and retry.')
+
+
+def _op_flash_query(query):
+    params = parse_qs(query, keep_blank_values=True)
+    variant = params.get('variant', ['pinned'])
+    targets = params.get('expected_serial', [])
+    if len(variant) != 1 or variant[0] not in ('latest', 'pinned'):
+        raise ValueError('unknown firmware variant')
+    if len(targets) > 1:
+        raise ValueError('Expected a single OpenPuck serial.')
+    return variant[0], _op_serial(targets[0]) if targets else None
+
+
+def _op_confirm_return(serial, tag):
+    try:
+        info = _op_inspect(serial)
+        return (info['serial'] == serial and not info['dirty'] and
+                bool(info['build']) and info['build'].removeprefix('v') == tag.removeprefix('v'))
+    except (OSError, ValueError):
+        # USB enumeration can precede WinUSB access or the first status reply.
+        return False
+
+
+def real_openpuck_flash(variant='pinned', expected_serial=None):
+    """Use the existing firmware resolver; require a full write, matching receiver and build.
+
+    Bootloader write/fsync errors alone are never proof of a completed flash.
+    Serialize with inspection/pairing and preserve the existing ActionResult API.
+    """
+    start = time.monotonic()
+    def done(ok, msg):
+        return {'ok': ok, 'exit_code': 0 if ok else -1, 'stdout': msg if ok else '',
+                'stderr': '' if ok else msg, 'duration_ms': int((time.monotonic()-start)*1000)}
+    if variant not in ('pinned', 'latest'):
+        return done(False, 'Unknown firmware variant.')
+    if not _OP_LOCK.acquire(blocking=False):
+        return done(False, 'Another OpenPuck operation is running.')
+    try:
+        mount = _openpuck_bootloader_mount()
+        if not mount:
+            return done(False, 'No mounted board in DFU mode. Mount NICENANO in the file manager, then retry.')
+        identity = _op_board_identity(mount)
+        device_id = _op_dfu_id(mount)
+        serial = _op_serial_from_device_id(device_id)
+        if expected_serial is not None and _op_serial(expected_serial) != serial:
+            return done(False, 'This is not the selected receiver. Mount its bootloader and try again.')
+        before = {d['serial'] for d in _op_usb_inventory() if d['pid'] == 0x1304}
+        if serial in before:
+            return done(False, 'Another receiver has the same serial. Disconnect it before flashing.')
+        if variant == 'latest':
+            fw, tag, err = _openpuck_resolve_latest()
+        else:
+            fw, err = _openpuck_resolve_pinned()
+            tag = _OPENPUCK_FW_TAG
+        if not fw:
+            return done(False, 'Could not get verified firmware: ' + str(err))
+        with open(fw, 'rb') as f:
+            data = f.read(_OPENPUCK_FW_MAX_SIZE+1)
+        # Validate the bytes actually being written, even if the cache changed.
+        if not _op_valid_image(data, _OPENPUCK_FW_SHA256 if variant == 'pinned' else None):
+            return done(False, 'Firmware verification failed.')
+        if (_openpuck_bootloader_mount() != mount or _op_board_identity(mount) != identity
+                or _op_dfu_id(mount) != device_id):
+            return done(False, 'The connected board changed. Retry after checking USB.')
+        written = 0
+        phase = 'writing'
+        try:
+            # Exclusive, random filename prevents following an existing removable-media link.
+            fd = os.open(os.path.join(mount, 'CS'+secrets.token_hex(3).upper()+'.UF2'),
+                         os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
+            try:
+                while written < len(data):
+                    n = os.write(fd, data[written:written+16384])
+                    if not n:
+                        raise OSError('Board stopped accepting firmware.')
+                    written += n
+                phase = 'syncing'
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError as e:
+            if not _op_reboot_write_error(e.errno, written, len(data), phase, sys.platform):
+                return done(False, 'Firmware write was not confirmed complete: '+str(e))
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if not os.path.exists(mount) and _op_confirm_return(serial, tag):
+                return dict(done(True, 'Flashed OpenPuck %s. Receiver and build verified. Source: https://github.com/emerytech/openpuck/releases/tag/%s' % (tag, tag)),
+                            verified_serial=serial)
+            time.sleep(.5)
+        return done(False, 'Write finished. Could not confirm the same receiver running OpenPuck %s. Inspect it before retrying.' % tag)
+    except (OSError, ValueError) as e:
+        return done(False, str(e))
+    finally:
+        _OP_LOCK.release()
+
+
+def _op_validate_firmware(path, want_sha=None):
+    try:
+        with open(path, 'rb') as f:
+            return _op_valid_image(f.read(_OPENPUCK_FW_MAX_SIZE+1), want_sha)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _op_valid_image(data, want_sha=None):
+    try:
+        size = len(data)
+        if not _OPENPUCK_FW_MIN_SIZE <= size <= _OPENPUCK_FW_MAX_SIZE or size % 512:
+            return False
+        seen, addresses = set(), set()
+        for off in range(0, size, 512):
+            b = data[off:off+512]
+            magic, magic2, flags, addr, length, num, total, family = struct.unpack_from('<8I', b)
+            if (magic != 0x0a324655 or magic2 != 0x9e5d5157 or struct.unpack_from('<I', b, 508)[0] != 0x0ab16f30
+                    or flags != 0x2000 or family != 0xada52840 or length != 256 or addr % 256
+                    or addr < 0x26000 or addr+256 > 0xed000 or num >= size//512 or total != size//512
+                    or num in seen or addr in addresses):
+                return False
+            seen.add(num); addresses.add(addr)
+        return want_sha is None or hashlib.sha256(data).hexdigest() == want_sha
+    except (OSError, ValueError, struct.error, TypeError):
+        return False
 
 
 def mock_openpuck_flash(variant="pinned"):
@@ -17944,7 +18878,7 @@ def mock_openpuck_flash(variant="pinned"):
     _MOCK_OPENPUCK_FLASHED = True
     tag = "0.9.41 (newer)" if variant == "latest" else "pinned"
     return {"ok": True, "exit_code": 0,
-            "stdout": "Flashed (mock, %s). The board is rebooting as a Steam "
+            "verified_serial": "TESTPUCK", "stdout": "Flashed (mock, %s). The board is rebooting as a Steam "
                       "Controller Puck." % tag,
             "stderr": "", "duration_ms": 1500}
 
@@ -31095,6 +32029,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._handle_decky_post(path, body, started)
                 return
 
+            if path.startswith('/api/utilities/openpuck/device/'):
+                op = path[len('/api/utilities/openpuck/device/'):]
+                try:
+                    request = json.loads(body.decode('utf-8')) if body else {}
+                except (ValueError, UnicodeError):
+                    request = None
+                code, result = _op_action(op, request, self.mock)
+                self._send(code, result, started)
+                return
+
             uprefix = "/api/utilities/"
             if path.startswith(uprefix) and path.endswith("/run"):
                 uid = unquote(path[len(uprefix):-len("/run")])
@@ -31110,15 +32054,13 @@ class Handler(BaseHTTPRequestHandler):
                     # variant is an ALLOWLISTED enum, not free input: the client
                     # picks the pinned build (default) or, opt-in, the fork's
                     # newest. Anything else is REJECTED (§3.6), never sanitised.
-                    variant = parse_qs(parsed.query).get(
-                        "variant", ["pinned"])[0]
-                    if variant not in ("pinned", "latest"):
-                        self._send(400, {"ok": False,
-                                         "error": "unknown firmware variant"},
-                                   started)
+                    try:
+                        variant, expected = _op_flash_query(parsed.query)
+                    except ValueError as exc:
+                        self._send(400, {'ok': False, 'error': str(exc)}, started)
                         return
                     result = (mock_openpuck_flash(variant) if self.mock
-                              else real_openpuck_flash(variant))
+                              else real_openpuck_flash(variant, expected))
                     self._send(200, result, started)
                     return
                 if uid == "decky":

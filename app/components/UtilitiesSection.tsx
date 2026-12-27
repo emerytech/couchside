@@ -22,10 +22,13 @@
  */
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, AppState, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { useConfirm } from './ConfirmDialog';
+import { OpenpuckDeviceTools } from './OpenpuckDeviceTools';
+import { keepPuckFlashResult, puckReleaseHint } from '@/lib/openpuck';
+import { puckTarget, replacePuckTarget, subscribePuckTargets, type PuckTarget } from '@/lib/openpuckFlash';
 import {
   confirmDeckyLoaderInstall, confirmRestartDecky, toneColor, useDeckyLoaderOp,
 } from '@/components/DeckyCard';
@@ -61,28 +64,48 @@ function present(u: Utility): { line: string; icon: string; tone: 'good' | 'acti
   return { line: u.state, icon: 'construct-outline', tone: 'idle' };
 }
 
-export function UtilitiesSection({
-  caps,
-  context = 'setup',
-}: {
+type UtilitiesProps = {
   caps?: BoxCaps;
   /** 'setup' = the full utilities list under Setup (all utilities). 'actions'
    *  = a slimmed OpenPuck-only card surfaced on the Actions tab for quick
    *  reach, with its own heading. Same poll + flash + auto-flash logic. */
   context?: 'setup' | 'actions';
-}) {
+};
+
+// Keep pending requests, batch consent and flash results on their original box.
+export function UtilitiesSection(props: UtilitiesProps) {
+  const { boxKey } = useSettings();
+  return <BoxUtilities key={boxKey} {...props} />;
+}
+
+function BoxUtilities({ caps, context = 'setup' }: UtilitiesProps) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const confirm = useConfirm();
-  const { settings } = useSettings();
+  const { settings, boxKey } = useSettings();
+  const readTarget = useCallback(() => puckTarget(boxKey), [boxKey]);
+  const target = useSyncExternalStore(subscribePuckTargets, readTarget, readTarget);
+  const targetBusy = target?.stage === 'entering' || target?.stage === 'flashing';
   const [utils, setUtils] = useState<Utility[] | null>(null);
-  const [busy, setBusy] = useState<string | null>(null); // utility id being run
+  // A late completion may only release its own operation, never a newer one.
+  const [busy, setBusy] = useState<symbol | 'flash' | null>(null);
   const [note, setNote] = useState<Record<string, { tone: 'ok' | 'err' | 'info'; msg: string }>>({});
+  const beginDeviceOperation = useCallback(() => {
+    const owner = Symbol();
+    setBusy(owner);
+    setNote(n => { const c = { ...n }; delete c.openpuck; return c; });
+    return () => setBusy(current => current === owner ? null : current);
+  }, []);
   // Opt-in "check for newer firmware": null = not checked, then the box's answer.
   const [latest, setLatest] = useState<OpenpuckLatest | null>(null);
   const [checking, setChecking] = useState(false);
+  const [puckExpanded, setPuckExpanded] = useState(false);
   const live = useRef(true);
   const lastUtils = useRef<Utility[] | null>(null);
+  // This component is keyed by pairing. Accept only probes from the current
+  // handoff and never let a slower response supersede a newer board state.
+  const probes = useRef({ boxKey, issued: 0, applied: 0 });
+  const [probedTarget, setProbedTarget] = useState<PuckTarget | null>(null);
   // True once a REAL answer has landed (feature present, or an exact 404 = this
   // box can't offer it). Stays false through transient failures so the retry
   // effect below keeps re-probing; reset on a box switch so the new box probes
@@ -93,6 +116,10 @@ export function UtilitiesSection({
   const canProbe = caps?.utilities !== false;
 
   const refresh = useCallback(async () => {
+    if (!live.current) return;
+    const probe = probes.current;
+    const request = ++probe.issued;
+    const forTarget = puckTarget(probe.boxKey);
     let res: { utilities: Utility[] } | null;
     try {
       res = await api.utilities(settings); // null ONLY on an exact 404
@@ -102,20 +129,26 @@ export function UtilitiesSection({
       // set null here: null is "box can't offer this" and hides the card.
       return;
     }
-    if (!live.current) return;
+    if (!live.current || request <= probe.applied || forTarget !== puckTarget(probe.boxKey)) return;
+    probe.applied = request;
+    setProbedTarget(forTarget);
     const next = res ? res.utilities : null;
-    // A state flip makes any old flash note stale — the fresh status line is the
-    // truth now. (Hardware-observed: a stale "No board in DFU mode" error sat
-    // under a fresh "A Steam Controller Puck is connected" after the row updated.)
+    // Drop obsolete errors on state changes, but keep the agent's confirmed
+    // flash result when the bootloader becomes a running receiver.
     const prev = lastUtils.current;
     if (prev && next) {
       const changed = next
-        .filter((u) => prev.find((p) => p.id === u.id)?.state !== u.state)
-        .map((u) => u.id);
+        .filter((u) => prev.find((p) => p.id === u.id)?.state !== u.state);
       if (changed.length) {
         setNote((n) => {
           const c = { ...n };
-          for (const id of changed) delete c[id];
+          for (const { id, state } of changed) {
+            if (id === 'openpuck' && forTarget && n[id]?.tone === 'err') continue;
+            if (id === 'openpuck' && keepPuckFlashResult(
+              prev.find(p => p.id === id)?.state, state, n[id]?.tone,
+            )) continue;
+            delete c[id];
+          }
           return c;
         });
       }
@@ -127,10 +160,12 @@ export function UtilitiesSection({
 
   useEffect(() => {
     live.current = true;
+    // The keyed BoxUtilities mount resets firmware results on a pairing change.
+    // A same-box metadata refresh must preserve the user's release comparison.
     setProbed(false); // a new box (or a caps flip) re-probes from scratch
     if (!canProbe) { setUtils(null); return; }
     void refresh();
-    return () => { live.current = false; };
+    return () => { live.current = false; probes.current.applied = probes.current.issued; };
   }, [refresh, canProbe]);
 
   // Retry the first probe while the box hasn't answered yet. api.utilities
@@ -156,41 +191,74 @@ export function UtilitiesSection({
   // failed flash on a stuck board is not hammered.
   const armed = useRef(true);
 
+  useEffect(() => {
+    if (target) setAutoflash(false);
+    if (canProbe && target !== probedTarget) void refresh();
+  }, [target, probedTarget, canProbe, refresh]);
+
+  const beginBootloader = (serial: string) => {
+    const receiver = lastUtils.current?.find(u => u.id === 'openpuck');
+    if (!live.current || receiver?.serial_guard !== true || !/^[A-Z0-9]{1,16}$/.test(serial)) return null;
+    const pending: PuckTarget = { serial, stage: 'entering' };
+    if (!replacePuckTarget(boxKey, null, pending)) return null;
+    return (acknowledged?: string) => {
+      replacePuckTarget(boxKey, pending, { serial, stage: acknowledged === serial ? 'ready' : 'unconfirmed' });
+    };
+  };
+
+  const cancelTarget = async () => {
+    if (!target || targetBusy) return;
+    const ok = await confirm({
+      title: 'Cancel targeted update?',
+      message: `Stop targeting receiver ${target.serial}? Unplug the receiver before flashing another board. This will not reboot it.`,
+      confirmText: 'Cancel update',
+    });
+    if (ok && live.current) replacePuckTarget(boxKey, target, null);
+  };
+
   // The core flash, shared by the manual (confirmed) and auto (silent) paths.
   const doFlash = useCallback(
     async (variant: 'pinned' | 'latest', opts?: { silent?: boolean }) => {
       const silent = opts?.silent ?? false;
+      const receiver = lastUtils.current?.find(u => u.id === 'openpuck');
+      if (!live.current || receiver?.state !== 'board_ready' || readTarget() !== target || probedTarget !== target) return;
+      if (target && (silent || target.stage !== 'ready' || receiver.serial_guard !== true)) return;
+      const writing: PuckTarget | null = target && { serial: target.serial, stage: 'flashing' };
+      if (writing && !replacePuckTarget(boxKey, target, writing)) return;
+      let verified = false;
       hapticLight();
-      setBusy('openpuck');
+      setBusy('flash');
       setNote((n) => { const c = { ...n }; delete c.openpuck; return c; });
       try {
-        const r = await api.runUtility(settings, 'openpuck', variant);
+        const r = await api.runUtility(settings, 'openpuck', variant, target ? { expected_serial: target.serial } : undefined);
+        verified = r.ok && (target ? r.verified_serial === target.serial
+          : receiver.serial_guard !== true || !!r.verified_serial);
         if (!live.current) return;
-        const msg = r.ok
+        const msg = verified
           ? (r.stdout || 'Flashed. The board is rebooting as a Steam Controller Puck.')
+          : r.ok ? `Could not verify ${target ? 'receiver ' + target.serial : 'the receiver'} after flashing. Reconnect and inspect it before retrying.`
           : (r.stderr || 'Flash failed.');
-        setNote((n) => ({ ...n, openpuck: { tone: r.ok ? 'ok' : 'err', msg } }));
-        if (r.ok) { hapticSuccess(); if (silent) setFlashedCount((c) => c + 1); }
+        setNote((n) => ({ ...n, openpuck: { tone: verified ? 'ok' : 'err', msg } }));
+        if (verified) { hapticSuccess(); if (silent) setFlashedCount((c) => c + 1); }
         else hapticWarning();
       } catch (e) {
         if (live.current) {
           if (e instanceof ApiError && e.kind === 'timeout') {
             // The write may simply be outlasting our patience — the flash often
-            // SUCCEEDS after this (hardware-observed). In auto mode a timeout on
-            // a real write still means a board went through, so count it: the
-            // board reboots, leaves board_ready, and re-arms us for the next.
+            // may complete later; do not count an unconfirmed outcome.
             setNote((n) => ({ ...n, openpuck: {
               tone: 'info',
               msg: 'Still flashing — the box is writing firmware. The status here '
                 + 'updates when it finishes.',
             } }));
-            if (silent) setFlashedCount((c) => c + 1);
+            // A timeout is unknown, never a successful batch flash.
           } else {
             setNote((n) => ({ ...n, openpuck: { tone: 'err', msg: 'Could not reach the box.' } }));
             hapticWarning();
           }
         }
       } finally {
+        if (writing && target) replacePuckTarget(boxKey, writing, verified ? null : { ...target });
         if (live.current) setBusy(null);
         // Re-poll REGARDLESS of outcome. After a timeout the flash may still have
         // succeeded box-side; after "no board in DFU" the truthful row state
@@ -200,7 +268,7 @@ export function UtilitiesSection({
         setTimeout(() => { void refresh(); }, 6000);
       }
     },
-    [settings, refresh],
+    [settings, refresh, boxKey, target, readTarget, probedTarget],
   );
 
   // While auto-flash is on, poll the row briskly so a freshly-plugged board is
@@ -236,15 +304,15 @@ export function UtilitiesSection({
 
   // The edge trigger: flash on the rising edge of board_ready, re-arm on leave.
   useEffect(() => {
-    if (!autoflash) { armed.current = true; return; }
+    if (!autoflash || target || probedTarget) { armed.current = true; return; }
     const st = utils?.find((u) => u.id === 'openpuck')?.state;
     if (!st) return;
     if (st !== 'board_ready') { armed.current = true; return; }
-    if (armed.current && busy !== 'openpuck') {
+    if (armed.current && !busy) {
       armed.current = false;           // sync latch: blocks re-entry before setBusy lands
       void doFlash('pinned', { silent: true });
     }
-  }, [utils, autoflash, busy, doFlash]);
+  }, [utils, autoflash, busy, doFlash, target, probedTarget]);
 
   const flashOpenpuck = useCallback((variant: 'pinned' | 'latest' = 'pinned') => {
     // A firmware write is a real action — confirm first, even though the
@@ -262,13 +330,13 @@ export function UtilitiesSection({
     void (async () => {
       const ok = await confirm({
         title: variant === 'latest' ? 'Flash newest firmware?' : 'Flash OpenPuck receiver?',
-        message: q,
+        message: target ? `Receiver ${target.serial}\n\n${q}` : q,
         confirmText: 'Flash',
       });
-      if (!ok) return;
+      if (!ok || !live.current) return;
       void doFlash(variant);
     })();
-  }, [latest, doFlash, confirm]);
+  }, [latest, doFlash, confirm, target]);
 
   // Turning auto-flash ON is the batch consent (replaces the per-board prompt),
   // so it confirms once and resets the counter for a fresh run.
@@ -281,9 +349,9 @@ export function UtilitiesSection({
       + 'each reboots as a Steam Controller Puck. Turn it off when you’re done.';
     void (async () => {
       const ok = await confirm({ title: 'Turn on auto-flash?', message: q, confirmText: 'Turn on' });
-      if (ok) start();
+      if (ok && live.current && !readTarget()) start();
     })();
-  }, [confirm]);
+  }, [confirm, readTarget]);
 
   // Open the OpenPuck WebUSB configurator ON THE BOX's browser (that is where
   // the puck is plugged, and WebUSB only reaches a device on the same machine).
@@ -518,17 +586,47 @@ export function UtilitiesSection({
       {shown.map((u) => {
         const p = present(u);
         const color = p.tone === 'good' ? t.green : p.tone === 'action' ? t.blue : t.textFaint;
-        const canFlash = u.id === 'openpuck' && u.state === 'board_ready';
-        const running = busy === u.id;
+        const canFlash = u.id === 'openpuck' && u.state === 'board_ready' && probedTarget === target
+          && (!target || (target.stage === 'ready' && u.serial_guard === true));
+        const running = u.id === 'openpuck' && (busy !== null || targetBusy);
         const n = note[u.id];
         return (
           <View key={u.id} style={styles.row}>
             <Ionicons name={p.icon as never} size={20} color={color} style={styles.icon} />
             <View style={styles.body}>
-              <Text style={styles.label}>{u.label}</Text>
+              {u.id === 'openpuck' ? <Pressable
+                onPress={() => setPuckExpanded(v => !v)} accessibilityRole="button"
+                accessibilityLabel="OpenPuck receiver" accessibilityState={{ expanded: puckExpanded }}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.label}>{u.label}</Text>
+                  <Text style={styles.sub}>{running ? 'Operation in progress…' : target ? `Updating receiver ${target.serial}` : autoflash ? 'Auto-flash armed' : 'Device info, diagnostics, pairing & firmware'}</Text>
+                </View>
+                <Ionicons name={puckExpanded ? 'chevron-down' : 'chevron-forward'} size={16} color={t.textFaint} />
+              </Pressable> : <Text style={styles.label}>{u.label}</Text>}
+              <View style={u.id === 'openpuck' && !puckExpanded ? { display: 'none' } : undefined}>
               <Text style={styles.sub}>{u.description}</Text>
-              <Text style={[styles.status, { color }]}>{p.line}</Text>
+              <Text style={[styles.status, { color }]}>{u.id === 'openpuck' && target && !canFlash
+                ? target.stage === 'unconfirmed' ? 'Receiver unconfirmed. Cancel this update and inspect again.'
+                : u.serial_guard !== true ? 'Update your Couchside service to verify the receiver.'
+                : target.stage === 'flashing' ? 'Writing firmware and checking receiver…'
+                : 'Waiting for update mode. Mount NICENANO if prompted.'
+                : p.line}</Text>
               {u.id === 'decky' ? renderDecky() : null}
+              {u.id === 'openpuck' ? <OpenpuckDeviceTools
+                busy={running} flashing={busy === 'flash' || target?.stage === 'flashing'} latest={latest} autoflash={autoflash}
+                beginDeviceOperation={beginDeviceOperation}
+                serialGuard={u.serial_guard === true} targeted={!!target} beginBootloader={beginBootloader}
+              >
+              {target ? (
+                <View>
+                  <Text style={styles.newerLine}>Target receiver · {target.serial}</Text>
+                  <Pressable accessibilityRole="button" disabled={running} onPress={cancelTarget}
+                    style={({ pressed }) => [styles.btn, { borderColor: t.blue, opacity: running ? .5 : pressed ? .8 : 1 }]}>
+                    <Text style={[styles.btnText, { color: t.blue }]}>Cancel targeted update</Text>
+                  </Pressable>
+                </View>
+              ) : null}
               {/* Manual flash — hidden while auto-flash is armed (it fires on
                   its own). Still shown for the one-off case. */}
               {canFlash && !autoflash ? (
@@ -540,7 +638,8 @@ export function UtilitiesSection({
                     { borderColor: t.blue, opacity: running ? 0.6 : pressed ? 0.8 : 1 },
                   ]}
                   accessibilityRole="button"
-                  accessibilityLabel="Flash OpenPuck receiver"
+                  accessibilityLabel={latest?.available && latest.pinned_tag
+                    ? `Flash OpenPuck receiver with pinned version ${latest.pinned_tag}` : 'Flash OpenPuck receiver'}
                 >
                   {running ? (
                     <ActivityIndicator size="small" color={t.blue} />
@@ -548,7 +647,8 @@ export function UtilitiesSection({
                     <Ionicons name="flash-outline" size={16} color={t.blue} />
                   )}
                   <Text style={[styles.btnText, { color: t.blue }]}>
-                    {running ? 'Flashing…' : 'Flash receiver'}
+                    {running ? 'Flashing…' : latest?.available && latest.pinned_tag
+                      ? `Flash receiver · pinned ${latest.pinned_tag}` : 'Flash receiver'}
                   </Text>
                 </Pressable>
               ) : null}
@@ -559,7 +659,7 @@ export function UtilitiesSection({
                   <View style={styles.autoText}>
                     <Text style={styles.autoLabel}>Auto-flash</Text>
                     <Text style={styles.autoSub}>
-                      {autoflash
+                      {target ? 'Unavailable during a targeted update.' : autoflash
                         ? running
                           ? 'Flashing…'
                           : u.state === 'board_ready'
@@ -569,17 +669,13 @@ export function UtilitiesSection({
                     </Text>
                   </View>
                   <Switch
-                    value={autoflash}
+                    disabled={running || !!target}
+                    value={!target && autoflash}
                     onValueChange={toggleAutoflash}
                     trackColor={{ true: t.blue }}
                     testID="openpuck-autoflash-switch"
                   />
                 </View>
-              ) : null}
-              {n ? (
-                <Text style={[styles.note, {
-                  color: n.tone === 'ok' ? t.green : n.tone === 'err' ? t.red : t.blue,
-                }]}>{n.msg}</Text>
               ) : null}
               {/* Open the OpenPuck WebUSB configurator on the box's browser —
                   change mode/mappings, update firmware, or reboot into DFU, all
@@ -615,12 +711,12 @@ export function UtilitiesSection({
                         {checking ? 'Checking…' : 'Check for newer firmware'}
                       </Text>
                     </Pressable>
-                  ) : latest.available && latest.is_newer ? (
+                  ) : latest.available && latest.tag ? (
                     <>
                       <Text style={styles.newerLine}>
-                        {`Newer firmware available${latest.tag ? ` (${latest.tag})` : ''}.`}
+                        {`Latest Couchside release · ${latest.tag}`}
                       </Text>
-                      {canFlash ? (
+                      {canFlash && latest.is_newer && !autoflash ? (
                         <Pressable
                           onPress={() => flashOpenpuck('latest')}
                           disabled={running}
@@ -641,20 +737,25 @@ export function UtilitiesSection({
                           </Text>
                         </Pressable>
                       ) : (
-                        <Text style={styles.newerHint}>Plug a board in to flash it.</Text>
+                        <Text style={styles.newerHint}>{target && !canFlash ? '' : puckReleaseHint(u.state, autoflash)}</Text>
                       )}
                     </>
                   ) : (
                     <Text style={styles.newerLine}>
-                      {latest.available
-                        ? "You're on the newest firmware."
-                        : latest.error === 'old-agent'
-                          ? "Update the box's Couchside service to check for newer firmware."
-                          : "Couldn't reach the box to check."}
+                      {latest.error === 'old-agent'
+                        ? "Update the box's Couchside service to check for newer firmware."
+                        : "Couldn't reach the box to check."}
                     </Text>
                   )}
                 </View>
               ) : null}
+              </OpenpuckDeviceTools> : null}
+              {n ? (
+                <Text accessibilityLiveRegion="polite" style={[styles.note, {
+                  color: n.tone === 'ok' ? t.green : n.tone === 'err' ? t.red : t.blue,
+                }]}>{n.msg}</Text>
+              ) : null}
+              </View>
             </View>
           </View>
         );

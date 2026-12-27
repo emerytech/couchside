@@ -176,6 +176,8 @@ export type BoxCaps = {
    * `steam` for the tab decision — never hides on a guess.
    */
   launchers?: boolean;
+  /** Windows can accept mouse and keyboard sessions independently of ViGEm. */
+  input_only?: boolean;
   /**
    * Phone->box file drop (POST /api/upload, agent >= 2.9.54). Gates the
    * Console-tab "Send a file to your box" card. Optional: absent on older
@@ -294,7 +296,7 @@ export type BoxCaps = {
 /** One Setup → Utilities helper + its live state, from GET /api/utilities.
  *  `state` is per-utility (openpuck: 'board_ready' | 'puck_present' | 'no_board';
  *  cec: 'enabled' | 'needs_enable' | 'no_adapter'). */
-export type Utility = { id: string; state: string; label: string; description: string };
+export type Utility = { id: string; state: string; label: string; description: string; serial_guard?: boolean };
 
 /** GET /api/utilities/openpuck/latest — the OpenPuck fork's newest release vs the
  *  build the box pins, for the opt-in "check for newer firmware" control. Read-only;
@@ -1616,6 +1618,9 @@ export type UpdateCheck = {
    * app shows a working [Update] button only where the owner enabled it.
    */
   apply_enabled?: boolean;
+  disabled?: boolean;
+  apply_blocked?: string;
+  apply_state?: { state: string; error?: string };
   error?: string;
 };
 
@@ -2023,6 +2028,7 @@ export function capsEqual(a?: BoxCaps, b?: BoxCaps): boolean {
     a.steammenus === b.steammenus &&
     a.boxbattery === b.boxbattery &&
     a.launchers === b.launchers &&
+    a.input_only === b.input_only &&
     a.file_upload === b.file_upload &&
     a.session_default === b.session_default &&
     a.display_info === b.display_info &&
@@ -2835,14 +2841,22 @@ export const api = {
        * tenant — agents that ignore the query are unaffected.
        */
       op?: 'install' | 'uninstall';
+      /** Inspected OpenPuck only. This is a USB serial, never an image path. */
+      expected_serial?: string;
     },
-  ): Promise<ActionResult & DeckyRunResult> {
+  ): Promise<ActionResult & DeckyRunResult & { verified_serial?: string }> {
     // `variant` is an allowlisted enum the agent validates (pinned | latest); it is
     // sent only for openpuck's opt-in "flash newer" and defaults to pinned server-
     // side when omitted, so old agents (which ignore the query) keep working.
     const params: string[] = [];
     if (variant) params.push(`variant=${encodeURIComponent(variant)}`);
     if (opts?.op) params.push(`op=${encodeURIComponent(opts.op)}`);
+    if (opts?.expected_serial !== undefined) {
+      if (id !== 'openpuck' || typeof opts.expected_serial !== 'string' || !/^[A-Z0-9]{1,16}$/.test(opts.expected_serial)) {
+        throw new Error('Invalid receiver serial.');
+      }
+      params.push(`expected_serial=${encodeURIComponent(opts.expected_serial)}`);
+    }
     const q = params.length ? `?${params.join('&')}` : '';
     return request<ActionResult & DeckyRunResult>(
       settings, `/api/utilities/${encodeURIComponent(id)}/run${q}`,
@@ -2991,6 +3005,12 @@ export const api = {
    * anything — flashing a newer build is a separate, explicit
    * runUtility(settings, 'openpuck', 'latest').
    */
+  openpuckDevice(settings: ConnSettings, op: 'inspect' | 'test' | 'prepare_pair' | 'pair' | 'bootloader' | 'pairings' | 'edit_pairing',
+    body: { serial?: string; confirmation?: string } | (import('./openpuck').PairingEdit & { confirmation: string })): Promise<import('./openpuck').PuckResult | null> {
+    return probeOrNull(request<import('./openpuck').PuckResult>(settings,
+      `/api/utilities/openpuck/device/${op}`, { method: 'POST', body, timeoutMs: 75000 }));
+  },
+
   openpuckLatest(settings: ConnSettings): Promise<OpenpuckLatest | null> {
     return probeOrNull(
       request<OpenpuckLatest>(settings, '/api/utilities/openpuck/latest'));
