@@ -59,8 +59,19 @@ def test_status_and_pairing():
         try: m._op_pair_plan('PUCK', 'CONTROLLER', pb, cb)
         except ValueError: pass
         else: raise AssertionError('full controller pairing table accepted')
-        cb[1] = {'slot': 1, 'used': True, 'record': b'ABCDEFGHPUCK'.ljust(24, b'\0')}
-        assert m._op_pair_plan('PUCK', 'CONTROLLER', pb, cb)['controller_record'][:8] == b'ABCDEFGH'
+        # A user-editable label on either side can look exactly like a serial.
+        for receiver, pad in ((True, False), (False, True), (True, True)):
+            pb, cb = empty(4), empty(2)
+            if receiver: pb[0] = dict(slot=0, used=True, record=b'12345678CONTROLLER'.ljust(24, b'\0'))
+            if pad: cb[0] = dict(slot=0, used=True, record=b'ABCDEFGHPUCK'.ljust(24, b'\0'))
+            try: m._op_pair_plan('PUCK', 'CONTROLLER', pb, cb)
+            except ValueError as exc: assert 'Advanced pairing' in str(exc)
+            else: raise AssertionError('editable name was trusted as a pairing')
+        # Reuse the matching record even if a different row has a misleading name.
+        pb[2] = dict(slot=2, used=True, record=b'ABCDEFGHCustom'.ljust(24, b'\0'))
+        plan = m._op_pair_plan('PUCK', 'CONTROLLER', pb, cb)
+        assert plan['puck_slot'] == 2 and plan['controller_slot'] == 0
+        assert plan['puck_record'] == pb[2]['record'] and plan['controller_record'] == cb[0]['record']
 
 
 def test_write_reboot_error_requires_complete_transfer():
@@ -156,7 +167,7 @@ def test_pair_commit_and_partial_failure():
     for m in (linux, windows):
         with tempfile.TemporaryDirectory() as folder:
             state = {'puck': bytes([1, 0])+bytes(96), 'controller': [bytes(24), bytes(24)],
-                     'wireless': b'\x00', 'writes': [], 'fail': False}
+                     'wireless': b'\x00', 'writes': [], 'hid_writes': [], 'fail': False}
             class USB:
                 def __init__(self, item): pass
                 def request(self, command, marker=0xa5): return state['puck']
@@ -175,6 +186,7 @@ def test_pair_commit_and_partial_failure():
                         if key == b'user/wireless_transport': return state['wireless']
                         return state['controller'][1 if key == b'esb/bond_2' else 0]
                     if op == 0xee:
+                        state['hid_writes'].append(key)
                         if state['fail']: raise OSError('controller unplugged during write')
                         value = data[len(key)+1:]
                         if key == b'user/wireless_transport': state['wireless'] = value
@@ -197,18 +209,26 @@ def test_pair_commit_and_partial_failure():
                 assert len(backups) == 1
                 assert backups[0].stat().st_mode & 0o777 == 0o600
                 assert not {'puck_record', 'controller_record', 'before_puck', 'before_controller'} & (set(result) | set(prepared))
+                # Selecting a shared pairing must not rewrite either device's bond.
+                _, prepared = m._op_action('prepare_pair', {'serial': 'PUCK'})
+                state['hid_writes'].clear()
+                writes = list(state['writes'])
+                assert m._op_action('pair', {'confirmation': prepared['confirmation']})[1]['ok']
+                assert state['writes'] == writes and state['hid_writes'] == [b'user/wireless_transport']
                 # A change after preview is refused before any mutation.
                 _, prepared = m._op_action('prepare_pair', {'serial': 'PUCK'})
                 state['controller'][1] = b'12345678OTHER'.ljust(24, b'\0')
                 writes = len(state['writes'])
                 assert not m._op_action('pair', {'confirmation': prepared['confirmation']})[1]['ok']
                 assert len(state['writes']) == writes
+                state['puck'] = bytes([1, 0])+bytes(96)
+                state['controller'][0] = bytes(24)
                 # Mid-pair loss leaves an explicit incomplete result and a backup.
                 _, prepared = m._op_action('prepare_pair', {'serial': 'PUCK'})
                 state['fail'] = True
                 _, result = m._op_action('pair', {'confirmation': prepared['confirmation']})
                 assert not result['ok'] and 'incomplete' in result['error']
-                assert len(list((Path(folder)/'pairing-backups').glob('*.json'))) == 2
+                assert len(list((Path(folder)/'pairing-backups').glob('*.json'))) == 3
                 assert state['writes'][-1][0] == 0x0d  # no commit after failed controller write
 
 

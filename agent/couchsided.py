@@ -18095,21 +18095,19 @@ def _op_controller_bonds(hid):
 
 
 def _op_pair_plan(puck, controller, pb, cb):
-    # Both names can be edited in the panel. Match the two devices by their
-    # common bond first. Keep labels intact even when repairing a single side.
+    # Either label can be renamed. Only a shared bond identifies both devices.
     p, c = _op_common_pair(pb, cb)
     if p is None:
-        def existing(rows, serial):
-            matches = [r for r in rows if r['used'] and r['record'][8:].split(b'\0')[0] == serial.encode()]
-            if len(matches) > 1:
-                raise ValueError('Ambiguous pairing names. Check Advanced pairing.')
-            return matches[0] if matches else next((r for r in rows if not r['used']), None)
-        p, c = existing(pb, controller), existing(cb, puck)
+        for rows, serial in ((pb, controller), (cb, puck)):
+            if any(r['used'] and r['record'][8:].split(b'\0')[0] == serial.encode() for r in rows):
+                raise ValueError('A name matches but the pairing records differ. Review Advanced pairing.')
+        p = next((r for r in pb if not r['used']), None)
+        c = next((r for r in cb if not r['used']), None)
         if p is None or c is None:
             raise ValueError('No free pairing slot. Existing pairings have not been replaced.')
-        if p['used'] and c['used']:
-            raise ValueError('These names belong to different pairings. Review Advanced pairing.')
-    key = c['record'][:8] if c['used'] else p['record'][:8] if p['used'] else secrets.token_bytes(8)
+        key = secrets.token_bytes(8)
+    else:
+        key = p['record'][:8]
     if not any(key):
         raise ValueError('Invalid pairing key.')
     return {'puck_slot': p['slot'], 'controller_slot': c['slot'],
@@ -18487,15 +18485,21 @@ def _op_pair(token):
         wireless = hid.command(0xed, b'user/wireless_transport\0', True)
         # Private, agent-local backup; secrets never enter a response or log.
         _op_backup(dict(plan, wireless=wireless))
-        wrote = True
-        usb.transfer(bytes([0x0d, plan['puck_slot'], 1]) + plan['puck_record'])
+        # An existing shared bond only needs its transport selected.
+        fresh = not plan['before_puck'][plan['puck_slot']]['used']
+        if fresh:
+            wrote = True
+            usb.transfer(bytes([0x0d, plan['puck_slot'], 1]) + plan['puck_record'])
         after = _op_bonds(usb.request([9], 0xa7))
         expected = [dict(r) for r in plan['before_puck']]
         expected[plan['puck_slot']] = {'slot': plan['puck_slot'], 'used': True, 'record': plan['puck_record']}
         if after != expected:
             raise OSError('Puck pairing verification failed.')
-        for key, value in ((b'esb/bond_2\0' if plan['controller_slot'] else b'esb/bond\0', plan['controller_record']),
-                           (b'user/wireless_transport\0', bytes([plan['controller_slot']+2]))):
+        changes = [(b'user/wireless_transport\0', bytes([plan['controller_slot']+2]))]
+        if fresh:
+            changes.insert(0, (b'esb/bond_2\0' if plan['controller_slot'] else b'esb/bond\0', plan['controller_record']))
+        for key, value in changes:
+            wrote = True
             hid.command(0xee, key+value)
             hid.command(0xef, key)
             if hid.command(0xed, key, True).ljust(len(value), b'\0') != value:
@@ -18504,7 +18508,8 @@ def _op_pair(token):
         expected[plan['controller_slot']] = {'slot': plan['controller_slot'], 'used': True, 'record': plan['controller_record']}
         if _op_controller_bonds(hid) != expected:
             raise OSError('Controller pairing slots changed unexpectedly.')
-        usb.transfer(bytes([0x0e, 0xff]))
+        if fresh:
+            usb.transfer(bytes([0x0e, 0xff]))
         try:
             hid.command(0x95, bytes([0x52, 0xaf, 0x27, 0xa4]))
         except OSError:
