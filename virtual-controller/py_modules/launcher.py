@@ -21,7 +21,7 @@ def _layout(width, height):
 
 
 def _draw(c, width, height, host, state, focus=None, transport="wifi",
-          bluetooth_available=False, handheld_name=None):
+          bluetooth_available=False, handheld_name=None, output="steam"):
     """One logical canvas keeps the touch targets aligned at any Gamescope scale."""
     def color(hexcode):
         c.set_source_rgb(*(n / 255 for n in bytes.fromhex(hexcode)))
@@ -112,7 +112,8 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
         detail = "Your controls go only to the Steam Machine. Tap Disconnect to use them here again."
     elif phase == "idle":
         status, accent, action = "Paired", BLUE, "Connect"
-        detail = (f"Use your {handheld_name} as a virtual Steam Controller 2 over " +
+        model = "standard gamepad" if output == "standard" else "virtual Steam Controller 2"
+        detail = (f"Use your {handheld_name} as a {model} over " +
                   ("Bluetooth." if bluetooth else "Wi-Fi."))
     else:
         status = {"capturing": "Starting controls", "stopping": "Disconnecting"}.get(
@@ -176,17 +177,18 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
     text(64, 683, "Or hold L3 + R3 for 2 seconds.", 18, MUTED)
     rtt = state.get("rtt_ms")
     hz = state.get("hz")
+    device_stat = ("Output", "Standard") if output == "standard" else ("HID queries", str(queries))
     for x, label, value in ((550, "Round trip", f"{rtt:.1f} ms" if rtt is not None else "—"),
                             (701, "Send rate" if bluetooth else "Rate · 500 Hz target",
                              f"{hz:.0f} Hz" if hz is not None else "—"),
                             (881, "Frames", f"{state.get('frames', 0):,}"),
-                            (1070, "HID queries", str(queries))):
+                            (1070, *device_stat)):
         text(x, 648, label, 16, MUTED, limit=166)
         text(x, 683, value, 20, mono=True, limit=167)
     c.restore()
 
 
-def run(host, start, bluetooth_available=False, handheld_name=None):
+def run(host, start, bluetooth_available=False, handheld_name=None, output="steam"):
     """Run one session at a time. Only the worker thread acquires input devices."""
     import gi
     gi.require_version("Gtk", "3.0")
@@ -269,7 +271,7 @@ def run(host, start, bluetooth_available=False, handheld_name=None):
         if stop and stop.is_set():
             snapshot["phase"] = "stopping"
         _draw(c, widget.get_allocated_width(), widget.get_allocated_height(), host, snapshot,
-              focus, transport, bluetooth_available, handheld_name)
+              focus, transport, bluetooth_available, handheld_name, output)
 
     def click(widget, event):
         if event.button != 1:

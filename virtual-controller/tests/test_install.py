@@ -80,8 +80,12 @@ class PairedInstallTests(unittest.TestCase):
                 patch.object(install, "preflight", return_value=machine), patch("builtins.print"):
             install.setup("handheld", "machine", "box.local", info)
             original = (receiver/"local.pem").read_bytes()
+            for conf in (sender, receiver):
+                (conf/"output").write_text("standard")
             info["pin"] = machine["identity"] = hashlib.sha256(original).hexdigest()
             install.setup("handheld", "machine", "box.local", info)
+            for conf in (sender, receiver):
+                self.assertEqual((conf/"output").read_text(), "steam")
         self.assertEqual((homes["handheld"]/"calls").read_text(), "registered\n")
         self.assertEqual((sender/"peer.pem").read_bytes(), original)
         self.assertEqual((receiver/"peer.pem").read_bytes(), (sender/"local.pem").read_bytes())

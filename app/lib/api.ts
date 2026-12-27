@@ -7,6 +7,7 @@ import type { SteamThemesState, SteamThemeSettings } from './steamThemes';
 import { isPinMismatchError, isPinnedTimeoutError, pinnedRequest, type PinnedResponse } from './boxTransport.ts';
 import { raceIpFirst, ttlMemo } from './boxRoute.ts';
 import { connIsPinned } from './boxConn';
+import type { ControllerCommand } from './virtualController';
 import { isDeclaredTooLarge, isUsableBodySize } from './responseCap';
 import { ensureImageTicket, getImageTicket, mintUploadTicket } from './ticket.ts';
 import { sendFile, parseUploadResult, type UploadResult } from './fileUpload.ts';
@@ -2684,6 +2685,15 @@ export type PortActionResult = {
 };
 
 export const api = {
+  virtualController(settings: ConnSettings, body: ControllerCommand | undefined,
+    current: () => boolean): Promise<unknown> {
+    if (!connIsPinned(settings) || !settings.token) throw new Error('Secure pairing required.');
+    const timeoutMs = body?.action === 'prepare' ? 60000 : body?.action === 'pair' ? 30000 : 15000;
+    return request(settings, '/api/virtual-controller', {
+      method: body ? 'POST' : 'GET', body, current, timeoutMs,
+    });
+  },
+
   async tvPointer(settings: ConnSettings, op: 'move'|'click'|'stop', dx?: number, dy?: number, current?: () => boolean): Promise<void> {
     const r = await request<{ok:boolean}>(settings, '/api/tv/webos/pointer', {method:'POST',current,body:{op,dx:dx===undefined?undefined:Math.round(dx),dy:dy===undefined?undefined:Math.round(dy)}});
     if(!r.ok) throw new Error('TV pointer disconnected');

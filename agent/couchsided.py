@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 APP_NAME = "couchside-agent"
-VERSION = "2.9.143"
+VERSION = "2.9.144"
 UID = os.getuid()
 XDG_RUNTIME_DIR = "/run/user/%d" % UID
 
@@ -12179,6 +12179,329 @@ def _vdf_str(buf, key):
         return buf[start:end].decode("utf-8", "replace").strip().strip('"')
     except Exception:
         return ""
+
+
+# ---------------------------------------------------------------------------
+# Virtual Controller. The phone brokers public pairing cards between two
+# authenticated agents. Only prepare can fetch code, always from the same
+# signed distribution as the CLI. Run the add-on as a separate process.
+# ---------------------------------------------------------------------------
+_VC_ASSET = "Couchside-Virtual-Controller.tar.gz"
+_VC_OPENSSL = "/usr/bin/openssl"
+_VC_UNIT = "couchside-wifi-pad.service"
+_VC_LOCK = threading.Lock()
+_VC_FILES = ("pad.py", "phone_setup.py", "Wi-Fi Pad", _VC_UNIT,
+             "LICENSE", "NOTICE", "README.md", "enable-receiver.sh", "disable-receiver.sh",
+             "py_modules/bluetooth_link.py", "py_modules/deck.py", "py_modules/handheld.py",
+             "py_modules/launcher.py", "py_modules/legion.py", "py_modules/link.py",
+             "py_modules/routes.py", "py_modules/sc2.py", "py_modules/standard.py")
+# The two public Ed25519 keys from install.sh. CI checks rollover parity.
+_VC_KEYS = ("MCowBQYDK2VwAyEA+9aBnheHC7N3J9JNfkP2PoBf89SCkBxmqlZ/2lrcwGA=",
+            "MCowBQYDK2VwAyEAtW4oYkhFGiWZ8nM8u3ldwecPekFQHdabdTI807VoUmE=")
+
+
+class _ControllerError(Exception):
+    """Only user-facing, non-sensitive text can be returned to the phone."""
+
+
+def _vc_model(dmi="/sys/class/dmi/id"):
+    # The optional package is not present yet at device selection time.
+    def field(name):
+        try:
+            with open(os.path.join(dmi, name), encoding="ascii") as f:
+                return f.read(128).strip().upper()
+        except (OSError, UnicodeError):
+            return ""
+    vendor = field("sys_vendor")
+    if vendor == "LENOVO":
+        return {"83E1": "Legion Go", "83N0": "Legion Go 2", "83N1": "Legion Go 2",
+                "83L3": "Legion Go S", "83N6": "Legion Go S",
+                "83Q2": "Legion Go S", "83Q3": "Legion Go S"}.get(field("product_name"))
+    if vendor == "ASUSTEK COMPUTER INC.":
+        return {"RC71L": "ROG Ally", "RC72LA": "ROG Ally X"}.get(field("board_name"))
+    if vendor == "VALVE":
+        return {"JUPITER": "Steam Deck LCD", "GALILEO": "Steam Deck OLED"}.get(field("product_name"))
+    return None
+
+
+def _vc_env():
+    env = _session_env()
+    env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + XDG_RUNTIME_DIR + "/bus"
+    env["PATH"] = "/usr/bin:/bin"
+    return env
+
+
+def _vc_backend():
+    # The system agent's SupplementaryGroups can differ from those of the
+    # user manager. Check both nodes where the actual receiver will run.
+    probe = """import os,stat
+def can(path, flags):
+    try:
+        return stat.S_ISCHR(os.lstat(path).st_mode) and os.access(path, flags)
+    except OSError:
+        return False
+if can('/dev/uhid', os.R_OK | os.W_OK):
+    print('steam')
+elif can('/dev/uinput', os.W_OK):
+    print('standard')
+"""
+    result = subprocess.run(
+        ["/usr/bin/systemd-run", "--user", "--quiet", "--wait", "--collect", "--pipe",
+         "/usr/bin/python3", "-IB", "-c", probe], env=_vc_env(), timeout=5,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if result.returncode:
+        raise _ControllerError("Sign in to SteamOS and check the device again.")
+    mode = result.stdout.strip()
+    return mode if mode in ("steam", "standard") else None
+
+
+def _vc_active():
+    return subprocess.run(
+        ["/usr/bin/systemctl", "--user", "is-active", "--quiet", _VC_UNIT],
+        env=_vc_env(), timeout=3, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def _vc_fetch(folder, name, limit):
+    url = _UPDATE_LATEST_VER_URL.rsplit("/", 1)[0] + "/" + name
+    dest = folder / name
+    result = subprocess.run(
+        ["/usr/bin/curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+         "--max-time", "11", "--max-filesize", str(limit), "-o", str(dest), url],
+        timeout=13, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode or not dest.is_file() or not 0 < dest.stat().st_size <= limit:
+        raise _ControllerError("Could not download Virtual Controller. Check internet access and retry.")
+    return dest
+
+
+def _vc_download(folder):
+    sums = _vc_fetch(folder, "SHA256SUMS", 65536)
+    signature = _vc_fetch(folder, "SHA256SUMS.sig", 64)
+    pub = folder / "release.pub"
+    for key in _VC_KEYS:
+        pub.write_text("-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n" % key)
+        if subprocess.run(
+                [_VC_OPENSSL, "pkeyutl", "-verify", "-pubin", "-inkey", str(pub),
+                 "-rawin", "-in", str(sums), "-sigfile", str(signature)],
+                timeout=3, stdin=subprocess.DEVNULL, capture_output=True).returncode == 0:
+            break
+    else:
+        raise _ControllerError("Could not verify the controller release signature. Setup stopped.")
+    matches = [row.split() for row in sums.read_bytes().splitlines()
+               if row.split()[-1:] == [_VC_ASSET.encode()]]
+    if len(matches) != 1 or len(matches[0]) != 2 or not re.fullmatch(b"[0-9a-f]{64}", matches[0][0]):
+        raise _ControllerError("The signed release is missing a unique controller checksum.")
+    archive = _vc_fetch(folder, _VC_ASSET, 2 << 20)
+    if hashlib.sha256(archive.read_bytes()).hexdigest().encode() != matches[0][0]:
+        raise _ControllerError("Controller download did not match the signed release. Setup stopped.")
+    return archive
+
+
+def _vc_stage(base):
+    import tarfile
+    from pathlib import Path
+    marker = base / ".app-version"
+    if (marker.is_file() and not marker.is_symlink() and marker.stat().st_size < 64
+            and marker.read_bytes() == VERSION.encode()
+            and all((base / name).is_file() and not (base / name).is_symlink() for name in _VC_FILES)):
+        return
+    with tempfile.TemporaryDirectory() as temp:
+        archive = _vc_download(Path(temp))
+        # Never extract paths, links, permissions or ownership from the tar.
+        # Read the complete allowed payload before touching the installation.
+        payload = {}
+        try:
+            with tarfile.open(archive, mode="r:gz") as files:
+                for member in files:
+                    name = member.name.removeprefix("virtual-controller/")
+                    if (not member.isfile() or not member.name.startswith("virtual-controller/")
+                            or not 0 < member.size <= 1 << 20 or ".." in name.split("/")
+                            or name.startswith("/")):
+                        raise _ControllerError("Unexpected controller archive entry.")
+                    if name in _VC_FILES:
+                        if name in payload:
+                            raise _ControllerError("Duplicate controller file.")
+                        payload[name] = files.extractfile(member).read()
+        except (tarfile.TarError, EOFError, OSError):
+            raise _ControllerError("Could not read the controller package.") from None
+    if set(payload) != set(_VC_FILES):
+        raise _ControllerError("This release needs a newer Virtual Controller package. Update both devices.")
+    modules = base / "py_modules"
+    if modules.is_symlink():
+        raise _ControllerError("Unexpected link in the controller installation.")
+    modules.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name in (*_VC_FILES, ".app-version"):
+        target = base / name
+        if target.is_symlink() or (target.exists() and not target.is_file()):
+            raise _ControllerError("Unexpected controller installation path.")
+    # Stage beside the destination for atomic replacements. Keep CLI files
+    # and the separate config, private keys and saved peer pins intact.
+    with tempfile.TemporaryDirectory(dir=base) as temp:
+        pending = Path(temp)
+        (pending / "py_modules").mkdir()
+        payload[".app-version"] = VERSION.encode()
+        for name, data in payload.items():
+            file = pending / name
+            file.write_bytes(data)
+            file.chmod(0o700 if name == "Wi-Fi Pad" or name.endswith(".sh") else 0o600)
+        marker.unlink(missing_ok=True)
+        for name in payload:
+            os.replace(pending / name, base / name)
+
+
+def _vc_card(card):
+    if not isinstance(card, dict) or set(card) != {"cert", "bluetooth", "routes"}:
+        return False
+    pem, mac, routes = card["cert"], card["bluetooth"], card["routes"]
+    if (not isinstance(pem, str) or len(pem) > 8192 or not re.fullmatch(
+            r"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----(?:\r?\n)?", pem)
+            or not isinstance(mac, str) or mac and not re.fullmatch(r"(?i)([0-9a-f]{2}:){5}[0-9a-f]{2}", mac)
+            or not isinstance(routes, list) or len(routes) > 16):
+        return False
+    for row in routes:
+        if (not isinstance(row, dict) or set(row) != {"address", "route"}
+                or row["route"] not in ("Ethernet", "Wi-Fi", "LAN")
+                or not isinstance(row["address"], str)):
+            return False
+        try:
+            addr = ipaddress.IPv4Address(row["address"])
+        except ValueError:
+            return False
+        if not any(addr in ipaddress.IPv4Network(net)
+                   for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+            return False
+    return True
+
+
+def _vc_valid(req):
+    if not isinstance(req, dict):
+        return False
+    if req.get("action") in ("open", "stop"):
+        return set(req) == {"action"}
+    if req.get("role") not in ("receiver", "handheld"):
+        return False
+    if req.get("action") == "prepare":
+        return set(req) == {"action", "role"}
+    return (req.get("action") == "pair" and set(req) == {"action", "role", "backend", "peer"}
+            and req["backend"] in ("steam", "standard") and _vc_card(req["peer"]))
+
+
+def _vc_shortcut(home):
+    # A renamed tile is fine. Never match a display name or a partial path.
+    allowed = {str(home / ".local/opt/couchside/wifi-pad/Wi-Fi Pad"),
+               str(home / ".local/share/applications/couchside-virtual-controller.desktop")}
+    for path in (home / ".steam/steam/userdata").glob("*/config/shortcuts.vdf"):
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            with path.open("rb") as f:
+                data = f.read(16 << 20)
+        except OSError:
+            continue
+        for entry in data.split(b"\x02appid\x00", MAX_SHORTCUTS + 1)[1:MAX_SHORTCUTS + 1]:
+            if len(entry) < 4:
+                continue
+            appid = struct.unpack_from("<I", entry)[0]
+            if appid and _vdf_str(entry[4:1024], b"exe").replace("%20", " ") in allowed:
+                return appid
+    return None
+
+
+def _vc_open(home):
+    appid = _vc_shortcut(home)
+    if not appid:
+        raise _ControllerError("Finish adding Virtual Controller in Steam, then tap Open again. "
+                               "If the shortcut is missing, retry setup with Steam running.")
+    # As with the screensaver, the first launch can land on the Steam page.
+    stamp = home / ".config/couchside/wifi-pad/shortcut-requested"
+    _ss_fire(_ss_gameid(appid))
+    if stamp.is_file() and not stamp.is_symlink():
+        time.sleep(SS_FIRST_LAUNCH_GAP_S)
+        if _vc_shortcut(home) == appid:
+            _ss_fire(_ss_gameid(appid))
+            stamp.unlink(missing_ok=True)
+    return {"ok": True}
+
+
+def _vc_setup(base, req):
+    script = base / "phone_setup.py"
+    if not script.is_file() or script.is_symlink():
+        raise _ControllerError("Enable Virtual Controller on both devices before continuing.")
+    result = subprocess.run(
+        ["/usr/bin/python3", "-IB", str(script)], input=json.dumps(req).encode(),
+        env=_vc_env(), capture_output=True, timeout=20 if req["action"] == "pair" else 12)
+    if result.returncode or len(result.stdout) > 16384:
+        raise _ControllerError("Controller setup did not finish. Check both devices and retry.")
+    reply = json.loads(result.stdout)
+    if isinstance(reply, dict) and reply.get("ok") is False:
+        error = reply.get("error")
+        if isinstance(error, str) and 0 < len(error) <= 300 and error.isprintable() and "-----" not in error:
+            raise _ControllerError(error)
+    if isinstance(reply, dict) and reply.get("ok") is True:
+        if req["action"] == "prepare" and _vc_card(reply.get("card")):
+            if req["role"] == "receiver" and not reply["card"]["routes"]:
+                raise _ControllerError("No private LAN address found. Check the Steam Machine's connection.")
+            return {"ok": True, "card": reply["card"]}
+        if req["action"] == "pair" and req["role"] == "handheld":
+            if reply.get("shortcut") is not True:
+                raise _ControllerError("Could not add the shortcut. Start Steam on the handheld and retry setup.")
+            return {"ok": True}
+        if req["action"] in ("stop", "pair") and reply.get("active") is (req["action"] == "pair"):
+            return {"ok": True, "active": reply["active"]}
+    raise _ControllerError("Unexpected controller setup response. Check both devices and retry.")
+
+
+def _vc_home():
+    from pathlib import Path
+    import pwd
+    if not sys.platform.startswith("linux") or not UID or os.geteuid() != UID or _agent_user() != "deck":
+        raise _ControllerError("Use Couchside under the signed-in SteamOS deck account.")
+    if sys.version_info < (3, 11) or ssl.OPENSSL_VERSION_INFO[0] < 3:
+        raise _ControllerError("Update SteamOS on this device before enabling Virtual Controller.")
+    return Path(pwd.getpwuid(UID).pw_dir)
+
+
+def _vc_action(req):
+    home = _vc_home()
+    base = home / ".local/opt/couchside/wifi-pad"
+    config = home / ".config/couchside/wifi-pad"
+    if any(p.is_symlink() for p in (base, base.parent, base.parent.parent, home / ".local",
+                                    base / "py_modules", home / ".config", config.parent, config)):
+        raise _ControllerError("Unexpected link in the controller folders.")
+    if req is None:
+        return {"ok": True, "model": _vc_model(), "backend": _vc_backend(),
+                "active": _vc_active(), "installed": (base / "phone_setup.py").is_file(),
+                "paired": (config / "peer.pem").is_file()}
+    if req["action"] == "stop":
+        return _vc_setup(base, req)
+    if req.get("role") == "receiver":
+        backend = _vc_backend()
+        if not backend or req.get("backend", backend) != backend:
+            raise _ControllerError("Available controller mode changed. Check both devices again.")
+        if req["action"] == "prepare":
+            req = dict(req, backend=backend)
+    elif not _vc_model():
+        raise _ControllerError("Choose a supported SteamOS handheld.")
+    if req["action"] == "open":
+        if not (config / "peer.pem").is_file() or not (config / "host").is_file():
+            raise _ControllerError("Enable Virtual Controller before opening the handheld launcher.")
+        return _vc_open(home)
+    if req["action"] == "prepare":
+        _vc_stage(base)
+    return _vc_setup(base, req)
+
+
+def _vc_request(req):
+    if not _VC_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "Controller setup is busy. Retry shortly."}
+    try:
+        return _vc_action(req)
+    except _ControllerError as exc:
+        return {"ok": False, "error": str(exc)}
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        return {"ok": False, "error": "Check the SteamOS session and controller installation, then retry."}
+    finally:
+        _VC_LOCK.release()
 
 
 def discover_steam_shortcuts():
@@ -30022,6 +30345,39 @@ class Handler(BaseHTTPRequestHandler):
         started = time.monotonic()
         self._send(204, None, started)
 
+    def _virtual_controller(self, started, *, post=False):
+        def send(code, data):
+            self._send(code, data, started, extra_headers={"Cache-Control": "no-store"})
+
+        if not isinstance(self.connection, ssl.SSLSocket):
+            self.close_connection = True
+            send(403, {"ok": False, "error": "Use secure Couchside pairing on both devices."})
+            return
+        req = None
+        if post:
+            try:
+                lengths = self.headers.get_all("Content-Length", [])
+                if ("Transfer-Encoding" in self.headers or len(lengths) != 1
+                        or not re.fullmatch(r"[0-9]+", lengths[0])):
+                    raise ValueError
+                length = int(lengths[0])
+                if length > 16384:
+                    self.close_connection = True
+                    send(413, {"ok": False, "error": "Controller request too large."})
+                    return
+                raw = self.rfile.read(length)
+                req = json.loads(raw.decode("utf-8"))
+                if len(raw) != length or not _vc_valid(req):
+                    raise ValueError
+            except (ValueError, RecursionError):
+                self.close_connection = True
+                send(400, {"ok": False, "error": "Invalid controller request."})
+                return
+        if self.mock:
+            send(200, {"ok": False, "error": "Controller setup needs SteamOS."})
+            return
+        send(200, _vc_request(req))
+
     def do_GET(self):
         started = time.monotonic()
         try:
@@ -30215,6 +30571,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/leds/ring-motion":
                 self._send(200, {"available": False, "active": False, "error": None, "remaining_ms": 0}
                            if self.mock else _ring_motion_status(), started)
+                return
+
+            if path == "/api/virtual-controller":
+                self._virtual_controller(started)
                 return
 
             if path == "/api/status":
@@ -31122,6 +31482,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authorized():
                 self.close_connection = True
                 self._send(401, {"error": "unauthorized"}, started)
+                return
+
+            if path == "/api/virtual-controller":
+                self._virtual_controller(started, post=True)
                 return
 
             if path == "/api/air-mouse/cursor":

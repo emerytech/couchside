@@ -1,0 +1,321 @@
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { Redirect, router, useFocusEffect } from 'expo-router';
+import { useCallback, useLayoutEffect, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { useConfirm } from '@/components/ConfirmDialog';
+import { Gated } from '@/components/Gated';
+import { useLockOrientation } from '@/hooks/useLockOrientation';
+import { api } from '@/lib/api';
+import { pairingKey } from '@/lib/boxConn';
+import { hapticLight, hapticSuccess, hapticWarning } from '@/lib/haptics';
+import { useBoxes } from '@/lib/SettingsContext';
+import type { Box } from '@/lib/settings';
+import { useTheme, useThemedStyles, type Palette } from '@/lib/theme';
+import {
+  backendLabel, controllerClient, controllerGate, runningReceiver, sameDevice, secureControllerBox,
+  type Check, type ControllerRequest,
+} from '@/lib/virtualController';
+
+type Role = 'handheld' | 'receiver';
+type Task = 'check' | 'enable' | 'stop' | 'open';
+const roleName = { handheld: 'Handheld', receiver: 'Steam Machine' };
+const steps = ['handheld', 'receiver'] as const;
+const taskName = { check: 'Check both devices', enable: 'Enable controller', stop: 'Disable receiver', open: 'Open on handheld' };
+
+// No network or saved credentials in the explicit web-only design review.
+const demo = Platform.OS === 'web' && process.env.EXPO_PUBLIC_DEMO === '1';
+function demoSession() {
+  const boxes: Box[] = ['Legion Go 2', 'Steam Machine'].map((name, i) => ({
+    id: 'demo-' + i, name, host: i ? 'living-room.local' : 'handheld.local', padMode: 'swipe',
+    port: 8787, secure: true, tlsPort: 8788, pinModulus: String(i + 1).repeat(64), token: 'demo',
+  }));
+  let active = false;
+  const request: ControllerRequest = async (conn, body) => {
+    const handheld = conn.host === boxes[0].host;
+    const standard = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('standard');
+    if (!body) return { ok: true, model: handheld ? boxes[0].name : null,
+      backend: handheld ? null : standard ? 'standard' : 'steam', active, installed: active, paired: active };
+    if (body.action === 'prepare') return { ok: true, card: {
+      cert: ['-----BEGIN CERTIFICATE-----', handheld ? 'QUFB' : 'QkJC', '-----END CERTIFICATE-----'].join('\n'),
+      bluetooth: '', routes: [],
+    } };
+    if (body.action === 'pair' && !handheld) active = true;
+    if (body.action === 'stop') active = false;
+    return { ok: true, active };
+  };
+  return { boxes, request };
+}
+
+function VirtualController() {
+  useLockOrientation('portrait');
+  const { boxes, ready } = useBoxes();
+  const [fixture] = useState(() => demo ? demoSession() : null);
+  const fleet = fixture?.boxes ?? boxes;
+  if (!ready && !fixture) return null;
+  // Re-pairing can replace credentials in place. A metadata refresh keeps the same key.
+  return <Setup key={fleet.map(pairingKey).join('/')} boxes={fleet}
+    request={fixture?.request ?? api.virtualController} />;
+}
+export default function ControllerRoute() {
+  return <Gated fallback={<Redirect href="/(tabs)/actions" />}><VirtualController /></Gated>;
+}
+
+function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest }) {
+  const t = useTheme();
+  const s = useThemedStyles(styles);
+  const insets = useSafeAreaInsets();
+  const confirm = useConfirm();
+  const [chosen, setChosen] = useState<Partial<Record<Role, string>>>({});
+  const [picker, setPicker] = useState<Role | null>(boxes.length === 1 ? 'receiver' : 'handheld');
+  const [checked, setChecked] = useState<Check | null>(null);
+  const [enabled, setEnabled] = useState(false);
+  const [busy, setBusy] = useState<Task | null>(null);
+  const [progress, setProgress] = useState('');
+  const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
+  const [gate] = useState(controllerGate);
+  const handheld = boxes.find(b => b.id === chosen.handheld);
+  const receiver = boxes.find(b => b.id === chosen.receiver);
+  const backend = checked?.receiver?.backend;
+  const running = runningReceiver(checked);
+  const eligible = boxes.filter(secureControllerBox);
+  const enough = eligible.some(b => !sameDevice(eligible[0], b));
+
+  useLayoutEffect(() => () => gate.retire(), [gate]);
+  useFocusEffect(useCallback(() => {
+    setBusy(null);
+    setChecked(null);
+    setEnabled(false);
+    setFeedback(null);
+    return () => gate.retire();
+  }, [gate]));
+
+  function select(role: Role, box: Box) {
+    if (gate.busy()) return;
+    hapticLight();
+    setChosen({ ...chosen, [role]: box.id });
+    setChecked(null);
+    setEnabled(false);
+    setFeedback(null);
+    setPicker(role === 'handheld' && !receiver ? 'receiver' : null);
+  }
+
+  function swap() {
+    if (gate.busy() || !handheld || !receiver) return;
+    hapticLight();
+    setChosen({ handheld: receiver.id, receiver: handheld.id });
+    setChecked(null);
+    setEnabled(false);
+    setFeedback(null);
+    setPicker(null);
+  }
+
+  async function run(task: Task) {
+    if (!receiver || busy) return;
+    const current = gate.begin();
+    if (!current) return;
+    setBusy(task);
+    setProgress(handheld ? 'Checking both devices…' : 'Checking the receiver…');
+    setFeedback(null);
+    try {
+      const client = controllerClient(handheld, receiver, request, current);
+      if (task === 'check') {
+        setEnabled(false);
+        setChecked(null);
+        const result = await client.check();
+        if (!current()) return;
+        setChecked(result);
+        if (!handheld && result.receiver && runningReceiver(result) !== 'legacy') setFeedback({
+          error: false, message: result.receiver.active ? 'Receiver is running.' : 'Receiver is off.',
+        });
+      } else if (task === 'enable' && checked?.receiver && backend && handheld) {
+        setProgress('Waiting for approval…');
+        const approved = await confirm({
+          title: 'Enable Virtual Controller?',
+          message: 'Set up ' + handheld.name + ' to control ' + receiver.name + ' as a ' +
+            backendLabel(backend) + '. Couchside will install software on both devices and exchange public pairing details. The receiver starts now and at login.',
+          confirmText: 'Enable',
+        });
+        if (!current() || !approved) return;
+        setProgress('Checking both devices…');
+        await client.enable(checked, step => { if (current()) setProgress(step); });
+        if (!current()) return;
+        setChecked({ ...checked, receiver: { ...checked.receiver, active: true, installed: true } });
+        setEnabled(true);
+        hapticSuccess();
+      } else if (task === 'open' && enabled && handheld) {
+        setProgress('Opening on your handheld…');
+        await client.open();
+        if (current()) setFeedback({ error: false, message: 'On ' + handheld.name + ', tap Connect to start playing.' });
+      } else if (task === 'stop' && running === 'managed') {
+        setProgress('Waiting for approval…');
+        const approved = await confirm({
+          title: 'Disable the receiver?',
+          message: 'This disconnects any handheld using ' + receiver.name + '. Your pairings will stay saved.',
+          confirmText: 'Disable', destructive: true,
+        });
+        if (!current() || !approved) return;
+        setProgress('Disabling the receiver…');
+        await client.stop();
+        if (!current()) return;
+        setEnabled(false);
+        setChecked(null);
+        setFeedback({ error: false, message: 'Receiver disabled. Pairings saved.' });
+      }
+    } catch (e) {
+      if (!current()) return;
+      hapticWarning();
+      // Keep an active receiver stoppable when an older running version
+      // refuses a pairing. A fresh check is required before another setup.
+      if (task !== 'open') {
+        const previous = checked?.receiver;
+        setChecked(previous?.active && previous.installed
+          ? { handheld: null, receiver: previous, issues: [] } : null);
+        setEnabled(false);
+      }
+      const detail = e instanceof Error ? e.message : 'Check both devices again.';
+      // Preparing a legacy receiver can install its management tools even
+      // when a later pairing step fails. Recheck before offering Disable.
+      setFeedback({ error: true, message: running === 'legacy' && task === 'enable' && !/check both devices/i.test(detail)
+        ? detail + ' Check both devices again to refresh receiver status.' : detail });
+    } finally {
+      if (current()) {
+        gate.retire();
+        setBusy(null);
+      }
+    }
+  }
+
+  function action(task: Task, secondary = false) {
+    const disabled = !!busy || !receiver || ((task === 'enable' || task === 'open') && !handheld);
+    return <Pressable testID={'vc-' + task} disabled={disabled} accessibilityRole="button"
+      accessibilityState={{ disabled, busy: task === busy }} onPress={() => void run(task)}
+      style={({ pressed }) => [s.button, secondary && s.secondary, (pressed || disabled) && s.inactive]}>
+      <Text style={[s.buttonText, secondary && { color: task === 'stop' ? t.red : t.accent }]}>{task === 'check' && !handheld && receiver ? 'Check receiver' : taskName[task]}</Text>
+    </Pressable>;
+  }
+
+  function device(role: Role) {
+    const isHand = role === 'handheld';
+    const box = isHand ? handheld : receiver;
+    const other = isHand ? receiver : handheld;
+    const expanded = picker === role;
+    return <View key={role} style={s.section}>
+      <Pressable accessibilityRole="button" accessibilityLabel={roleName[role] + ', ' + (box?.name ?? 'Choose a device')}
+        accessibilityState={{ expanded, disabled: !!busy }} testID={'vc-select-' + role} disabled={!!busy}
+        onPress={() => setPicker(expanded ? null : role)}
+        style={({ pressed }) => [s.row, pressed && s.inactive]}>
+        <View style={s.icon}><Ionicons name={isHand ? 'game-controller-outline' : 'tv-outline'} size={23} color={t.accent} /></View>
+        <View style={s.grow}>
+          <Text style={s.eyebrow}>{roleName[role]}</Text>
+          <Text style={s.name}>{box?.name || 'Choose a device'}</Text>
+          {box && <Text style={s.small}>{box.host}</Text>}
+        </View>
+        <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} color={t.textDim} size={18} />
+      </Pressable>
+      {expanded && boxes.map(b => {
+        const paired = secureControllerBox(b);
+        const taken = !!other && sameDevice(b, other);
+        const disabled = !paired || taken || !!busy;
+        return <Pressable key={b.id} accessibilityRole="radio"
+          accessibilityState={{ checked: box?.id === b.id, disabled }}
+          accessibilityLabel={b.name + ', ' + b.host + (taken ? ', already selected' : !paired ? ', pair securely in Setup' : '')}
+          testID={'vc-option-' + role + '-' + b.id} disabled={disabled} onPress={() => select(role, b)}
+          style={({ pressed }) => [s.choice, pressed && s.inactive]}>
+          <Ionicons name={box?.id === b.id ? 'radio-button-on' : 'radio-button-off'} size={20} color={disabled ? t.textFaint : t.accent} />
+          <View style={s.grow}>
+            <Text style={[s.option, disabled && { color: t.textDim }]}>{b.name}</Text>
+            <Text style={s.small}>{taken ? 'Already selected' : !paired ? 'Pair securely in Setup' : b.host}</Text>
+          </View>
+        </Pressable>;
+      })}
+    </View>;
+  }
+
+  const message = feedback?.message ?? checked?.issues.join('\n');
+  const canEnable = !!backend && !!checked?.handheld?.model && checked.issues.length === 0;
+  return <View style={[s.screen, { paddingTop: insets.top }]}>
+    <View style={s.header}>
+      <Pressable accessibilityLabel="Back" accessibilityRole="button" style={s.back}
+        onPress={() => router.canGoBack() ? router.back() : router.replace('/(tabs)/actions')}>
+        <Ionicons name="chevron-back" size={25} color={t.text} />
+      </Pressable>
+      <Text accessibilityRole="header" style={s.title}>Virtual Controller</Text>
+      <Text style={s.badge}>Beta</Text>
+    </View>
+    <ScrollView contentContainerStyle={[s.body, { paddingBottom: insets.bottom + 32 }]}>
+      <Text style={s.lede}>Use your handheld to play on the Steam Machine over Wi-Fi or Bluetooth.</Text>
+      {demo && <Text style={s.small}>Demo devices · No changes are made</Text>}
+      {!enough && <View style={s.section}>
+        <Text style={s.name}>Pair two devices first</Text>
+        <Text style={s.detail}>Add your handheld and Steam Machine in Setup. Both need a secure pairing and Couchside agent 2.9.144 or newer.</Text>
+        <Pressable accessibilityRole="button" testID="vc-setup" onPress={() => router.navigate('/(tabs)/setup')}
+          style={s.button}><Text style={s.buttonText}>Open Setup</Text></Pressable>
+      </View>}
+      {eligible.length > 0 && <>
+        {enough ? steps.map(device) : device('receiver')}
+        {handheld && receiver && !busy && !enabled && <Pressable accessibilityRole="button"
+          testID="vc-swap" onPress={swap} style={s.swap}>
+          <Ionicons name="swap-vertical" color={t.accent} size={18} />
+          <Text style={s.swapText}>Swap devices</Text>
+        </Pressable>}
+        {!busy && message ? <Text accessibilityLiveRegion="polite" style={feedback?.error || checked?.issues.length ? s.warning : s.detail}>{message}</Text> : null}
+        {!busy && running === 'legacy' && <Text style={s.detail}>This receiver was set up separately. Select both devices and tap Enable controller once to manage it here.</Text>}
+        {busy ? <View style={s.notice} accessibilityLiveRegion="polite">
+          <ActivityIndicator color={t.accent} />
+          <Text style={[s.detail, s.grow]}>{progress}</Text>
+        </View> : null}
+        {canEnable && backend && <View style={s.section} testID="vc-result" accessibilityLiveRegion="polite">
+          <View style={s.notice}>
+            <Ionicons name={enabled ? 'checkmark-circle' : 'shield-checkmark-outline'} size={22} color={t.green} />
+            <Text style={[s.name, s.grow]}>{enabled ? 'Receiver enabled' : running === 'managed' ? 'Receiver is running' : 'Ready to set up'}</Text>
+          </View>
+          <Text style={s.detail}>{checked.handheld?.model} → {backendLabel(backend)}</Text>
+          {backend === 'standard' && <Text style={s.small}>Steam Controller 2 mode is unavailable here. This receiver supports standard gamepad controls.</Text>}
+          {enabled && <Text style={s.small}>{!feedback ? 'Open the controller on your handheld and tap Connect. ' : ''}Triple-click View to disconnect.</Text>}
+        </View>}
+        {!enabled && (!canEnable ? action('check') : <>{action('enable')}{action('check', true)}</>)}
+        {enabled && action('open')}
+        {enabled && feedback?.error && action('check', true)}
+        {running === 'managed' && action('stop', true)}
+      </>}
+    </ScrollView>
+  </View>;
+}
+
+const styles = (t: Palette) => StyleSheet.create({
+  screen: { flex: 1, backgroundColor: t.bg },
+  header: { flexDirection: 'row', alignItems: 'center', paddingRight: 18, gap: 6,
+    borderBottomWidth: 1, borderBottomColor: t.cardBorder, paddingVertical: 6 },
+  title: { fontSize: 20, fontWeight: '700', color: t.text, flexShrink: 1 },
+  back: { minWidth: 46, minHeight: 46, justifyContent: 'center', alignItems: 'center' },
+  badge: { fontSize: 12, fontWeight: '700', borderRadius: 7, backgroundColor: t.accent + '1A',
+    color: t.accent, paddingVertical: 3, paddingHorizontal: 8, overflow: 'hidden' },
+  body: { gap: 14, maxWidth: 600, width: '100%', alignSelf: 'center', padding: 18 },
+  lede: { color: t.textDim, fontSize: 16, lineHeight: 23 },
+  row: { flexDirection: 'row', gap: 12, alignItems: 'center', minHeight: 52 },
+  icon: { height: 44, width: 44, borderRadius: 14, backgroundColor: t.accent + '1A',
+    justifyContent: 'center', alignItems: 'center' },
+  grow: { flex: 1 },
+  section: { borderRadius: 18, padding: 16, gap: 10, backgroundColor: t.card,
+    borderColor: t.cardBorder, borderWidth: 1 },
+  eyebrow: { fontSize: 13, color: t.textDim, fontWeight: '600' },
+  name: { fontSize: 17, fontWeight: '700', color: t.text },
+  option: { fontSize: 15, fontWeight: '600', color: t.text },
+  choice: { flexDirection: 'row', gap: 12, alignItems: 'center', paddingTop: 12, paddingBottom: 4,
+    borderTopColor: t.cardBorder, borderTopWidth: 1, minHeight: 56 },
+  detail: { fontSize: 15, lineHeight: 22, color: t.text },
+  small: { fontSize: 13, color: t.textDim, lineHeight: 19 },
+  notice: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  swap: { flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center',
+    alignSelf: 'center', minHeight: 44, paddingHorizontal: 12, marginVertical: -8 },
+  swapText: { color: t.accent, fontSize: 14, fontWeight: '600' },
+  button: { paddingHorizontal: 14, paddingVertical: 13, minHeight: 50,
+    borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: t.accent },
+  secondary: { backgroundColor: t.card, borderColor: t.cardBorder, borderWidth: 1 },
+  buttonText: { color: t.onAccent, textAlign: 'center', fontWeight: '700', fontSize: 16 },
+  inactive: { opacity: 0.55 },
+  warning: { backgroundColor: t.redDeep, color: t.onRedDeep, borderRadius: 12,
+    overflow: 'hidden', padding: 14, fontSize: 14, lineHeight: 21 },
+});
