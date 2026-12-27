@@ -1,0 +1,4 @@
+#!/bin/sh
+# Launch the host's GTK and InputPlumber tools outside Steam's library paths.
+unset LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONHOME
+exec /usr/bin/python3 "$HOME/.local/opt/couchside/wifi-pad/pad.py" launch

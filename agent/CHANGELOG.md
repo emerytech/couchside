@@ -20,6 +20,7 @@ deciding whether to press "Update now" on a machine across the room.
 
 ## 2.9.143
 
+- **Virtual Controller preview for SteamOS** lets you play on a Steam Machine using your handheld over Wi-Fi or paired Bluetooth. Install Couchside on both devices, then run `couchside virtual-controller HOST` in Desktop Mode on the handheld with your Steam Machine's address. Setup needs SSH and approval for virtual input. Open **Couchside Virtual Controller** from Steam or the handheld's Launch tab. Tested on Legion Go 2. Other handheld profiles are experimental.
 - Open **Actions → OpenPuck receiver** in the updated Couchside app to check your receiver firmware, inspect battery and signal, or run a ten-second wireless connection test.
 - **Advanced pairing** shows the slots on each receiver and controller. Rename a pairing, move it between controller slots, or connect two empty slots while keeping your original pairing. Close Steam before editing. Wireless access depends on receiver firmware.
 - Reinstall or update a compatible OpenPuck from the app. Couchside checks the firmware file and confirms that the receiver reconnects after flashing. Official Valve receivers support pairing tools only.

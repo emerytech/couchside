@@ -36,6 +36,12 @@ jobs:
       - name: Core agent dependency policy
         run: python3 tests/test_agent_dependencies.py
 
+      - name: SteamOS Virtual Controller preview and signed installer
+        run: |
+          python3 tests/test_virtual_controller_release.py
+          cd virtual-controller
+          python3 -m unittest discover -s tests -v
+
       - name: Theme and lighting regression tests
         run: |
           python3 -m unittest discover -s tests -p 'test_steam_themes.py'

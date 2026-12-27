@@ -120,6 +120,14 @@ The installer copies the service to `~/.local/opt/couchside/`, generates a token
 
 Running **Bazzite**? The same steps are in the official [Bazzite documentation](https://docs.bazzite.gg/Advanced/couchside/). On **Windows**, download [`CouchsideSetup.exe`](https://couchside.tv/windows) instead and double-click it.
 
+## Virtual Controller preview for SteamOS
+
+Use a handheld as a virtual Steam Controller on a Steam Machine over Wi-Fi or paired Bluetooth. The **Legion Go 2** has been tested on hardware. Legion Go, Go S, ROG Ally, Ally X and Steam Deck LCD/OLED support is experimental. You can use it without Decky Loader or a physical receiver.
+
+Install Couchside on both devices. In Desktop Mode on the handheld, run `couchside virtual-controller steam-machine.local` with the Steam Machine's hostname or LAN IPv4 address. Setup needs SSH to the Steam Machine and explicit approval to grant the `deck` account access to `/dev/uhid` for virtual input. A normal Couchside update leaves the preview off unless you previously enabled it.
+
+Open **Library → Non-Steam → Couchside Virtual Controller** on the handheld or select it in the phone's **Launch** tab. Tap **Disconnect** to get local controls back. Read the [setup, permissions and removal guide](virtual-controller/README.md) before enabling the preview.
+
 ## Get the app
 
 - **Android → [Google Play](https://play.google.com/store/apps/details?id=com.ets3d.rescueremote)** — available now.
@@ -259,6 +267,7 @@ writes. The API reference is in [agent/README.md](agent/README.md).
 **The service is free and open source. The app's source is public. The official app builds are a free 7-day trial, then a one-time unlock: $4.99 summer launch price, rising to $7.99 on September 1.**
 
 - **Service, installer, brand, docs: MIT.** Use them anywhere, for anything — including building your own client against the protocol. See [LICENSE](LICENSE).
+- **Virtual Controller** is a separate [AGPL v3 add-on](virtual-controller/LICENSE). Its release archive contains its source, tests and [OpenPuck attribution](virtual-controller/NOTICE).
 - **The mobile app (`app/`): source-available under the PolyForm Noncommercial License 1.0.0.** Read it, audit it, `npx expo run:ios` / `npx expo run:android` it onto your own phone, and modify it for personal, noncommercial use. What you can't do is sell it or redistribute it commercially. See [app/LICENSE](app/LICENSE). Local Expo development builds show **Unlocked · personal build**. For a personal release build, use the EAS `personal` profile or set `EXPO_PUBLIC_PERSONAL_BUILD=1` when bundling the app. Personal builds keep full gamepad access after seven days.
 - **The official builds on the [App Store](https://apps.apple.com/app/id6786884115) and [Google Play](https://play.google.com/store/apps/details?id=com.ets3d.rescueremote) are free to download** with everything unlocked for 7 days, then a **one-time in-app unlock: $4.99 through the summer, rising to $7.99 on September 1**. No subscription, no accounts. Unlock before September 1 to keep a permanent **Early Adopter** badge. You're paying for signed, notarized, auto-updating builds and a setup that goes from `curl` to couch in under ten minutes. It's also the only funding this project has, so thank you.
 

@@ -1,0 +1,22 @@
+Couchside Virtual Controller
+Copyright (c) 2026 Taylor Emery (ETS3D LLC)
+
+This independent SteamOS add-on adapts the HID description, identity replies,
+input mapping and controller reports from OpenPuck and ReversePuck by safijari
+and contributors, including the EmeryTech fork.
+
+https://github.com/safijari/openpuck
+https://github.com/emerytech/openpuck/tree/88fe34066f76942e869a0e46948b41e164a7dff7
+
+On 2026-12-27 the adaptation added Linux UHID emulation, SteamOS controller
+capture, a local launcher and paired Wi-Fi and Bluetooth transports.
+
+This program is free software under version 3 of the GNU Affero General Public
+License. It comes without any warranty. The full license is in LICENSE.
+This archive includes the complete source and installation scripts. Both
+devices receive a copy in ~/.local/opt/couchside/wifi-pad/. The corresponding
+release archive is Couchside-Virtual-Controller.tar.gz on the Couchside release
+that provided this version. Source and history are also available at
+https://github.com/emerytech/couchside/tree/main/virtual-controller
+
+This project is independent of Valve, Lenovo and ASUS.

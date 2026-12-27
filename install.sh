@@ -351,6 +351,9 @@ Usage: install.sh [--no-sudoers] [--no-decky|--decky] [--screensaver] [--no-scre
   --no-themes       disable themes and restore the normal Steam home
   --player          install the Couchside Player add-on (EXPERIMENTAL)
   --no-player       skip the Couchside Player add-on
+  --virtual-controller=HOST
+                    set up the SteamOS preview from a handheld over SSH to
+                    the Steam Machine. Run separately after installing Couchside.
   --no-open         don't auto-open the on-screen pairing tutorial on a fresh
                     install (it only ever opens on a first install anyway)
   --show-token      print the bearer token and pairing link as plain text in
@@ -370,6 +373,47 @@ about interactively; set COUCHSIDE_SCREENSAVER=1/0 (or the flags above) to
 answer non-interactively. Piped installs (curl | bash) default to installing it.
 USAGE
 }
+
+# This path is also installed alongside the CLI, with the same pinned keys.
+# A normal agent install or update never fetches or activates the controller.
+virtual_controller_setup() (
+    set -euo pipefail
+    umask 077
+    if [ "$#" -ne 1 ] || ! [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$ ]]; then
+        echo "Usage: couchside virtual-controller HOST  (Steam Machine hostname or IPv4 address)" >&2
+        exit 2
+    fi
+    if [ "$(id -u)" = 0 ] || [ ! -f "$HOME/.local/opt/couchside/couchsided.py" ]; then
+        echo "Run as the handheld's desktop user after installing Couchside on both devices." >&2
+        exit 1
+    fi
+    local tmp asset=Couchside-Virtual-Controller.tar.gz
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    echo "Checking the signed Couchside Virtual Controller preview..."
+    curl -fsSL --max-time 45 "$AGENT_BASE/SHA256SUMS" -o "$tmp/SHA256SUMS"
+    curl -fsSL --max-time 45 "$AGENT_BASE/SHA256SUMS.sig" -o "$tmp/SHA256SUMS.sig"
+    if ! verify_release_sig "$tmp/SHA256SUMS" "$tmp/SHA256SUMS.sig"; then
+        echo "Cannot verify the controller release with the trusted keys. Setup stopped." >&2
+        exit 1
+    fi
+    curl -fsSL --max-time 45 "$AGENT_BASE/$asset" -o "$tmp/$asset"
+    (
+        cd "$tmp"
+        awk -v f="$asset" 'NF == 2 && $2 == f && length($1) == 64 && $1 ~ /^[a-f0-9]+$/ {
+            print $1 "  " f; n++
+        } END { exit (n != 1) }' SHA256SUMS > controller.sha256 &&
+            sha256sum -c controller.sha256
+    ) || { echo "Missing or invalid signed controller checksum. Setup stopped." >&2; exit 1; }
+    tar -xzf "$tmp/$asset" -C "$tmp" --no-same-owner
+    python3 -B "$tmp/virtual-controller/install.py" --local-handheld "$1"
+)
+
+if [[ "${1:-}" == --virtual-controller=* ]]; then
+    [ "$#" = 1 ] || { echo "Run --virtual-controller=HOST on its own." >&2; exit 2; }
+    virtual_controller_setup "${1#*=}" </dev/tty
+    exit 0
+fi
 
 for arg in "$@"; do
     case "$arg" in
@@ -579,6 +623,20 @@ fi
 # --uninstall
 # ---------------------------------------------------------------------------
 if [ "$UNINSTALL" -eq 1 ]; then
+    # Remove the receiver before deleting its service executable. Keep the
+    # pairing data for reinstall. Never run the add-on script as root.
+    VC_DIR="$INSTALL_DIR/wifi-pad"
+    if [ -f "$VC_DIR/couchside-wifi-pad.service" ] &&
+       { [ -e "$HOME/.config/systemd/user/couchside-wifi-pad.service" ] ||
+         [ -e /etc/udev/rules.d/70-couchside-wifi-pad.rules ]; }; then
+        [ -x "$VC_DIR/disable-receiver.sh" ] && [ ! -L "$VC_DIR/disable-receiver.sh" ] ||
+            die "Remove the Virtual Controller receiver before uninstalling Couchside."
+        "$VC_DIR/disable-receiver.sh" || die "Could not remove the Virtual Controller receiver. Kept the installation."
+    fi
+    if [ -f "$VC_DIR/Wi-Fi Pad" ]; then
+        rm -f "$HOME/.local/share/applications/couchside-virtual-controller.desktop"
+        note "Remove the Couchside Virtual Controller shortcut in Steam if present."
+    fi
     say "Uninstalling Couchside agent (sudo may prompt for your password)"
     sudo systemctl disable --now couchside.service 2>/dev/null || true
     sudo rm -f "$UNIT_DST"
@@ -2411,6 +2469,13 @@ CLI_DIR="${HOME}/.local/bin"
 CLI="${CLI_DIR}/couchside"
 say "Installing the couchside command ($CLI)"
 mkdir -p "$CLI_DIR"
+# Keep the release verifier local so the opt-in command never pipes a fresh
+# installer into a shell. These are public keys and the two functions above.
+{
+    declare -p AGENT_BASE RELEASE_PUBKEY_PEM RELEASE_PUBKEY_PEM_BACKUP
+    declare -f verify_release_sig virtual_controller_setup
+    echo 'virtual_controller_setup "$@"'
+} > "$INSTALL_DIR/virtual-controller-setup.sh"
 cat > "$CLI" <<'CLIEOF'
 #!/usr/bin/env bash
 # couchside — manage the Couchside agent on this box.
@@ -2474,6 +2539,10 @@ confirm_tty() {
 }
 
 case "${1:-help}" in
+  virtual-controller)
+    shift
+    exec bash "$DIR/virtual-controller-setup.sh" "$@"
+    ;;
   update|upgrade)
     yes=0; force=0
     for a in "$@"; do
@@ -2979,6 +3048,7 @@ else:
 couchside — manage the Couchside agent on this box
   couchside update          show the release notes, then update on confirm
   couchside update -y       update without the prompt
+  couchside virtual-controller HOST   set up the SteamOS preview from the handheld
   couchside allow-updates on|off   let (or stop) the phone app trigger updates
   couchside allow-system-updates on|off   let the app run system package updates (root, via fixed wrappers)
   couchside allow-decky on|off|status     let the app install/manage Decky Loader + plugins (root; shows what it grants first)

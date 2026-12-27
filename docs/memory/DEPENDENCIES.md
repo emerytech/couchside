@@ -112,6 +112,12 @@ in `tests/`.
 single file. No third-party imports, ever."* Treat a violation as a bug, not a
 tradeoff.
 
+The optional [Virtual Controller](../../virtual-controller/README.md) runs in
+separate processes. Its SteamOS setup uses OpenSSH, Python 3.11+, OpenSSL 3 and
+systemd. The sender uses GTK 3, PyGObject, Cairo and InputPlumber or Steam Deck
+USB access. The receiver uses Linux UHID. Bluetooth mode also requires BlueZ
+and RFCOMM. No controller code is imported by the Linux agent.
+
 ### Why the constraint exists
 
 The agent installs onto **immutable-rootfs distros** — SteamOS and Bazzite —

@@ -1,0 +1,20 @@
+[Unit]
+Description=Couchside Wi-Fi Pad receiver
+After=network.target
+ConditionPathExists=%h/.config/couchside/wifi-pad/peer.pem
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/opt/couchside/wifi-pad/pad.py receive
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK AF_BLUETOOTH
+UMask=0077
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=on-abnormal
+RestartSec=5
+
+[Install]
+WantedBy=default.target

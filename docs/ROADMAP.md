@@ -16,6 +16,10 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 
 ## 🔨 In Progress
 
+### SteamOS Virtual Controller preview
+- P2, medium risk. The opt-in add-on uses the installed Couchside command and a signed source archive. The phone uses the existing non-Steam shortcut in Launch.
+- Legion Go 2 capture and Steam Machine recognition have been exercised. Repeat the full setup, recovery and removal flow on hardware before promoting to stable. Original Go, Go S, Ally, Ally X and both Steam Deck models still need physical checks.
+
 ### Couchside-Ports — installable game-port catalog (2026-11-01)
 - **priority:** P2 · **risk:** medium (runs an installer on the box) · **affects:** agent + app + install.sh · **depends_on:** per-port GitHub release (engine AppImage + bootstrap/setup/uninstall).
 - A catalog of native game ports the app lists and installs onto a paired SteamOS/Bazzite box on demand. First + template entry = `couchside-bbport` (native Bloodborne; engine-only; player supplies their own 1.09 dump). Add a port = entry in `ports/index.json` + mirror into the agent's frozen `_PORTS` + cut the port's own release + ship an agent update.
