@@ -16,8 +16,9 @@ def sample(t, route="Wi-Fi"):
     hz = 124.5 if bluetooth else 498.3
     return dict(phase="live", handshakes=6, heartbeats=2, frames=int(t*hz),
                 route=route, hz=hz, rtt_ms=12.1 if bluetooth else 4.3,
-                buttons=0x8002, lx=int(31000*math.sin(t)), ly=int(31000*math.cos(t)),
-                lt=95, rt=202)
+                buttons=0x00200002, lx=int(31000*math.sin(t)), ly=int(31000*math.cos(t)),
+                rpx=int(24000*math.sin(t/2)), rpy=int(24000*math.cos(t/2)),
+                rp_pressure=8192, rt=202)
 
 
 def demo(stop, update, transport):

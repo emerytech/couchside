@@ -277,6 +277,15 @@ def serve(listener, root, stop, factory, once=False, radio=None):
             return
 
 
+def _visual_input(state):
+    """Decode the controls for the local diagram, leaving the IMU tail out."""
+    (buttons, lx, ly, rx, ry, lt, rt, lpx, lpy, rpx, rpy,
+     lp_pressure, rp_pressure) = struct.unpack_from("<I4hBB4hHH", state)
+    return dict(buttons=buttons, lx=lx, ly=ly, rx=rx, ry=ry, lt=lt, rt=rt,
+                lpx=lpx, lpy=lpy, rpx=rpx, rpy=rpy,
+                lp_pressure=lp_pressure, rp_pressure=rp_pressure)
+
+
 def stream(sock, pad, stop, update, route="LAN", *, start_timeout=3):
     sock.settimeout(start_timeout)
     echo = route != "Bluetooth" and sock.selected_alpn_protocol() == PROTOCOL
@@ -308,10 +317,8 @@ def stream(sock, pad, stop, update, route="LAN", *, start_timeout=3):
                 window_start, window_count = now, 0
             window_count += 1
             if now - last_update >= .05:
-                b, lx, ly, rx, ry, lt, rt = struct.unpack_from("<I4hBB", state)
                 update(dict(phase="live", frames=seq, rtt_ms=rtt, handshakes=handshakes,
-                            heartbeats=heartbeats, buttons=b, lx=lx, ly=ly, rx=rx, ry=ry,
-                            lt=lt, rt=rt, route=route, hz=hz))
+                            heartbeats=heartbeats, route=route, hz=hz, **_visual_input(state)))
                 last_update = now
         ack = receive(sock, buf, ACK, next_send - time.monotonic())
         if ack:
@@ -422,7 +429,7 @@ def _wifi_peer(root, port, old_address, dock):
 
 def _switch_to_wifi(root, port, address, dock, pad, stop, update):
     """One bounded attempt within this capture. Never grab controls again."""
-    update(dict(phase="switching", route="Wi-Fi", buttons=0, lx=0, ly=0, rx=0, ry=0, lt=0, rt=0))
+    update(dict(phase="switching", route="Wi-Fi", **_visual_input(NEUTRAL)))
     # Handshake off the input thread. Poll and discard controls during the
     # gap so the guards and escape gestures stay live even on a dead network.
     # Keep all TLS I/O for the replacement socket on its new thread. On

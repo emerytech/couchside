@@ -3,6 +3,7 @@ import contextlib
 import io
 from pathlib import Path
 import socket
+import struct
 import tempfile
 import threading
 import time
@@ -82,6 +83,27 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(seen[0]["handshakes"],3)
         self.assertEqual(self.hid.states[0],bytes(range(38)))
         self.assertTrue(self.pad.closed and self.hid.closed)
+
+    def test_live_trackpads_keep_signed_positions_and_unsigned_pressure(self):
+        state = struct.pack("<I4hBB4hHH6h", 0x02600010, -3, 4, 7, -8, 18, 234,
+                            -32768, 32767, 1234, -5678, 65535, 8192, *range(6))
+        sock, pad = Mock(), Mock()
+        sock.selected_alpn_protocol.return_value = link.PROTOCOL
+        sock.recv.return_value = b"R"
+        pad.read.return_value = state
+        updates = []
+        def display(snapshot):
+            updates.append(snapshot)
+            self.stop.set()
+        with patch.object(link, "receive", return_value=None), \
+             patch.object(link.time, "monotonic", return_value=100.):
+            link.stream(sock, pad, self.stop, display)
+        self.assertEqual(sock.sendall.call_args.args[0], link.ECHO_FRAME.pack(1, 0, state))
+        self.assertEqual(len(updates), 1)
+        expected = dict(buttons=0x02600010, lx=-3, ly=4, rx=7, ry=-8, lt=18, rt=234,
+                        lpx=-32768, lpy=32767, rpx=1234, rpy=-5678,
+                        lp_pressure=65535, rp_pressure=8192)
+        self.assertEqual({key: updates[0][key] for key in expected}, expected)
 
     def test_unpaired_cannot_capture_or_create(self):
         with self.server() as (host,port):
@@ -314,6 +336,8 @@ class LinkTests(unittest.TestCase):
             self.assertIs(sock, wifi)
             self.assertEqual(updates[-1]["phase"], "switching")
             self.assertEqual(updates[-1]["buttons"], 0)
+            for key in ("lpx", "lpy", "rpx", "rpy", "lp_pressure", "rp_pressure"):
+                self.assertEqual(updates[-1][key], 0)
             self.assertLess(kwargs["start_timeout"], 1)
         with patch.object(link, "dial", return_value=(ethernet,"Ethernet")), \
              patch.object(link, "stream", side_effect=stream), \

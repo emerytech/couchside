@@ -1,9 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Couchside Virtual Controller. The launcher and Steam capsule share one drawing."""
+"""Couchside Virtual Controller launcher and live input diagrams."""
 import math
 from pathlib import Path
 import signal
 import threading
+
+try:
+    import cairo  # GTK on the handheld
+except ImportError:
+    try:
+        import cairocffi as cairo  # Optional desktop preview
+    except ImportError:
+        cairo = None  # Display-free callback tests
 
 NAVY, DEEP, CARD = "0b1220", "070d18", "141f33"
 INK, MUTED, GREEN, BLUE = "edf4ff", "a7b8d0", "34d399", "76bcff"
@@ -26,7 +34,19 @@ class _Canvas:
         self.c = context
 
     def ink(self, color):
-        self.c.set_source_rgb(*(n / 255 for n in bytes.fromhex(color)))
+        if isinstance(color, str):
+            self.c.set_source_rgb(*(n / 255 for n in bytes.fromhex(color)))
+        else:
+            self.c.set_source(color)
+
+    def gradient(self, coords, *colors):
+        if cairo is None:
+            return colors[0]
+        factory = cairo.LinearGradient if len(coords) == 4 else cairo.RadialGradient
+        paint = factory(*coords)
+        for i, color in enumerate(colors):
+            paint.add_color_stop_rgb(i/(len(colors)-1), *(n/255 for n in bytes.fromhex(color)))
+        return paint
 
     def finish(self, fill, line=None, weight=1):
         if fill:
@@ -197,6 +217,204 @@ def _gamepad(d, state, *, poster=False):
     c.restore()
 
 
+def _steam_shell(d, state):
+    """Front view in a 960 × 700 space. The shoulders sit behind the faceplate."""
+    c, keys = d.c, state.get("buttons", 0)
+    for right, bumper, full_pull, hand in ((False, 0x80000, 0x08000000, "l"),
+                                           (True, 0x200, 0x00800000, "r")):
+        c.save()
+        if right:
+            c.translate(960, 0)
+            c.scale(-1, 1)
+        held = keys & bumper
+        pull = 1 if keys & full_pull else max(0, min(255, state.get(hand+"t", 0))) / 255
+        d.path([(134, 87), (140, 43, 163, 10, 230, 7), (268, 5, 278, 15, 286, 50)],
+               d.gradient((0, 6, 0, 60), "647183", "2c3541", "0c1017"), "8897ab", 2)
+        # The trigger meter fills towards the controller's center.
+        for amount, color, width in ((1, "0b0f17", 10), (pull, GREEN, 7)):
+            if amount:
+                c.new_path()
+                c.arc(234, 158, 139, -2.086, -2.086 + .667*amount)
+                d.finish(None, color, width)
+        d.path([(136, 79), (147, 44, 224, 21, 270, 30), (274, 31, 279, 34, 280, 41),
+                (213, 51, 165, 70, 150, 90)],
+               GREEN if held else "2d3643", "060a10", 4)
+        c.restore()
+        # Small callouts appear only while a hidden shoulder control is held.
+        for index, active in enumerate((pull, held)):
+            if active:
+                d.text(852 if right else 108, 9+31*index, hand.upper()+("T", "B")[index], 27,
+                       GREEN, bold=True, center=True)
+
+    body = [(480, 28), (319, 28, 206, 28, 152, 62), (121, 81, 111, 112, 99, 153),
+            (65, 273, 15, 450, 29, 552), (40, 633, 90, 682, 144, 680),
+            (178, 680, 185, 655, 206, 611), (234, 554, 245, 538, 306, 538),
+            (403, 535, 557, 535, 654, 538), (715, 538, 726, 554, 754, 611),
+            (775, 655, 782, 680, 816, 680), (870, 682, 920, 633, 931, 552),
+            (945, 450, 895, 273, 861, 153), (849, 112, 839, 81, 808, 62),
+            (754, 28, 641, 28, 480, 28)]
+    c.save()
+    c.translate(0, 9)
+    d.path(body, "050910", "060a12", 7)
+    c.restore()
+    d.path(body, d.gradient((480, 25, 480, 684), "444c58", "343c47", "2d3541",
+                             "252d39", "1d242f", "10151e"), "758598", 3)
+    # Light on the molded outer edges. The inner side of each grip rolls
+    # down into the recessed panel shared by the two trackpads.
+    for mirror in (False, True):
+        c.save()
+        if mirror:
+            c.translate(960, 0)
+            c.scale(-1, 1)
+        d.path([(152, 65), (123, 84, 113, 113, 102, 155),
+                (68, 275, 18, 450, 32, 550), (42, 629, 93, 679, 144, 677),
+                (177, 677, 185, 647, 203, 608), (233, 550, 242, 535, 306, 535),
+                (221, 531, 186, 598, 129, 592), (36, 584, 64, 408, 84, 294),
+                (108, 171, 112, 112, 152, 65)],
+               d.gradient((12, 330, 168, 370), "1a2029", "505965", "333b45", "181e27", "11161e"))
+        d.path([(38, 510), (35, 433, 82, 223, 120, 117), (130, 89, 135, 79, 157, 66),
+                (128, 89, 119, 129, 109, 167), (72, 313, 43, 435, 38, 510)],
+               d.gradient((0, 66, 0, 512), "8995a2", "505a65", "353e49"))
+        d.path([(153, 66), (214, 33, 359, 35, 480, 35)],
+               line=d.gradient((160, 40, 480, 40), "798493", "575f6a", "525b67"), weight=3)
+        d.path([(130, 578), (150, 388, 149, 288, 222, 261), (251, 250, 284, 247, 331, 247)],
+               line="131a23", weight=5)
+        d.path([(134, 582), (155, 390, 154, 291, 224, 266), (253, 256, 288, 254, 332, 254)],
+               line="444e5a", weight=2)
+        c.restore()
+    d.path([(330, 244), (630, 244)], line="151b25", weight=5)
+    d.path([(330, 250), (630, 250)], line="485361", weight=2)
+    # The rear buttons only show on the corresponding grip while pressed.
+    for mask, label, x, y in ((0x20000, "L4", 100, 424), (0x40000, "L5", 93, 483),
+                              (0x80, "R4", 860, 424), (0x100, "R5", 867, 483)):
+        if keys & mask:
+            d.box(x-27, y-21, 54, 42, 14, GREEN)
+            d.text(x, y, label, 24, DEEP, bold=True, center=True)
+
+
+def _steam_trackpad(d, state, side):
+    left = side == "l"
+    mask = 0x02000000 if left else 0x00200000
+    keys = state.get("buttons", 0)
+    clicked = bool(keys & (mask << 1))
+    pressure = max(0, min(1, state.get(side+"p_pressure", 0)/32767))
+    touched = bool(keys & mask or pressure)
+    c = d.c
+    c.save()
+    c.translate(306 if left else 654, 390)
+    c.rotate(.154 if left else -.154)
+    d.box(-99, -98, 198, 200, 38, "0b0f16", "515b68", 2)
+    d.box(-94, -94, 188, 188, 34,
+          d.gradient((-30, -94, 18, 94), "383e47", "303640", "292e37") if not clicked else "19584d",
+          GREEN if clicked else BLUE if touched else "687381", 5 if clicked else 3 if touched else 2)
+    if touched or clicked:
+        # Input reports have positive Y upwards. Transform into the pad's
+        # rotated coordinates and leave room for the marker at the corners.
+        x = max(-1, min(1, state.get(side+"px", 0)/32768)) * 70
+        y = max(-1, min(1, -state.get(side+"py", 0)/32768)) * 70
+        tint = GREEN if clicked else BLUE
+        d.circle(x, y, 14 + 7*pressure, None, tint, 3)
+        d.circle(x, y, 9, tint, DEEP, 2)
+    c.restore()
+
+
+def _steam_stick(d, state, side):
+    keys = state.get("buttons", 0)
+    left = side == "l"
+    pressed = keys & (0x8000 if left else 0x20)
+    touch = keys & (0x01000000 if left else 0x00100000)
+    x, y = (349 if left else 611), 218
+    dx = max(-1, min(1, state.get(side+"x", 0)/32768))
+    dy = max(-1, min(1, -state.get(side+"y", 0)/32768))
+    unit = 18 / max(1, math.hypot(dx, dy))
+    d.circle(x, y+4, 63, "0a1017", "4e5966", 2)
+    d.circle(x, y, 60, d.gradient((x, y-59, x, y+59), "090c12", "171e27", "333d4b"),
+             GREEN if pressed else "080b10", 4)
+    x, y = x+dx*unit, y-9+dy*unit
+    d.circle(x, y+5, 48, "080b10")
+    d.circle(x, y, 48, d.gradient((x-4, y-49, x, y+43), "78828e", "343b46", "1c232d"),
+             GREEN if pressed else BLUE if touch or math.hypot(dx, dy) > .12 else "171c24", 4)
+    d.c.save()
+    d.c.set_dash([.8, 4.6])
+    d.circle(x, y, 42, None, "151c26", 2)
+    d.c.restore()
+    d.circle(x, y, 36, d.gradient((x+2, y+16, 5, x, y, 42), "303844", "212834", "111620"),
+             GREEN if pressed else "0d131b", 3)
+    if pressed:
+        d.circle(x, y, 30, GREEN)
+        d.text(x, y, side.upper()+"3", 25, DEEP, center=True, bold=True)
+
+
+def _steam_controller(d, state):
+    c, keys = d.c, state.get("buttons", 0)
+    c.save()
+    c.set_line_cap(1)
+    c.set_line_join(1)
+    _steam_shell(d, state)
+    for side in ("l", "r"):
+        _steam_trackpad(d, state, side)
+        _steam_stick(d, state, side)
+
+    # The D-pad and the four face buttons are above and outside the sticks.
+    c.save()
+    c.translate(199, 151)
+    cross = [(-21,-62), (-21,-22), (-62,-22), (-62,22), (-21,22), (-21,62),
+             (21,62), (21,22), (62,22), (62,-22), (21,-22), (21,-62)]
+    d.path(cross, "10141b", "0b1119", 12)
+    d.path(cross, d.gradient((0,-62,0,62), "363c46", "161c25", "262e39"), "505a68", 3)
+    for i, mask in enumerate((0x2000, 0x800, 0x400, 0x1000)):
+        held = keys & mask
+        if held:
+            d.box(-20,-61,40,43,5,GREEN)
+        d.path([(-9,-38), (0,-48), (9,-38)], line=DEEP if held else "8894a3", weight=4)
+        c.rotate(math.pi/2)
+    c.restore()
+
+    for x, y, label, mask in ((760,202,"A",1), (812,151,"B",2), (708,151,"X",4), (760,100,"Y",8)):
+        held = keys & mask
+        d.circle(x, y+1, 30, "090d13", "505a66", 2)
+        d.circle(x, y, 25, GREEN if held else d.gradient((x,y-24,x,y+22), "424a56","141a22","0e1219"),
+                 "acffe0" if held else "59626e", 2)
+        d.text(x, y, label, 29, DEEP if held else INK, center=True, bold=True)
+
+    # View, Menu and Quick Access.
+    for x, y, w, bit in ((318,87,55,0x4000), (642,87,55,0x40), (480,391,76,0x10)):
+        held = keys & bit
+        color = DEEP if held else INK
+        fill = GREEN if held else "171e28"
+        d.box(x-w/2-3, y-16, w+6, 34, 17, "0a0e15", "596575", 1.5)
+        d.box(x-w/2, y-13, w, 26, 13, fill, GREEN if held else "4e5764", 1.5)
+        if bit == 0x4000:
+            d.box(x-11, y-7, 15, 10, 1, None, color, 2.5)
+            d.box(x-6, y-4, 18, 13, 1, fill)
+            d.box(x-4, y-2, 15, 10, 1, color)
+        elif bit == 0x40:
+            for offset in (-6, 0, 6):
+                d.path([(x-10,y+offset), (x+10,y+offset)], line=color, weight=2.8)
+        else:
+            for offset in (-14,0,14):
+                d.circle(x+offset, y, 3.3, color)
+
+    # Status LED and the round Steam guide button.
+    live = state.get("phase") == "live"
+    d.circle(480, 87, 7, "151d27")
+    d.circle(480, 87, 5, GREEN if live else "687485")
+    held = keys & 0x10000
+    d.circle(480, 150, 33, "0c1016", GREEN if held else "69717d", 2)
+    d.circle(480, 150, 28, GREEN if held else "191f29")
+    tone = DEEP if held else INK
+    inner = GREEN if held else "191f29"
+    d.path([(467,155), (482,134), (498,150), (477,167)], tone)
+    d.circle(490, 142, 11, tone)
+    d.circle(490, 142, 8, inner)
+    d.circle(490, 142, 5, tone)
+    d.circle(472, 160, 8.5, tone)
+    d.circle(472, 160, 6.5, inner)
+    d.path([(454,152), (472,160)], line=tone, weight=7)
+    d.circle(472, 160, 4.5, tone)
+    c.restore()
+
+
 def _symbol(d, name, x, y, color):
     """Draw transport and action symbols without relying on a glyph font."""
     c = d.c
@@ -332,11 +550,17 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
     elif phase != "error" and not blocked:
         d.text(64, 524, "Your controls stay local until you connect.", 17, MUTED, limit=462)
 
-    # A single controller illustration doubles as the live input monitor.
+    # The diagram follows the output selected during pairing.
     c.save()
-    c.translate(567, 129)
-    c.scale(.977, .977)
-    _gamepad(d, state)
+    if output == "standard":
+        c.translate(567, 129)
+        c.scale(.977, .977)
+        _gamepad(d, state)
+    else:
+        c.translate(889, 144)
+        c.scale(.57, .57)
+        c.translate(-480, 0)
+        _steam_controller(d, state)
     c.restore()
     label = handheld_name + ("   /   Live input" if live else "")
     d.text(889, 557, label, 18, MUTED, center=True, bold=True, limit=588)

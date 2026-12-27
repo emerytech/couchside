@@ -8,6 +8,62 @@ from unittest.mock import Mock, patch
 from py_modules import launcher
 
 
+class DiagramTests(unittest.TestCase):
+    def test_saved_mode_selects_the_same_layout_idle_and_live(self):
+        for output, layout in (("steam", "_steam_controller"), ("standard", "_gamepad")):
+            for phase in ("idle", "live"):
+                canvas = Mock()
+                canvas.text_extents.return_value = (0,) * 6
+                state = dict(phase=phase, buttons=1)
+                with self.subTest(output=output, phase=phase), patch.object(launcher, layout) as draw:
+                    launcher._draw(canvas, 1280, 800, "box", state, handheld_name="Legion Go 2",
+                                   output=output)
+                    draw.assert_called_once()
+                    self.assertIs(draw.call_args.args[1], state)
+
+    def test_touch_marker_follows_the_correct_pad_and_inverts_y(self):
+        for side, touch in (("l", 0x02000000), ("r", 0x00200000)):
+            for clicking in (False, True):
+                canvas = Mock()
+                keys = touch | (touch << 1 if clicking else 0)
+                state = {"buttons": keys, side+"px": 16384, side+"py": 8192,
+                         side+"p_pressure": 32767}
+                launcher._steam_trackpad(canvas, state, "l" if side == "r" else "r")
+                canvas.circle.assert_not_called()
+                launcher._steam_trackpad(canvas, state, side)
+                tint = launcher.GREEN if clicking else launcher.BLUE
+                self.assertEqual(canvas.circle.call_args_list[0].args, (35,-17.5,21,None,tint,3))
+                self.assertEqual(canvas.circle.call_args.args, (35,-17.5,9,tint,launcher.DEEP,2))
+
+    def test_hidden_button_labels_follow_the_corresponding_control(self):
+        for name, value in (("LB",0x80000), ("RB",0x200), ("L4",0x20000), ("R4",0x80),
+                            ("L5",0x40000), ("R5",0x100), ("LT",0), ("RT",0)):
+            with self.subTest(name=name):
+                canvas = Mock()
+                state = dict(buttons=value, lt=128 if name=="LT" else 0, rt=64 if name=="RT" else 0)
+                launcher._steam_shell(canvas, state)
+                canvas.text.assert_called_once()
+                self.assertEqual(canvas.text.call_args.args[2], name)
+
+    @unittest.skipIf(launcher.cairo is None, "Real Cairo surface required")
+    def test_input_can_change_each_control_and_return_to_neutral(self):
+        cairo = launcher.cairo
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 640, 400)
+        context = cairo.Context(surface)
+        def render(**inputs):
+            launcher._draw(context, 640, 400, "box", dict(phase="live", **inputs),
+                           handheld_name="Steam Deck OLED")
+            surface.flush()
+            return bytes(surface.get_data())
+        neutral = render()
+        for bit in range(28):
+            with self.subTest(bit=bit):
+                self.assertNotEqual(neutral, render(buttons=1 << bit))
+        for axis in ("lx", "ly", "rx", "ry", "lt", "rt"):
+            self.assertNotEqual(neutral, render(**{axis: 127 if axis.endswith("t") else -24576}))
+        self.assertEqual(neutral, render())
+
+
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.handlers = {}
