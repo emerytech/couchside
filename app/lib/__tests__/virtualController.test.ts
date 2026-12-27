@@ -161,6 +161,14 @@ test('single-flight lock rejects duplicate taps and retires a request after a pa
   assert.equal(gate.begin(), null);
 });
 
+test('an inactive receiver that still starts at login can be disabled', async () => {
+  const client = controllerClient(undefined, second, async (_, body) => ({
+    ...checked, installed: true, autostart: !body,
+  }), () => true);
+  assert.equal(runningReceiver(await client.check()), 'managed');
+  await client.stop();
+});
+
 test('the authenticated receiver can be checked and disabled after a handheld is removed', async () => {
   const calls: (ControllerCommand | undefined)[] = [];
   const client = controllerClient(undefined, second, async (connection, command) => {

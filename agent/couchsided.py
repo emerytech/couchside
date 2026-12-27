@@ -12398,7 +12398,10 @@ def _vc_shortcut(home):
                 data = f.read(16 << 20)
         except OSError:
             continue
-        for entry in data.split(b"\x02appid\x00", MAX_SHORTCUTS + 1)[1:MAX_SHORTCUTS + 1]:
+        # Search beyond the general launcher list's display cap. Limit each
+        # field search to this record inside the bounded file.
+        for match in re.finditer(rb"\x02appid\x00", data):
+            entry = data[match.end():match.end()+1024].split(b"\x02appid\x00", 1)[0]
             if len(entry) < 4:
                 continue
             appid = struct.unpack_from("<I", entry)[0]
@@ -12470,6 +12473,7 @@ def _vc_action(req):
         raise _ControllerError("Unexpected link in the controller folders.")
     if req is None:
         return {"ok": True, "model": _vc_model(), "backend": _vc_backend(),
+                "autostart": (home / ".config/systemd/user/default.target.wants" / _VC_UNIT).is_symlink(),
                 "active": _vc_active(), "installed": (base / "phone_setup.py").is_file(),
                 "paired": (config / "peer.pem").is_file()}
     if req["action"] == "stop":
@@ -12492,7 +12496,9 @@ def _vc_action(req):
 
 
 def _vc_request(req):
-    if not _VC_LOCK.acquire(blocking=False):
+    # The app can race a read over hostname and cached IP. A simultaneous
+    # status request must not win that race with a spurious busy response.
+    if req is not None and not _VC_LOCK.acquire(blocking=False):
         return {"ok": False, "error": "Controller setup is busy. Retry shortly."}
     try:
         return _vc_action(req)
@@ -12501,7 +12507,8 @@ def _vc_request(req):
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
         return {"ok": False, "error": "Check the SteamOS session and controller installation, then retry."}
     finally:
-        _VC_LOCK.release()
+        if req is not None:
+            _VC_LOCK.release()
 
 
 def discover_steam_shortcuts():

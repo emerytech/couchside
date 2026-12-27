@@ -2690,7 +2690,9 @@ export const api = {
     if (!connIsPinned(settings) || !settings.token) throw new Error('Secure pairing required.');
     const timeoutMs = body?.action === 'prepare' ? 60000 : body?.action === 'pair' ? 30000 : 15000;
     return request(settings, '/api/virtual-controller', {
-      method: body ? 'POST' : 'GET', body, current, timeoutMs,
+      // Use the address that answered Check, even if a saved IP is stale.
+      // A write is sent once and always goes through the pinned connection.
+      method: body ? 'POST' : 'GET', body, current, timeoutMs, fastPath: !!body,
     });
   },
 

@@ -126,7 +126,7 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
         const result = await client.check();
         if (!current()) return;
         setChecked(result);
-        if (!handheld && result.receiver && runningReceiver(result) !== 'legacy') setFeedback({
+        if (!handheld && result.receiver && !result.receiver.autostart && runningReceiver(result) !== 'legacy') setFeedback({
           error: false, message: result.receiver.active ? 'Receiver is running.' : 'Receiver is off.',
         });
       } else if (task === 'enable' && checked?.receiver && backend && handheld) {
@@ -141,7 +141,7 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
         setProgress('Checking both devices…');
         await client.enable(checked, step => { if (current()) setProgress(step); });
         if (!current()) return;
-        setChecked({ ...checked, receiver: { ...checked.receiver, active: true, installed: true } });
+        setChecked({ ...checked, receiver: { ...checked.receiver, active: true, autostart: true, installed: true } });
         setEnabled(true);
         hapticSuccess();
       } else if (task === 'open' && enabled && handheld) {
@@ -170,7 +170,7 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
       // refuses a pairing. A fresh check is required before another setup.
       if (task !== 'open') {
         const previous = checked?.receiver;
-        setChecked(previous?.active && previous.installed
+        setChecked((previous?.active || previous?.autostart) && previous.installed
           ? { handheld: null, receiver: previous, issues: [] } : null);
         setEnabled(false);
       }
@@ -262,6 +262,9 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
         </Pressable>}
         {!busy && message ? <Text accessibilityLiveRegion="polite" style={feedback?.error || checked?.issues.length ? s.warning : s.detail}>{message}</Text> : null}
         {!busy && running === 'legacy' && <Text style={s.detail}>This receiver was set up separately. Select both devices and tap Enable controller once to manage it here.</Text>}
+        {!busy && running === 'managed' && checked?.receiver?.autostart && !enabled && <Text style={s.detail}>
+          {checked.receiver.active ? 'Receiver is running and starts at login.' : 'Receiver is stopped but still set to start at login. Disable it to turn off automatic startup.'}
+        </Text>}
         {busy ? <View style={s.notice} accessibilityLiveRegion="polite">
           <ActivityIndicator color={t.accent} />
           <Text style={[s.detail, s.grow]}>{progress}</Text>

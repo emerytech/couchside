@@ -1,5 +1,9 @@
-Keep your original Steam puck paired when you add an OpenPuck. In Advanced pairing, you can see which slots are in use, pick two empty slots and check both choices before saving. Each receiver and controller folds away separately to keep the list short.
+Play on a Steam Machine using your SteamOS handheld with Virtual Controller (Beta). Update the Couchside agent on both devices to 2.9.144 or later, pair each securely with your phone, then open Actions → Virtual Controller. Setup works in Game Mode without terminal commands or SSH.
 
-You can also check firmware, battery and signal, run a 10-second connection check, and see when a firmware flash finishes and the receiver reconnects.
+Couchside uses Steam Controller 2 when available and offers a standard gamepad otherwise. Tap Disconnect on the handheld or press View three times to get local controls back.
 
-Update the Couchside service on your Windows or Linux computer, including SteamOS. Turn on Utilities (advanced) under Setup → Prefs. Then open Actions → OpenPuck receiver → Advanced pairing. Connect the hardware to the computer and close Steam before pairing.
+Secure QR pairing checks the computer’s certificate before saving changes. We also fixed a crash when opening pairing links during the tour.
+
+Play now looks up missing game titles when you open it. Cover art loads more reliably, and layouts work better with larger text and landscape controls.
+
+Adding an OpenPuck? Advanced pairing lets you choose empty slots and keep your original Steam puck paired. You can also check firmware, battery and signal and run a ten-second connection test.

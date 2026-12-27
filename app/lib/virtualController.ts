@@ -17,6 +17,7 @@ type Status = {
   model: string | null;
   backend: Backend | null;
   active: boolean;
+  autostart: boolean;
   installed: boolean;
   paired: boolean;
 };
@@ -42,7 +43,7 @@ export function backendLabel(backend: Backend) {
 }
 
 export function runningReceiver(check: Check | null) {
-  if (!check?.receiver?.active) return null;
+  if (!check?.receiver?.active && !check?.receiver?.autostart) return null;
   return check.receiver.installed ? 'managed' : 'legacy';
 }
 
@@ -53,13 +54,14 @@ function object(value: unknown): value is Record<string, unknown> {
 }
 
 function status(r: Record<string, unknown>): Status {
-  const { model, backend, active, installed, paired } = r;
+  const { model, backend, active, autostart = false, installed, paired } = r;
   if ((model !== null && (typeof model !== 'string' || !model.trim())) ||
       (backend !== null && backend !== 'steam' && backend !== 'standard') ||
-      typeof active !== 'boolean' || typeof installed !== 'boolean' || typeof paired !== 'boolean') {
+      typeof active !== 'boolean' || typeof autostart !== 'boolean' ||
+      typeof installed !== 'boolean' || typeof paired !== 'boolean') {
     throw new Error('Unexpected controller status. Update Couchside on both devices and check again.');
   }
-  return { model, backend, active, installed, paired };
+  return { model, backend, active, autostart, installed, paired };
 }
 
 function publicCard(card: unknown): Card {

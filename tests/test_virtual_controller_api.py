@@ -115,7 +115,12 @@ class Api(unittest.TestCase):
     def test_status_never_installs_and_mock_never_runs(self):
         self.model.return_value = "Legion Go 2"
         self.assertEqual(self.request(), dict(ok=True, model="Legion Go 2", backend="standard",
-                                              active=False, installed=False, paired=False))
+                                              active=False, autostart=False, installed=False, paired=False))
+        wants = self.home / ".config/systemd/user/default.target.wants"
+        wants.mkdir(parents=True)
+        (wants / UNIT).symlink_to(wants.parent / UNIT)
+        with agent._VC_LOCK:
+            self.assertTrue(self.request()["autostart"])
         with patch.object(Handler, "mock", True):
             self.assertFalse(self.request(PREPARE)["ok"])
         self.stage.assert_not_called()
@@ -175,7 +180,7 @@ class Api(unittest.TestCase):
         vdf.write_bytes(wrong)
         self.assertFalse(self.request({"action": "open"})["ok"])
         self.launch.assert_not_called()
-        vdf.write_bytes(wrong + entry(47, self.base / "Wi-Fi%20Pad"))
+        vdf.write_bytes(wrong * (agent.MAX_SHORTCUTS + 1) + entry(47, self.base / "Wi-Fi%20Pad"))
         with patch.object(agent, "SS_FIRST_LAUNCH_GAP_S", 0):
             self.assertTrue(self.request({"action": "open"})["ok"])
             self.assertTrue(self.request({"action": "open"})["ok"])
