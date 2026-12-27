@@ -49,6 +49,7 @@ class ConsentTests(unittest.TestCase):
     def test_decline_and_no_local_approve(self):
         self.start()
         nonce = cs._ADDON_REQUEST['nonce']
+        self.assertEqual(cs.addon_decide('é',False)[1],403)
         self.assertEqual(cs.addon_decide(nonce, True)[1],403)
         self.assertTrue(cs.addon_paused())
         self.assertEqual(cs.addon_decide(nonce,False)[1],200)
@@ -150,10 +151,13 @@ class ConsentTests(unittest.TestCase):
         self.assertEqual(self.request(port,'POST','/api/addons/verify',{'pin':'123456'},False)[0],401)
         self.assertEqual(self.request(port,'POST','/api/addons/request',{'id':'ports','enabled':True})[0],202)
         pin=cs._ADDON_REQUEST['pin']
-        for path in ['/api/screen/frame','/ws/gamepad','/ws/screen','/ws/h264','/ws/webrtc']:
+        for path in ['/api/screen/frame','/ws/gamepad','/ws/screen','/ws/h264','/ws/webrtc','/air-mouse']:
             self.assertEqual(self.request(port,'GET',path)[0],423,path)
         self.assertEqual(self.request(port,'POST','/api/action',{})[0],423)
-        self.assertEqual(self.request(port,'GET','/api/ports')[0],200)
+        status, remote = self.request(port,'GET','/api/ports')
+        self.assertEqual(status,200)
+        self.assertNotIn('pin', json.loads(remote)['addon'])
+        self.assertNotIn('nonce', json.loads(remote)['addon'])
         status,data=self.request(port,'GET','/addons/confirm',host='remote.example')
         self.assertEqual(status,403);self.assertNotIn(pin.encode(),data)
         status,data=self.request(port,'GET','/addons/confirm')
@@ -162,5 +166,7 @@ class ConsentTests(unittest.TestCase):
         self.assertEqual(self.request(port,'POST','/api/addons/verify',{'pin':pin})[0],200)
         self.assertEqual(self.request(port,'GET','/api/screen/frame')[0],200)
         self.assertFalse(cs.addon_paused())
+        self.assertEqual(self.request(port,'GET','/air-mouse')[0],200)
+        self.assertIn(b'id="pin">------</div>', self.request(port,'GET','/addons/confirm')[1])
 
 if __name__=='__main__':unittest.main()

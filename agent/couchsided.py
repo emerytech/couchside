@@ -14296,7 +14296,7 @@ def addon_decide(nonce, approve, mock=False):
     with _ADDON_LOCK:
         status = addon_status(mock)
         req = _ADDON_REQUEST
-        if (status["state"] != "pending" or not isinstance(nonce, str)
+        if (status["state"] != "pending" or not isinstance(nonce, str) or not nonce.isascii()
                 or not hmac.compare_digest(nonce, req["nonce"]) or approve is not False):
             return {"error": "This confirmation is invalid or expired."}, 403
         req["state"] = "declined"
@@ -14450,9 +14450,9 @@ def _ports_read_job():
         return None
     with os.fdopen(fd) as f:
         job = json.loads(f.read(16385))
-    if (not isinstance(job, dict) or job.get("id") not in _PORTS_BY_ID
+    if (not isinstance(job, dict) or not isinstance(job.get("id"), str) or job["id"] not in _PORTS_BY_ID
             or job.get("mode") not in ("install", "uninstall")
-            or not re.fullmatch(r"[a-f0-9]{32}", str(job.get("job_id", "")))
+            or not isinstance(job.get("job_id"), str) or not re.fullmatch(r"[a-f0-9]{32}", job["job_id"])
             or type(job.get("started")) not in (int, float)
             or not isinstance(job.get("running"), bool)):
         raise ValueError("Invalid Ports job record; refusing a competing job")
@@ -14533,9 +14533,12 @@ def ports_catalog(mock=False):
 
 
 def ports_state(mock=False):
-    return {"ports": ports_catalog(mock), "allowed": _ADDON_MOCK_ENABLED if mock else _ports_allowed(),
+    # Older agents both lack executable pins and route uninstall as install.
+    # Expose the verified install/remove contract alongside the catalog.
+    addon = addon_status(mock)
+    return {"ports": ports_catalog(mock), "allowed": addon["enabled"], "verified_recipes": True,
             "install": None if mock else ports_install_status(),
-            "addon": addon_status(mock)}
+            "addon": addon}
 
 
 def _ports_download(asset, dest):
@@ -32298,7 +32301,7 @@ class Handler(BaseHTTPRequestHandler):
                 mode = "install" if path == "/api/ports/install" else "uninstall"
                 try:
                     req = json.loads(body.decode("utf-8")) if body else {}
-                    if not isinstance(req, dict):
+                    if not isinstance(req, dict) or set(req) != {"id"}:
                         raise ValueError
                     pid = req.get("id")
                 except (ValueError, UnicodeDecodeError):

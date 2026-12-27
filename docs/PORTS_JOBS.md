@@ -70,8 +70,10 @@ A temporary connection failure preserves known status, shows reconnect feedback,
 and disables mutation controls. Old-agent 404/null hides the Setup entry; it is
 separate from an offline/error state. A pending confirmation is rejected if the
 selected box changes before confirmation. All rows are blocked while any job or
-uncertain recovery is active. Optional new job fields remain additive for older
-clients and agents.
+uncertain recovery is active. The agent advertises `verified_recipes: true` in
+`GET /api/ports`. Older clients can ignore it. The new app lets people browse
+older catalogs but requires an agent update before installing or removing.
+Earlier agents may run unverified scripts and route a removal to the installer.
 
 ## Validation and remaining acceptance
 
@@ -97,6 +99,7 @@ no engine: each installation is explicitly requested from the catalog later.
 Unattended updates neither enable Ports nor record a decline. Existing enabled
 or declined choices are preserved; `couchside allow-ports off` also records the
 choice so upgrades do not ask again. `on` clears that stamp after confirmation.
+Removing Couchside clears the permission, leaving installed ports and saves alone.
 
 ## App-requested add-on approval
 

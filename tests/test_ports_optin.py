@@ -16,12 +16,14 @@ class PortsOptin(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        self.choice = self.root / '.local/state/couchside/addons/ports.json'
+        self.choice.parent.mkdir(parents=True)
         cli = self.root / 'cli'
         cli.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$QA_ROOT/calls"\nexit "${QA_CLI_RC:-0}"\n')
         cli.chmod(0o755)
 
     def run_offer(self, **values):
-        env = dict(os.environ, QA_ROOT=str(self.root), QA_TTY='1', QA_STEAM='1', QA_YES='0')
+        env = dict(os.environ, HOME=str(self.root), QA_ROOT=str(self.root), QA_TTY='1', QA_STEAM='1', QA_YES='0')
         env.update(values)
         script = '''
 set -e
@@ -57,6 +59,57 @@ sudo() {
             self.run_offer(QA_YES='1')
             self.assertFalse((self.root / 'asked').exists())
             self.assertTrue(marker.exists()); marker.unlink()
+
+    def test_app_choice_skips_offer_and_uninstall_clears_only_consent_and_log(self):
+        sentinel = self.choice.with_name('keep.json')
+        sentinel.touch()
+        for choice in ('true', 'false'):
+            self.choice.write_text('{"enabled":' + choice + '}')
+            self.run_offer(QA_YES='1')
+            self.assertFalse((self.root / 'asked').exists())
+            self.assertTrue(self.choice.exists())
+        cleanup = next(line for line in SOURCE.splitlines()
+                       if line.strip().startswith('rm -f "${HOME}/.cache/couchside/ports-install.log"'))
+        subprocess.run(['bash', '-c', cleanup], env=dict(os.environ, HOME=str(self.root)), check=True)
+        self.assertFalse(self.choice.exists())
+        self.assertTrue(sentinel.exists())
+
+    def run_cli(self, verb, deny=False):
+        # Exercise only the shipped allow-ports case, using a fake sudo and fake /etc.
+        block = SOURCE.split('\n  allow-ports)\n', 1)[1].split('\n    ;;\n', 1)[0]
+        block = block.replace('/etc/couchside', '$HOME/markers')
+        script = '''
+set -u
+confirm_tty() { return 0; }
+sudo() {
+  [ "$QA_DENY" = 0 ] || return 1
+  if [ "$1" = install ]; then cp "${8}" "${9}"; else "$@"; fi
+}
+''' + block
+        return subprocess.run(['bash', '-c', script, 'cli', 'allow-ports', verb],
+                              env=dict(os.environ, HOME=str(self.root), QA_DENY=str(int(deny))),
+                              capture_output=True, text=True)
+
+    def test_cli_on_off_override_an_app_choice_and_status_matches_it(self):
+        self.choice.write_text('{"enabled":false}')
+        result = self.run_cli('on')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.choice.exists())
+        self.assertIn('app: on', self.run_cli('status').stdout)
+        self.choice.write_text('{"enabled":false}')
+        self.assertIn('app: off', self.run_cli('status').stdout)
+        self.choice.write_text('{"enabled":true}')
+        self.assertEqual(self.run_cli('off').returncode, 0)
+        self.assertFalse(self.choice.exists())
+        self.assertIn('app: off', self.run_cli('status').stdout)
+
+    def test_cli_failure_preserves_app_choice_and_never_reports_success(self):
+        self.choice.write_text('{"enabled":false}')
+        for verb in ('on', 'off'):
+            result = self.run_cli(verb, deny=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn('Port installs from the app:', result.stdout)
+            self.assertTrue(self.choice.exists())
 
     def test_decline_is_remembered(self):
         self.run_offer()

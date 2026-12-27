@@ -628,10 +628,10 @@ if [ "$UNINSTALL" -eq 1 ]; then
                /run/couchside/decky-loader.result
     rm -rf "${HOME}/.cache/couchside/decky-icons" "${HOME}/.cache/couchside/decky-job.json"
     note "removed the Decky Loader manager (wrapper, unit template, opt-in); Decky Loader itself is untouched"
-    # Couchside-Ports opt-in marker + install transcript. Installed ports
+    # Couchside-Ports opt-in markers, app choice and install transcript. Installed ports
     # (~/Applications/...) are left in place — each has its own uninstaller.
     sudo rm -f /etc/couchside/allow-ports /etc/couchside/ports-optin-declined 2>/dev/null || true
-    rm -f "${HOME}/.cache/couchside/ports-install.log"
+    rm -f "${HOME}/.cache/couchside/ports-install.log" "${HOME}/.local/state/couchside/addons/ports.json"
     sudo rm -rf /run/couchside
     # The block above runs after the earlier daemon-reload, so reload again or
     # systemd keeps ghost helper units until the next boot.
@@ -2707,14 +2707,12 @@ GRANT
   allow-ports)
     # OPT-IN: let the phone app install / remove Couchside-Ports (game ports
     # from the frozen catalogue the agent ships). OFF by default and set HERE on
-    # the box, or approved through the local add-on confirmation page. UNLIKE allow-decky this
-    # touches NO root: ports install as the desktop user (~/Applications + user
-    # Steam shortcuts), so the only artefact is a marker file whose existence IS
-    # the consent. The agent only runs a fixed recipe after every executable
-    # passes its pinned size and SHA-256 checks; a port ships the engine only and the player always
-    # supplies their own game dump — no game data is ever downloaded.
+    # the box, or approved through the app with a PIN from the local screen.
+    # The CLI updates the system marker before clearing the user's app choice.
+    # Recipes run as the desktop user only after verifying all executable pins.
     PORTS_MARKER="/etc/couchside/allow-ports"
     PORTS_DECLINED="/etc/couchside/ports-optin-declined"
+    PORTS_CHOICE="$HOME/.local/state/couchside/addons/ports.json"
     case "${2:-}" in
       on)
         echo "Game Ports is Beta / experimental. Enabling it downloads no games."
@@ -2731,24 +2729,33 @@ GRANT
         confirm_tty 'Enable? [y/N]'; rc=$?
         [ "$rc" -eq 2 ] && exit 1
         [ "$rc" -eq 0 ] || { echo "Cancelled."; exit 0; }
-        sudo mkdir -p /etc/couchside
-        tmpf="$(mktemp)"
+        sudo mkdir -p /etc/couchside || exit 1
+        tmpf="$(mktemp)" || exit 1
         printf '# Written by `couchside allow-ports on`. While this file exists the Couchside\n# app may install/remove game ports (engine-only) from the agent catalogue.\n# Remove with: couchside allow-ports off\n' > "$tmpf"
-        sudo install -m 0644 -o root -g root "$tmpf" "$PORTS_MARKER"
+        sudo install -m 0644 -o root -g root "$tmpf" "$PORTS_MARKER" || { rm -f "$tmpf"; exit 1; }
         rm -f "$tmpf"
-        sudo rm -f "$PORTS_DECLINED"
-        rm -f "$HOME/.local/state/couchside/addons/ports.json"
+        sudo rm -f "$PORTS_DECLINED" || exit 1
+        rm -f "$PORTS_CHOICE" || exit 1
         echo "Port installs from the app: on"
         ;;
       off)
-        sudo rm -f "$PORTS_MARKER"
-        sudo mkdir -p /etc/couchside
-        sudo touch "$PORTS_DECLINED"
-        rm -f "$HOME/.local/state/couchside/addons/ports.json"
+        sudo rm -f "$PORTS_MARKER" || exit 1
+        rm -f "$PORTS_CHOICE" || exit 1
+        sudo mkdir -p /etc/couchside || exit 1
+        sudo touch "$PORTS_DECLINED" || exit 1
         echo "Port installs from the app: off"
         ;;
       ""|status)
-        if python3 -c 'import json,os,sys; p=os.path.expanduser("~/.local/state/couchside/addons/ports.json"); sys.exit(0 if (json.load(open(p)).get("enabled") is True if os.path.exists(p) else os.path.exists("/etc/couchside/allow-ports")) else 1)' 2>/dev/null; then
+        if python3 - "$PORTS_CHOICE" "$PORTS_MARKER" 2>/dev/null <<'PYPORTS'
+import json, os, sys
+try:
+    with open(sys.argv[1]) as choice:
+        enabled = json.load(choice).get("enabled") is True
+except FileNotFoundError:
+    enabled = os.path.exists(sys.argv[2])
+sys.exit(0 if enabled else 1)
+PYPORTS
+        then
           echo "Port installs from the app: on"
         else
           echo "Port installs from the app: off"

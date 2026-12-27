@@ -2675,7 +2675,9 @@ export type AddonApproval = {
 export type PortsState = {
   ports: Port[];
   addon?: AddonApproval;
-  /** The on-box opt-in (`couchside allow-ports on`) is set — installs are allowed. */
+  /** Older agents do not verify recipes and can misroute a remove as an install. */
+  verified_recipes?: boolean;
+  /** The computer owner opted in via the CLI or local PIN. */
   allowed: boolean;
   install: PortInstallJob | null;
 };
@@ -2814,13 +2816,6 @@ export const api = {
     return probeOrNull(request<PortsState>(settings, '/api/ports'));
   },
 
-  /**
-   * Start a verified fixed-recipe job on the box. The worker is independent of
-   * the agent and downloads/verifies in the background. A POST timeout is
-   * ambiguous; reconcile api.ports() instead of automatically retrying a POST.
-   * 403 `needs_optin` until the owner runs `couchside allow-ports on`; the port
-   * ships the engine only, so the player still supplies their own game dump.
-   */
   verifyAddon(settings: ConnSettings, pin: string): Promise<AddonApproval> {
     return request<AddonApproval>(settings, '/api/addons/verify', {
       method: 'POST', body: { pin },
@@ -2833,6 +2828,7 @@ export const api = {
     });
   },
 
+  /** A POST timeout is ambiguous. Reconcile via api.ports() without replaying. */
   installPort(settings: ConnSettings, id: string): Promise<PortActionResult> {
     return request<PortActionResult>(
       settings, '/api/ports/install', { method: 'POST', body: { id }, timeoutMs: 60000 });

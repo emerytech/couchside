@@ -10,7 +10,7 @@
  * redistributable, game dumps are ALWAYS the player's own — a port that needs
  * them says so and the UI surfaces that step from this one place.
  */
-import type { Port, PortActionResult, PortInstallJob } from './api';
+import type { Port, PortActionResult, PortInstallJob, PortsState } from './api';
 
 export type Tone = 'good' | 'action' | 'idle' | 'warn';
 
@@ -44,12 +44,14 @@ export function anyPortJobActive(job: PortInstallJob | null | undefined): boolea
   return !!job && job.running;
 }
 
-/**
- * The button on a port row. While a job for it runs -> the busy verb (disabled).
- * Installed -> Play lives in Steam, so the row offers Remove. Not installed ->
- * Install. Opt-in is handled separately (a hint, not a disabled button) so the
- * owner learns the one command instead of staring at a dead control.
- */
+/** Earlier agents run unpinned scripts and can dispatch Remove as Install.
+ * Keep their catalogs browsable but send mutations only to verified agents. */
+export function portActionsAllowed(state: PortsState | null): boolean {
+  return state?.verified_recipes === true && state.allowed === true &&
+    !state.addon?.remote_paused && !state.install?.running && !state.install?.recovery_pending;
+}
+
+/** Compute the port-specific label. The catalog-level permission gate is separate. */
 export function portButton(
   port: Pick<Port, 'id' | 'installed'>,
   job: PortInstallJob | null | undefined,
@@ -161,7 +163,7 @@ export function uninstallConfirmCopy(port: Pick<Port, 'name'>): {
 export function addonApprovalCopy(state: string | undefined): string | null {
   switch (state) {
     case 'preparing': return 'Pausing remote viewing and input before showing the PIN…';
-    case 'pending': return 'Read the six-digit PIN on your computer’s display and enter it below. Remote viewing and input resume automatically after confirmation or expiry.';
+    case 'pending': return 'Enter the six-digit PIN shown on your computer. Remote viewing and input resume automatically after confirmation or expiry.';
     case 'locked': return 'Too many incorrect attempts. Nothing changed. Remote viewing and input are available again.';
     case 'approved': return 'Your computer saved the add-on setting. Remote viewing and input are available again.';
     case 'declined': return 'Declined on the computer. Nothing changed. Remote viewing and input are available again.';

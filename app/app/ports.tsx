@@ -13,9 +13,8 @@ import { withForeverUnlock } from '@/components/Gated';
  * Every install/uninstall is a JOB: the POST returns once the box has staged it,
  * and this screen polls GET /api/ports every 2 s while `install.running` so
  * "Installing…" resolves to Installed/Failed on its own; a client timeout is
- * never reported as a failure. Install is OFF until the owner runs
- * `couchside allow-ports on` on the box — until then a 403 surfaces that exact
- * command rather than a dead button. Portrait-locked like every screen but Pad.
+ * never reported as a failure. Install and removal require a verified-recipe
+ * agent and local approval by PIN or CLI.
  */
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Stack, router } from 'expo-router';
@@ -32,7 +31,7 @@ import { api, hostKey, type Port } from '@/lib/api';
 import { hapticLight, hapticSuccess, hapticWarning } from '@/lib/haptics';
 import {
   addonApprovalCopy, installConfirmCopy, PORTS_LEGAL_LINE, PORTS_OPTIN_CMD, portActionError,
-  portButton, portJobCopy, uninstallConfirmCopy,
+  portActionsAllowed, portButton, portJobCopy, uninstallConfirmCopy,
 } from '@/lib/ports';
 import { useSettings } from '@/lib/SettingsContext';
 import { mono, useTheme, useThemedStyles, type Palette } from '@/lib/theme';
@@ -62,11 +61,15 @@ function PortsScreen() {
   const state = usePorts(settings);
   const live = state.data;
   const ports = live?.ports ?? [];
-  const allowed = live?.allowed ?? true;
+  const allowed = live?.allowed === true;
+  const canAct = !state.error && portActionsAllowed(live);
+  useEffect(() => {
+    if (live?.addon?.state !== 'pending') setPin('');
+  }, [live?.addon?.state]);
   const activeJob = live?.install ?? null;
 
   const requestAddon = async () => {
-    if (!live?.addon || requesting || live.addon.state === 'pending') return;
+    if (!live?.addon || requesting || live.addon.remote_paused || state.error) return;
     setRequesting(true);
     setPin('');
     setNote(null);
@@ -112,6 +115,14 @@ function PortsScreen() {
       hapticLight();
       setNote({ tone: 'info', msg: mode === 'install' ? `Starting ${port.name}…` : `Removing ${port.name}…` });
       try {
+        // The selected agent or job may have changed while confirmation was open.
+        const latest = await api.ports(settings);
+        if (currentKey.current !== key) return;
+        const row = latest?.ports.find((p) => p.id === port.id);
+        if (!portActionsAllowed(latest) || !row || row.installed !== port.installed) {
+          setNote({ tone: 'info', msg: 'The box status changed. Review the updated catalog before trying again.' });
+          return;
+        }
         const r = mode === 'install'
           ? await api.installPort(settings, port.id)
           : await api.uninstallPort(settings, port.id);
@@ -124,12 +135,12 @@ function PortsScreen() {
         }
         hapticSuccess();
         setNote(null);
-        state.refresh();
-
       } catch (e) {
         if (currentKey.current !== key) return;
         hapticWarning();
         setNote({ tone: 'err', msg: e instanceof Error ? e.message : 'Could not reach the box.' });
+      } finally {
+        if (currentKey.current === key) state.refresh();
       }
     },
     [confirm, settings, state, key],
@@ -181,13 +192,13 @@ function PortsScreen() {
         <View style={styles.actionRow}>
           <Pressable
             onPress={() => btn.action && act(item, btn.action)}
-            disabled={btn.busy || !btn.action || !!state.error}
+            disabled={!canAct || !btn.action}
             accessibilityRole="button"
             accessibilityLabel={`${btn.label} ${item.name}`}
             style={({ pressed }) => [
               styles.btn,
               btn.action === 'uninstall' ? styles.btnDanger : styles.btnPrimary,
-              (btn.busy || !btn.action || !!state.error) && styles.btnDisabled,
+              (!canAct || !btn.action) && styles.btnDisabled,
               pressed && styles.pressed,
             ]}>
             {btn.busy ? <ActivityIndicator size="small" color={t.onAccent} /> : null}
@@ -243,7 +254,11 @@ function PortsScreen() {
               <Text style={styles.legal}>Experimental feature. Compatibility and setup vary by port.</Text>
               <Text style={styles.legal}>{PORTS_LEGAL_LINE}</Text>
 
-              {live?.addon?.supported ? (
+              {live && live.verified_recipes !== true ? (
+                <View style={[styles.banner, styles.bannerInfo]}>
+                  <Text style={styles.bannerText}>Update the Couchside agent on this computer to install or remove ports with verified downloads.</Text>
+                </View>
+              ) : live?.addon?.supported ? (
                 <View style={[styles.banner, styles.bannerInfo]}>
                   <Text style={styles.cardTitle}>Game Ports add-on · {allowed ? 'Enabled' : 'Off'}</Text>
                   <Text style={styles.bannerText}>Optional · Beta / experimental. Enabling downloads nothing. Changes require approval on this computer. Disabling keeps your games and saves.</Text>
@@ -277,7 +292,7 @@ function PortsScreen() {
                   ) : null}
                   {addonApprovalCopy(live.addon.state) ? <Text accessibilityLiveRegion="polite" style={styles.bannerText}>{addonApprovalCopy(live.addon.state)}</Text> : null}
                 </View>
-              ) : !allowed ? (
+              ) : live && !allowed ? (
                 <View style={[styles.banner, styles.bannerInfo]}>
                   <Text style={styles.bannerText}>
                     Port installs are off on this box. Enable them on the box, then try again:

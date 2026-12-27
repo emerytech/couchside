@@ -45,6 +45,7 @@ class PortsTests(unittest.TestCase):
         self.marker = self.root / 'allow-ports'
         self.marker.touch()
         self.patches = patch.multiple(cs, _PORTS_STATE_DIR=str(self.state),
+                                     _ADDON_CHOICE=str(self.root / 'choice.json'),
                                      PORTS_INSTALL_LOG=str(self.log), _PORTS_MARKER=str(self.marker))
         self.patches.start()
         self.addCleanup(self.patches.stop)
@@ -83,7 +84,10 @@ class PortsTests(unittest.TestCase):
                 self.assertEqual(self.request(port,method,path,{'id':BB},token=None)[0],401)
             self.assertEqual(self.request(port,'POST','/api/ports/install',{'id':'unknown'})[0],404)
             self.assertEqual(self.request(port,'POST','/api/ports/install',[])[0],400)
-            self.assertEqual(self.request(port,'GET','/api/ports')[1]['ports'][0]['id'],BB)
+            self.assertEqual(self.request(port,'POST','/api/ports/install',{'id':BB, 'url':'unexpected'})[0],400)
+            catalog = self.request(port,'GET','/api/ports')[1]
+            self.assertEqual(catalog['ports'][0]['id'],BB)
+            self.assertIs(catalog['verified_recipes'], True)
 
     def test_mock_runs_nothing(self):
         port = self.server()
@@ -154,10 +158,11 @@ class PortsTests(unittest.TestCase):
 
     def test_corrupt_state_refuses_new_job(self):
         cs._ports_dir()
-        (self.state/'job.json').write_text('{')
-        self.assertTrue(cs.ports_install_status()['recovery_pending'])
-        with patch.object(cs.subprocess,'run',side_effect=AssertionError('spawned')):
-            self.assertEqual(cs.ports_run(BB,'install')[1],503)
+        for raw in ('{', json.dumps(self.job(id=[])), json.dumps(self.job(job_id=int('1'*32)))):
+            (self.state/'job.json').write_text(raw)
+            self.assertTrue(cs.ports_install_status()['recovery_pending'])
+            with patch.object(cs.subprocess,'run',side_effect=AssertionError('spawned')):
+                self.assertEqual(cs.ports_run(BB,'install')[1],503)
 
     def test_terminal_status_survives_restart(self):
         self.job(running=False,ok=True,exit_code=0,finished=int(time.time()),phase='complete')
@@ -226,6 +231,7 @@ class PortsTests(unittest.TestCase):
         code='''import importlib.util,sys,time
 s=importlib.util.spec_from_file_location('cs',sys.argv[1]);c=importlib.util.module_from_spec(s);s.loader.exec_module(c)
 c._PORTS_STATE_DIR=sys.argv[2];c.PORTS_INSTALL_LOG=sys.argv[3];c._PORTS_MARKER=sys.argv[4]
+c._ADDON_CHOICE=sys.argv[4]+'.json'
 def recipe(*a):
  print('fixture-running',flush=True);time.sleep(1.5);return 0
 c._ports_run_recipe=recipe
@@ -290,6 +296,7 @@ sys.exit(c._ports_worker('a'*32))
         code="""import importlib.util,sys,time
 s=importlib.util.spec_from_file_location('cs',sys.argv[1]);c=importlib.util.module_from_spec(s);s.loader.exec_module(c)
 c._PORTS_STATE_DIR=sys.argv[2];c.PORTS_INSTALL_LOG=sys.argv[3];c._PORTS_MARKER=sys.argv[4]
+c._ADDON_CHOICE=sys.argv[4]+'.json'
 def recipe(*a):
  print('fixture-running',flush=True);time.sleep(60);return 0
 c._ports_run_recipe=recipe

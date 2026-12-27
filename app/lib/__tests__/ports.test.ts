@@ -11,7 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  PORTS_OPTIN_CMD, portActionError, portButton, portJobActive, anyPortJobActive,
+  PORTS_OPTIN_CMD, portActionError, portActionsAllowed, portButton, portJobActive, anyPortJobActive,
   portJobCopy, portMatchesPlatform, installConfirmCopy, uninstallConfirmCopy,
 } from '../ports.ts';
 import type { PortInstallJob } from '../api';
@@ -32,6 +32,22 @@ function job(over: Partial<PortInstallJob> = {}): PortInstallJob {
     user_files_prompt: BB.user_files_prompt, lines: [], ...over,
   };
 }
+
+test('port actions require verified recipes, approval and an idle agent', () => {
+  const old = { ports: [], allowed: true, install: null };
+  const ready = { ...old, verified_recipes: true };
+  assert.equal(portActionsAllowed(null), false);
+  assert.equal(portActionsAllowed(old), false);
+  assert.equal(portActionsAllowed({ ...ready, allowed: false }), false);
+  assert.equal(portActionsAllowed({ ...ready, verified_recipes: false }), false);
+  assert.equal(portActionsAllowed({ ...ready, install: job() }), false);
+  assert.equal(portActionsAllowed({ ...ready, install: job({ running: false, recovery_pending: true }) }), false);
+  assert.equal(portActionsAllowed({ ...ready, addon: {
+    state: 'pending', supported: true, enabled: true, requested_enabled: false,
+    remote_paused: true, expires_in: 20, attempts_remaining: 5,
+  } }), false);
+  assert.equal(portActionsAllowed(ready), true);
+});
 
 test('platform match: known platform filters, unknown shows', () => {
   assert.equal(portMatchesPlatform(BB, 'steamos'), true);
