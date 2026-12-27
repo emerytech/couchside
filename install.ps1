@@ -51,7 +51,11 @@ param(
                              # arbitrary shell). Default OFF (least privilege).
     [switch]$NoElevated,     # explicitly non-elevated; suppresses the interactive
                              # prompt (for scripted/unattended installs)
-    [string]$Ref = 'main',   # git ref to download the agent from
+    # Ref is interpolated into the elevated command. Only allow simple branch,
+    # tag and commit names, never whitespace or PowerShell expressions.
+    [ValidateNotNullOrEmpty()]
+    [ValidatePattern('\A(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./+-]*\z')]
+    [string]$Ref = 'main',   # explicit developer override (unsigned)
     [switch]$FromInstaller   # set by CouchsideSetup.exe: the elevated relaunch must
                              # WAIT (so the installer's Exec() tracks the real
                              # install) and must NOT keep a -NoExit window open
@@ -104,7 +108,9 @@ if (-not (Test-Admin)) {
     if ($Elevated)       { $fwd += '-Elevated' }
     if ($NoElevated)     { $fwd += '-NoElevated' }
     if ($FromInstaller)  { $fwd += '-FromInstaller' }
-    $fwd += "-Port $Port"; $fwd += "-Ref $Ref"
+    $fwd += "-Port $Port"
+    # Forwarding the default Ref would turn the elevated child into a raw dev install.
+    if (-not $UseRelease) { $fwd += "-Ref $Ref" }
     # A human running this directly wants -NoExit so the elevated window stays up to
     # read. The Inno installer wants the opposite: no leftover window, AND the outer
     # (non-elevated) process must block on the elevated child so its Exec() sees real
@@ -299,7 +305,6 @@ function Find-Local {
     return $null
 }
 
-Stop-AgentTask
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 
@@ -308,6 +313,9 @@ $localPy  = Find-Local @('couchsided-win.py','agent\win\couchsided-win.py')
 $localQr  = Find-Local @('qr.py','agent\qr.py','..\qr.py','agent\win\qr.py')
 $localTray = Find-Local @('couchside-tray.pyw','agent\win\couchside-tray.pyw')
 $localDll = Find-Local @('ViGEmClient.dll','agent\win\ViGEmClient.dll')
+
+# A release download must pass verification before we interrupt a running agent.
+if ($localExe -or $localPy -or -not $UseRelease) { Stop-AgentTask }
 
 if ($localExe) {
     # Prebuilt exe: no Python needed.
@@ -331,7 +339,7 @@ else {
     # TLS certificate creation is bundled in the exe, but Python installs need
     # the same reviewed PyCA dependency. Never silently claim HTTPS is ready.
     $consolePy = Join-Path (Split-Path $pyPath) 'python.exe'
-    & $consolePy -m pip install --only-binary=:all: 'cryptography==46.0.7'
+    & $consolePy -I -m pip install --only-binary=:all: 'cryptography==46.0.7'
     if ($LASTEXITCODE -ne 0) { throw 'HTTPS dependency installation failed; existing task/config retained.' }
 
 
@@ -344,60 +352,148 @@ else {
         Write-Host 'Downloading signed agent from the latest release ...'
         $tmp = (New-Item -ItemType Directory -Force -Path (Join-Path $env:TEMP ("couchside-dl-" + [guid]::NewGuid().ToString('N')))).FullName
         try {
-            $required = @('couchsided-win.py','qr.py')
-            $optional = @('couchside-tray.pyw')
-            foreach ($a in ($required + $optional)) {
+            # All three run on the computer. Never reuse a stale tray
+            # after a missing or invalid download.
+            $required = @('couchsided-win.py','qr.py','couchside-tray.pyw')
+            foreach ($a in ($required + @('SHA256SUMS','SHA256SUMS.sig'))) {
                 try { Invoke-WebRequest -UseBasicParsing "$ReleaseBase/$a" -OutFile (Join-Path $tmp $a) }
-                catch { if ($required -contains $a) { throw "Could not download $a from the release: $_" } }
+                catch { throw "Could not download $a from the release. Existing installation retained. $_" }
             }
-            Invoke-WebRequest -UseBasicParsing "$ReleaseBase/SHA256SUMS" -OutFile (Join-Path $tmp 'SHA256SUMS')
-            $sigPath = Join-Path $tmp 'SHA256SUMS.sig'
-            $haveSig = $true
-            try { Invoke-WebRequest -UseBasicParsing "$ReleaseBase/SHA256SUMS.sig" -OutFile $sigPath } catch { $haveSig = $false }
 
-            # (1) AUTHENTICITY: verify the Ed25519 signature over SHA256SUMS when an
-            # openssl that supports it is on PATH. Present-but-invalid => abort. No
-            # openssl => fall back to checksum-only (integrity, not authenticity),
-            # mirroring install.sh's verify_release_sig contract.
-            $sigResult = 'unavailable'
-            $openssl = Get-Command openssl -ErrorAction SilentlyContinue
-            if ($haveSig -and $openssl) {
-                foreach ($pem in $ReleasePubKeys) {
-                    $pub = Join-Path $tmp 'relpub.pem'
-                    Set-Content -Path $pub -Value $pem -Encoding ascii
-                    & $openssl.Source pkeyutl -verify -pubin -inkey $pub -rawin -in (Join-Path $tmp 'SHA256SUMS') -sigfile $sigPath *> $null
-                    if ($LASTEXITCODE -eq 0) { $sigResult = 'ok'; break }
-                    $sigResult = 'bad'
+            # Use the same PyCA package installed for HTTPS. Isolate imports from
+            # the current directory, PYTHONPATH and user site. The only public
+            # keys accepted are those in this installer, never from the feed.
+            $verifyRelease = @'
+import base64
+import hashlib
+import sys
+from pathlib import Path
+
+def fail(reason):
+    print(reason)
+    raise SystemExit(1)
+
+try:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+except ImportError:
+    fail('Python cryptography verifier unavailable. Repair the Python installation and retry.')
+
+root = Path(sys.argv[1])
+manifest = (root / 'SHA256SUMS').read_bytes()
+signature = (root / 'SHA256SUMS.sig').read_bytes()
+for pem in sys.argv[3:]:
+    key = load_pem_public_key(pem.encode('ascii'))
+    if not isinstance(key, Ed25519PublicKey):
+        continue
+    try:
+        key.verify(signature, manifest)
+    except InvalidSignature:
+        continue
+    break
+else:
+    fail('Release signature INVALID.')
+
+# Verify and compile the staged files without importing or running their code.
+# Return the exact bytes checked, never a path for the elevated parent to reopen.
+payloads = []
+lines = manifest.decode('utf-8').splitlines()
+for name in sys.argv[2].split(','):
+    data = (root / name).read_bytes()
+    hashes = [line[:64].lower() for line in lines
+              if line[64:] in ('  ' + name, ' *' + name)]
+    if hashes != [hashlib.sha256(data).hexdigest()]:
+        fail(name + ' checksum mismatch or missing/duplicate manifest entry.')
+    try:
+        compile(data, name, 'exec')
+    except (SyntaxError, ValueError):
+        fail(name + ' failed to compile.')
+    payloads.append(base64.b64encode(data).decode('ascii'))
+print('verified', *payloads, sep='\n')
+'@
+            $result = @(& $consolePy -I -B -c $verifyRelease $tmp ($required -join ',') @ReleasePubKeys)
+            if ($LASTEXITCODE -ne 0 -or $result.Count -ne (1 + $required.Count) -or $result[0] -cne 'verified') {
+                throw "Release verification failed. Existing installation retained. $($result[0])"
+            }
+            Write-Host 'Release signature: verified (maintainer offline key).'
+
+            # Stage on the installation volume before stopping the old task.
+            # ReplaceFile keeps each previous file alongside the staged bytes.
+            $stage = (New-Item -ItemType Directory -Path (Join-Path $InstallDir ('.update-' + [guid]::NewGuid().ToString('N')))).FullName
+            $preserveStage = $false
+            try {
+                $files = foreach ($i in 0..($required.Count - 1)) {
+                    $name = $required[$i]
+                    $path = Join-Path $InstallDir $name
+                    $next = Join-Path $stage $name
+                    [IO.File]::WriteAllBytes($next, [Convert]::FromBase64String($result[$i + 1]))
+                    $prior = if ([IO.File]::Exists($path)) {
+                        [Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
+                    }
+                    [pscustomobject]@{
+                        Path = $path
+                        Next = $next
+                        Backup = "$next.old"
+                        Prior = $prior
+                        Verified = $result[$i + 1]
+                        Created = $false
+                    }
                 }
+                $wasRunning = (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running'
+                $applied = [Collections.Stack]::new()
+                try {
+                    Stop-AgentTask
+                    foreach ($file in $files) {
+                        # Record the attempt first. ReplaceFile can move the original
+                        # to its backup even if the final rename fails.
+                        $applied.Push($file)
+                        if ($null -ne $file.Prior) {
+                            [IO.File]::Replace($file.Next, $file.Path, $file.Backup)
+                        } else {
+                            [IO.File]::Move($file.Next, $file.Path)
+                            $file.Created = $true
+                        }
+                    }
+                    foreach ($file in $files) {
+                        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file.Path)) -cne $file.Verified) {
+                            throw "Installed file differs from the verified release: $($file.Path)"
+                        }
+                    }
+                } catch {
+                    $failure = $_
+                    $restoreErrors = @()
+                    foreach ($file in $applied) {
+                        try {
+                            if ($file.Created) {
+                                [IO.File]::Delete($file.Path)
+                            } elseif ($null -ne $file.Prior -and [IO.File]::Exists($file.Backup)) {
+                                if ([IO.File]::Exists($file.Path)) {
+                                    [IO.File]::Replace($file.Backup, $file.Path, "$($file.Next).failed")
+                                } else {
+                                    [IO.File]::Move($file.Backup, $file.Path)
+                                }
+                            }
+                            # Never restart a partially restored release.
+                            $restored = if ([IO.File]::Exists($file.Path)) {
+                                [Convert]::ToBase64String([IO.File]::ReadAllBytes($file.Path))
+                            }
+                            if ($restored -cne $file.Prior) { throw "Could not restore $($file.Path)" }
+                        } catch { $restoreErrors += $_.Exception.Message }
+                    }
+                    if ($restoreErrors) {
+                        $preserveStage = $true
+                        throw "Agent update failed ($failure). Incomplete rollback. Task left stopped. Recovery files: $stage. $restoreErrors"
+                    }
+                    if ($wasRunning) {
+                        try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop }
+                        catch { throw "Agent files restored after $failure but task restart failed: $_" }
+                    }
+                    throw $failure
+                }
+            } finally {
+                if (-not $preserveStage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
             }
-            if ($sigResult -eq 'bad') {
-                throw 'Release signature INVALID - refusing to install (possible tampering).'
-            } elseif ($sigResult -eq 'ok') {
-                Write-Host 'Release signature: verified (maintainer offline key).'
-            } else {
-                Write-Warning 'Cannot verify the release signature (openssl not found or no .sig); using checksum-only integrity. Install openssl for full authenticity verification.'
-            }
-
-            # (2) INTEGRITY: every required file must match its SHA256SUMS entry.
-            $sums = @{}
-            foreach ($line in (Get-Content (Join-Path $tmp 'SHA256SUMS'))) {
-                if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') { $sums[$matches[2].Trim()] = $matches[1].ToLower() }
-            }
-            foreach ($a in $required) {
-                if (-not $sums.ContainsKey($a)) { throw "SHA256SUMS has no entry for $a - refusing to install." }
-                $got = (Get-FileHash (Join-Path $tmp $a) -Algorithm SHA256).Hash.ToLower()
-                if ($got -ne $sums[$a]) { throw "$a checksum mismatch - refusing to install (corrupt or tampered)." }
-            }
-
-            # Verified -> place the files.
-            Copy-Item (Join-Path $tmp 'couchsided-win.py') (Join-Path $InstallDir 'couchsided-win.py') -Force
-            Copy-Item (Join-Path $tmp 'qr.py')             (Join-Path $InstallDir 'qr.py') -Force
-            $trayDl = Join-Path $tmp 'couchside-tray.pyw'
-            $trayOk = (Test-Path $trayDl) -and $sums.ContainsKey('couchside-tray.pyw')
-            if ($trayOk) { $trayOk = ((Get-FileHash $trayDl -Algorithm SHA256).Hash.ToLower() -eq $sums['couchside-tray.pyw']) }
-            if ($trayOk) { Copy-Item $trayDl (Join-Path $InstallDir 'couchside-tray.pyw') -Force }
-            & $pyPath -m py_compile (Join-Path $InstallDir 'couchsided-win.py')
-            if ($LASTEXITCODE -ne 0) { throw 'Downloaded agent failed to compile - aborting.' }
         } finally {
             Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
