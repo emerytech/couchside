@@ -48,3 +48,10 @@ export function pairingSlotLabel(d: PairingDevice, slot: number) {
   if (d.kind === 'puck') return 'Slot ' + slot;
   return slot === 1 ? 'Slot 1 · R1' : 'Slot 2 · L1';
 }
+export function pairingSlotSummary(device: PairingDevice) {
+  const active = device.slots.filter(s => s.active).map(s => s.slot);
+  const free = device.slots.filter(s => !s.used).length + ' free';
+  if (!active.length) return free;
+  const state = device.kind === 'puck' ? 'Live' : 'Selected';
+  return state + (active.length === 1 ? ' slot ' : ' slots ') + active.join(', ') + ' · ' + free;
+}

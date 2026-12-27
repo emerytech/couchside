@@ -46,6 +46,10 @@ checks Steam-mode OpenPuck and compatible Valve receivers, plus powered USB
 controllers. Linked controllers can also appear through the receiver. Use a
 data cable if the receiver cannot relay controller commands.
 
+Each device starts collapsed. Tap its name to view or hide the slots. After
+choosing an empty slot, you can collapse the device and pick the other slot
+on a different device. Review both choices below the list before pairing.
+
 - Rename either side with 1–15 printable ASCII characters. Quick pairing
   recognizes matching records even after both names change.
 - Forget removes only the selected side. Removing an active slot may drop the

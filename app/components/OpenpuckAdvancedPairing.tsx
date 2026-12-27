@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { api, ApiError } from '@/lib/api';
 import { useSettings } from '@/lib/SettingsContext';
 import { useTheme } from '@/lib/theme';
 import {
-  pairingNameValid, pairingDeviceLabel, pairingSlotLabel,
+  pairingNameValid, pairingDeviceLabel, pairingSlotLabel, pairingSlotSummary,
   type PairingDevice, type PairingEdit, type PairingSlot,
 } from '@/lib/openpuck';
 import { useConfirm } from './ConfirmDialog';
@@ -14,11 +15,15 @@ const same = (a: Selection | null, b: Selection) =>
   a?.device.id === b.device.id && a.slot.slot === b.slot.slot;
 const describe = (v: Selection) => pairingDeviceLabel(v.device) + ' · ' + pairingSlotLabel(v.device, v.slot.slot);
 
+// A wireless device ID names the receiver slot, which can change controllers.
+const deviceKey = (d: PairingDevice) => d.id + ':' + d.serial;
+
 export function AdvancedPairing({ busy, setBusy, active, onChange }: {
   busy: boolean; setBusy: (v: boolean) => void; active: boolean; onChange: () => void;
 }) {
   const t = useTheme(), confirm = useConfirm(), { settings } = useSettings();
   const [devices, setDevices] = useState<PairingDevice[]>([]);
+  const [expanded, setExpanded] = useState<string[]>([]);
   const [message, setMessage] = useState('');
   const [edit, setEdit] = useState<Selection | null>(null);
   const [receiver, setReceiver] = useState<Selection | null>(null);
@@ -30,7 +35,7 @@ export function AdvancedPairing({ busy, setBusy, active, onChange }: {
     setDevices([]); setEdit(null); setReceiver(null); setController(null); setName('');
   }
   useEffect(() => {
-    clear(); setMessage('');
+    clear(); setExpanded([]); setMessage('');
     return () => { epoch.current++; token.current = ''; };
   }, [active, settings]);
 
@@ -64,6 +69,8 @@ export function AdvancedPairing({ busy, setBusy, active, onChange }: {
         return;
       }
       token.current = result.confirmation;
+      const keys = result.devices.map(deviceKey);
+      setExpanded(previous => previous.filter(key => keys.includes(key)));
       setDevices(result.devices);
       setMessage([saved, ...(result.notices ?? []), !result.devices.length ? 'No devices found. Check the data cable and close Steam.' : ''].filter(Boolean).join(' '));
     } catch (e) {
@@ -97,45 +104,65 @@ export function AdvancedPairing({ busy, setBusy, active, onChange }: {
       })}><Text style={{ fontSize: 13, color, fontWeight: '700' }}>{label}</Text></Pressable>;
   };
   return <View style={{ gap: 10 }} testID="openpuck-advanced">
-    <Text style={hint}>Close Steam on this computer. Connect an OpenPuck or Valve receiver to manage linked controllers wirelessly, or plug a controller in by USB.</Text>
+    {!devices.length && <Text style={hint}>Close Steam on this computer. Connect an OpenPuck or Valve receiver to manage linked controllers wirelessly, or plug a controller in by USB.</Text>}
     {button(devices.length ? 'Refresh pairings' : 'Read pairings', () => void run())}
     {!!message && <Text accessibilityLiveRegion="polite" style={{ ...hint, color: t.text }}>{message}</Text>}
     {devices.map(device => {
       const puck = device.kind === 'puck';
       const used = device.slots.filter(s => s.used);
-      return <View key={device.id} style={{ backgroundColor: t.inset, padding: 12, gap: 8, borderRadius: 12 }}>
-        <Text selectable style={{ color: t.text, fontWeight: '700', fontSize: 14 }}>{pairingDeviceLabel(device)}</Text>
-        <Text style={hint}>{device.via ? 'Via ' + device.via + ' · slot ' + device.link_slot + ' · ' : ''}{used.length} of {device.slots.length} paired</Text>
-        {!!device.paired_receivers?.length && <Text style={hint}>Paired with {device.paired_receivers.map(id => id.slice(2)).join(', ')}</Text>}
-        {device.slots.map(slot => {
-          const selection = { device, slot }, target = { device: device.id, slot: slot.slot };
-          const chosen = same(puck ? receiver : controller, selection);
-          return <View key={slot.slot} style={{ gap: 7, borderTopColor: t.cardBorder, borderTopWidth: 1, paddingTop: 10 }}>
-            <Text style={{ color: t.text, fontSize: 13, fontWeight: '600' }}>{pairingSlotLabel(device, slot.slot)}{slot.active ? puck ? ' · Live' : ' · Selected' : ''}</Text>
-            {slot.used ? <>
-              <Text style={hint}>{slot.name || 'Unnamed'}</Text>
-              {same(edit, selection) ? <>
-                <TextInput accessibilityLabel="Pairing name" value={name} autoCapitalize="none" autoCorrect={false}
-                  maxLength={15} placeholder="Name (up to 15 characters)" placeholderTextColor={t.textFaint}
-                  onChangeText={setName} style={{ color: t.text, padding: 10, borderWidth: 1, borderColor: t.blue, borderRadius: 8 }} />
-                {!pairingNameValid(name) && <Text style={hint}>Use 1–15 printable ASCII characters with no spaces at either end.</Text>}
-                <View style={row}>
-                  {button('Save name', () => void run({ ...target, action: 'rename', name }, 'Rename ' + describe(selection) + ' to “' + name + '”?'), !pairingNameValid(name) || name === slot.name)}
-                  {button('Cancel', () => setEdit(null))}
-                </View>
-              </> : <View style={row}>
-                {button('Rename', () => { setEdit(selection); setName(slot.name); })}
-                {button('Forget', () => void run({ ...target, action: 'forget' }, describe(selection) + ' · ' + (slot.name || 'Unnamed') + '. This clears only this side. The other device will still remember the pairing.'), false, true)}
-              </View>}
-            </> : !chosen && !canPair(device) ? <Text style={hint}>Empty</Text> : button(chosen ? 'Selected' : 'Use empty slot', () => (puck ? setReceiver : setController)(chosen ? null : selection), false, false, chosen)}
-          </View>;
-        })}
-        {!puck && <View style={row}>
-          {!!used.length && button(used.length === 2 ? 'Swap slots' : 'Move to empty slot', () => void run(
-            { device: device.id, slot: used[0].slot, action: 'swap' },
-            'Exchange slots 1 and 2 on ' + pairingDeviceLabel(device) + '? Keep it powered on. Restart it to use the new order.'))}
-          {button('Restart controller', () => void run({ device: device.id, slot: 1, action: 'reboot' },
-            'Restart ' + pairingDeviceLabel(device) + '? It will disconnect briefly.'))}
+      const key = deviceKey(device), open = expanded.includes(key);
+      const label = pairingDeviceLabel(device), summary = pairingSlotSummary(device);
+      const choice = puck ? receiver : controller;
+      const pairingHint = choice?.device.id === device.id ? 'Pair in slot ' + choice.slot.slot : '';
+      return <View key={key} style={{ backgroundColor: t.inset, borderRadius: 12 }}>
+        <Pressable accessibilityRole="button" accessibilityLabel={label}
+          accessibilityValue={{ text: pairingHint ? summary + ' · ' + pairingHint : summary }}
+          aria-expanded={open} disabled={busy}
+          onPress={() => setExpanded(previous => previous.includes(key)
+            ? previous.filter(k => k !== key) : [...previous, key])}
+          style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 9,
+            minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, opacity: pressed ? .7 : 1 })}>
+          <Ionicons name={puck ? 'hardware-chip-outline' : 'game-controller-outline'} size={17} color={t.blue} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={{ color: t.text, fontWeight: '700', fontSize: 14 }}>{label}</Text>
+            <Text style={{ ...hint, color: t.textDim }}>{summary}</Text>
+            {!!pairingHint && <Text style={{ ...hint, color: t.green, fontWeight: '600' }}>{pairingHint}</Text>}
+          </View>
+          <Ionicons name={open ? 'chevron-down' : 'chevron-forward'} size={15} color={t.textFaint} />
+        </Pressable>
+        {open && <View style={{ paddingHorizontal: 12, paddingBottom: 12, gap: 8 }}>
+          {device.via ? <Text style={hint}>Via {device.via} · slot {device.link_slot}</Text>
+            : !!device.paired_receivers?.length && <Text style={hint}>Paired with {device.paired_receivers.map(id => id.slice(2)).join(', ')}</Text>}
+          {device.slots.map(slot => {
+            const selection = { device, slot }, target = { device: device.id, slot: slot.slot };
+            const chosen = same(puck ? receiver : controller, selection);
+            return <View key={slot.slot} style={{ gap: 7, borderTopColor: t.cardBorder, borderTopWidth: 1, paddingTop: 10 }}>
+              <Text style={{ color: t.text, fontSize: 13, fontWeight: '600' }}>{pairingSlotLabel(device, slot.slot)}{slot.active ? puck ? ' · Live' : ' · Selected' : ''}</Text>
+              {slot.used ? <>
+                <Text style={hint}>{slot.name || 'Unnamed'}</Text>
+                {same(edit, selection) ? <>
+                  <TextInput accessibilityLabel="Pairing name" value={name} autoCapitalize="none" autoCorrect={false}
+                    maxLength={15} placeholder="Name (up to 15 characters)" placeholderTextColor={t.textFaint}
+                    onChangeText={setName} style={{ color: t.text, padding: 10, borderWidth: 1, borderColor: t.blue, borderRadius: 8 }} />
+                  {!pairingNameValid(name) && <Text style={hint}>Use 1–15 printable ASCII characters with no spaces at either end.</Text>}
+                  <View style={row}>
+                    {button('Save name', () => void run({ ...target, action: 'rename', name }, 'Rename ' + describe(selection) + ' to “' + name + '”?'), !pairingNameValid(name) || name === slot.name)}
+                    {button('Cancel', () => setEdit(null))}
+                  </View>
+                </> : <View style={row}>
+                  {button('Rename', () => { setEdit(selection); setName(slot.name); })}
+                  {button('Forget', () => void run({ ...target, action: 'forget' }, describe(selection) + ' · ' + (slot.name || 'Unnamed') + '. This clears only this side. The other device will still remember the pairing.'), false, true)}
+                </View>}
+              </> : !chosen && !canPair(device) ? <Text style={hint}>Empty</Text> : button(chosen ? 'Selected' : 'Use empty slot', () => (puck ? setReceiver : setController)(chosen ? null : selection), false, false, chosen)}
+            </View>;
+          })}
+          {!puck && <View style={row}>
+            {!!used.length && button(used.length === 2 ? 'Swap slots' : 'Move to empty slot', () => void run(
+              { device: device.id, slot: used[0].slot, action: 'swap' },
+              'Exchange slots 1 and 2 on ' + pairingDeviceLabel(device) + '? Keep it powered on. Restart it to use the new order.'))}
+            {button('Restart controller', () => void run({ device: device.id, slot: 1, action: 'reboot' },
+              'Restart ' + pairingDeviceLabel(device) + '? It will disconnect briefly.'))}
+          </View>}
         </View>}
       </View>;
     })}

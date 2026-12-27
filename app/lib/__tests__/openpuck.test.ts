@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { comparePuckFirmware, puckCheckMessage, pairingNameValid, pairingDeviceLabel, pairingSlotLabel } from '../openpuck.ts';
+import { comparePuckFirmware, puckCheckMessage, pairingNameValid, pairingDeviceLabel, pairingSlotLabel, pairingSlotSummary } from '../openpuck.ts';
 test('installed device build determines update need, not the agent pin', () => {
   assert.equal(comparePuckFirmware('0.9.39', '0.9.40'), 'older');
   assert.equal(comparePuckFirmware('0.9.40', '0.9.40'), 'current');
@@ -23,4 +23,19 @@ test('pairing labels distinguish controller routes and preserve slot shortcuts',
   assert.equal(pairingSlotLabel({ ...pad, kind: 'puck' }, 4), 'Slot 4');
   for (const name of ['Den', 'Living room', 'x'.repeat(15)]) assert.ok(pairingNameValid(name));
   for (const name of ['', ' Sofa', 'Sofa ', 'x'.repeat(16), 'A\0B', '📺']) assert.ok(!pairingNameValid(name));
+});
+
+test('collapsed pairing summaries distinguish active slots from available space', () => {
+  const pad = { id: 'u:PAD', serial: 'PAD', kind: 'controller' as const, slots: [
+    { slot: 1, used: true, active: true, name: 'Valve' },
+    { slot: 2, used: false, active: false, name: '' },
+  ] };
+  assert.equal(pairingSlotSummary(pad), 'Selected slot 1 · 1 free');
+  const full = pad.slots.map(slot => ({ ...slot, used: true, active: false }));
+  assert.equal(pairingSlotSummary({ ...pad, slots: full }), '0 free');
+  const puck = { ...pad, kind: 'puck' as const, slots: [
+    ...pad.slots, { ...pad.slots[0], slot: 3 }, { ...pad.slots[1], slot: 4 },
+  ] };
+  assert.equal(pairingSlotSummary(puck), 'Live slots 1, 3 · 2 free');
+  assert.equal(pairingSlotSummary({ ...puck, slots: pad.slots }), 'Live slot 1 · 1 free');
 });
