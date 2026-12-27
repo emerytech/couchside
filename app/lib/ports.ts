@@ -10,7 +10,7 @@
  * redistributable, game dumps are ALWAYS the player's own — a port that needs
  * them says so and the UI surfaces that step from this one place.
  */
-import type { Port, PortActionResult, PortInstallJob } from './api';
+import type { Port, PortActionResult, PortInstallJob, PortsState } from './api';
 
 export type Tone = 'good' | 'action' | 'idle' | 'warn';
 
@@ -44,16 +44,21 @@ export function anyPortJobActive(job: PortInstallJob | null | undefined): boolea
   return !!job && job.running;
 }
 
-/**
- * The button on a port row. While a job for it runs -> the busy verb (disabled).
- * Installed -> Play lives in Steam, so the row offers Remove. Not installed ->
- * Install. Opt-in is handled separately (a hint, not a disabled button) so the
- * owner learns the one command instead of staring at a dead control.
- */
+/** Earlier agents run unpinned scripts and can dispatch Remove as Install.
+ * Keep their catalogs browsable but send mutations only to verified agents. */
+export function portActionsAllowed(state: PortsState | null): boolean {
+  return state?.verified_recipes === true && state.allowed === true &&
+    !state.addon?.remote_paused && !state.install?.running && !state.install?.recovery_pending;
+}
+
+/** Compute the port-specific label. The catalog-level permission gate is separate. */
 export function portButton(
   port: Pick<Port, 'id' | 'installed'>,
   job: PortInstallJob | null | undefined,
 ): { label: string; action: 'install' | 'uninstall' | null; busy: boolean } {
+  if (job?.running && job.id !== port.id) {
+    return { label: 'Job in progress…', action: null, busy: true };
+  }
   if (portJobActive(job, port.id)) {
     const verb = job && job.mode === 'uninstall' ? 'Removing…' : 'Installing…';
     return { label: verb, action: null, busy: true };
@@ -73,6 +78,12 @@ export function portJobCopy(
   portName?: string,
 ): { line: string; tone: Tone; needsDump: boolean } | null {
   if (!job) return null;
+  if (job.recovery_pending) {
+    return { line: 'Checking the existing port job on the box. A second job will not start.', tone: 'warn', needsDump: false };
+  }
+  if (job.phase === 'interrupted') {
+    return { line: job.error || 'The port job was interrupted. Review the log, then retry.', tone: 'warn', needsDump: false };
+  }
   const who = portName || job.id;
   const verb = job.mode === 'uninstall' ? 'Removing' : 'Installing';
   if (job.running) {
@@ -126,7 +137,7 @@ export function installConfirmCopy(port: Pick<Port, 'name' | 'requires_user_file
 } {
   const lines: string[] = [
     `Install ${port.name} on your Steam Machine?`,
-    'The box downloads the port engine from its pinned GitHub release over TLS and installs it as your desktop user (no root).',
+    'The box downloads the port engine from its pinned GitHub release, verifies every executable by SHA-256 and size, and installs it as your desktop user (no root).',
     PORTS_LEGAL_LINE,
   ];
   if (port.requires_user_files && port.user_files_prompt) {
@@ -146,4 +157,18 @@ export function uninstallConfirmCopy(port: Pick<Port, 'name'>): {
     message: `Remove ${port.name} from your Steam Machine? Any game files you supplied yourself are left where they are.`,
     okLabel: 'Remove',
   };
+}
+
+/** Permission is always read back from the selected computer, never optimistic. */
+export function addonApprovalCopy(state: string | undefined): string | null {
+  switch (state) {
+    case 'preparing': return 'Pausing remote viewing and input before showing the PIN…';
+    case 'pending': return 'Enter the six-digit PIN shown on your computer. Remote viewing and input resume automatically after confirmation or expiry.';
+    case 'locked': return 'Too many incorrect attempts. Nothing changed. Remote viewing and input are available again.';
+    case 'approved': return 'Your computer saved the add-on setting. Remote viewing and input are available again.';
+    case 'declined': return 'Declined on the computer. Nothing changed. Remote viewing and input are available again.';
+    case 'expired': return 'The confirmation expired. Nothing changed. Remote viewing and input resumed automatically.';
+    case 'failed': return 'The confirmation could not complete. Remote access is available. Try again or use the local CLI.';
+    default: return null;
+  }
 }

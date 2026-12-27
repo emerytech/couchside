@@ -11,7 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  PORTS_OPTIN_CMD, portActionError, portButton, portJobActive, anyPortJobActive,
+  PORTS_OPTIN_CMD, portActionError, portActionsAllowed, portButton, portJobActive, anyPortJobActive,
   portJobCopy, portMatchesPlatform, installConfirmCopy, uninstallConfirmCopy,
 } from '../ports.ts';
 import type { PortInstallJob } from '../api';
@@ -33,6 +33,22 @@ function job(over: Partial<PortInstallJob> = {}): PortInstallJob {
   };
 }
 
+test('port actions require verified recipes, approval and an idle agent', () => {
+  const old = { ports: [], allowed: true, install: null };
+  const ready = { ...old, verified_recipes: true };
+  assert.equal(portActionsAllowed(null), false);
+  assert.equal(portActionsAllowed(old), false);
+  assert.equal(portActionsAllowed({ ...ready, allowed: false }), false);
+  assert.equal(portActionsAllowed({ ...ready, verified_recipes: false }), false);
+  assert.equal(portActionsAllowed({ ...ready, install: job() }), false);
+  assert.equal(portActionsAllowed({ ...ready, install: job({ running: false, recovery_pending: true }) }), false);
+  assert.equal(portActionsAllowed({ ...ready, addon: {
+    state: 'pending', supported: true, enabled: true, requested_enabled: false,
+    remote_paused: true, expires_in: 20, attempts_remaining: 5,
+  } }), false);
+  assert.equal(portActionsAllowed(ready), true);
+});
+
 test('platform match: known platform filters, unknown shows', () => {
   assert.equal(portMatchesPlatform(BB, 'steamos'), true);
   assert.equal(portMatchesPlatform(BB, 'windows'), false);   // not in list
@@ -49,9 +65,9 @@ test('button: install when absent, remove when installed, busy while its job run
     { label: 'Installing…', action: null, busy: true });
   assert.deepEqual(portButton({ ...BB, installed: true }, job({ mode: 'uninstall', running: true })),
     { label: 'Removing…', action: null, busy: true });
-  // CONTROL: a job for a DIFFERENT port does not make this row busy.
+  // One global install queue: a different active port must block this row too.
   assert.deepEqual(portButton(BB, job({ id: 'other', running: true })),
-    { label: 'Install', action: 'install', busy: false });
+    { label: 'Job in progress…', action: null, busy: true });
 });
 
 test('job active helpers key on id + running', () => {
@@ -107,4 +123,11 @@ test('confirm copy carries the legal line, and the dump step only when needed', 
   const un = uninstallConfirmCopy(BB);
   assert.equal(un.okLabel, 'Remove');
   assert.ok(un.message.includes('left where they are'));
+});
+
+test('recovery/interrupt status cannot claim success or invite a concurrent job', () => {
+  const pending = job({ id: '', recovery_pending: true, running: true });
+  assert.equal(portButton(BB, pending).action, null);
+  assert.equal(portJobCopy(pending)?.tone, 'warn');
+  assert.match(portJobCopy(job({ phase: 'interrupted', running: false, ok: false }))!.line, /interrupted/);
 });
