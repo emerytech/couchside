@@ -190,6 +190,15 @@ class PhoneSetupTests(unittest.TestCase):
         self.assertTrue(self.pair("handheld")["shortcut"])
         self.assertEqual(self.calls[-1][0], "/usr/bin/steamos-add-to-steam")
 
+    def test_missing_shortcut_can_be_requested_again_after_the_pending_window(self):
+        self.assertTrue(self.pair("handheld")["ok"])
+        self.assertTrue(self.pair("handheld")["ok"])
+        self.assertEqual(len(self.calls), 1)
+        stamp = self.sender.config/"shortcut-requested"
+        setup.os.utime(stamp, (1, 1))
+        self.assertTrue(self.pair("handheld")["ok"])
+        self.assertEqual(len(self.calls), 2)
+
     def test_custom_desktop_is_not_overwritten(self):
         desktop = self.sender.home/".local/share/applications/couchside-virtual-controller.desktop"
         desktop.parent.mkdir(parents=True)

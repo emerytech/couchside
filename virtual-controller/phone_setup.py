@@ -210,10 +210,11 @@ class Setup:
         if existing is None:
             write(desktop, data)
         # Steam writes shortcuts.vdf asynchronously, sometimes only on exit.
-        # Avoid duplicate adds when the phone retries before Steam flushes it.
+        # Suppress immediate duplicate requests, but allow a fresh Enable
+        # after 30 seconds if a pending shortcut was cancelled or removed.
         stamp = self.config/"shortcut-requested"
         if registered(self.home) or (read(stamp) == b"requested" and
-                                     time.time() - stamp.stat().st_mtime < 3600):
+                                     0 <= time.time() - stamp.stat().st_mtime < 30):
             return True
         try:
             result = subprocess.run(["/usr/bin/steamos-add-to-steam", str(desktop)],

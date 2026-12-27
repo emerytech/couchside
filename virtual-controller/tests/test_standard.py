@@ -65,6 +65,7 @@ class SelectionTests(unittest.TestCase):
                            handheld_name="Steam Deck", output="standard")
             shown = [entry.args[0] for entry in canvas.show_text.call_args_list]
             self.assertIn("Standard", shown)
+            self.assertIn("Saved mode", shown)
             self.assertNotIn("HID queries", shown)
             self.assertNotIn("Steam Controller 2", " ".join(shown))
 

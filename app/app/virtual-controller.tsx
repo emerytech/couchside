@@ -272,7 +272,7 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
         {canEnable && backend && <View style={s.section} testID="vc-result" accessibilityLiveRegion="polite">
           <View style={s.notice}>
             <Ionicons name={enabled ? 'checkmark-circle' : 'shield-checkmark-outline'} size={22} color={t.green} />
-            <Text style={[s.name, s.grow]}>{enabled ? 'Receiver enabled' : running === 'managed' ? 'Receiver is running' : 'Ready to set up'}</Text>
+            <Text style={[s.name, s.grow]}>{enabled ? 'Receiver enabled' : checked.receiver?.active ? 'Receiver is running' : 'Ready to set up'}</Text>
           </View>
           <Text style={s.detail}>{checked.handheld?.model} → {backendLabel(backend)}</Text>
           {backend === 'standard' && <Text style={s.small}>Steam Controller 2 mode is unavailable here. This receiver supports standard gamepad controls.</Text>}

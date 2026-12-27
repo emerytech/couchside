@@ -112,9 +112,8 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
         detail = "Your controls go only to the Steam Machine. Tap Disconnect to use them here again."
     elif phase == "idle":
         status, accent, action = "Paired", BLUE, "Connect"
-        model = "standard gamepad" if output == "standard" else "virtual Steam Controller 2"
-        detail = (f"Use your {handheld_name} as a {model} over " +
-                  ("Bluetooth." if bluetooth else "Wi-Fi."))
+        model = "Standard gamepad" if output == "standard" else "Steam Controller 2"
+        detail = f"Saved mode: {model} · " + ("Bluetooth" if bluetooth else "Wi-Fi")
     else:
         status = {"capturing": "Starting controls", "stopping": "Disconnecting"}.get(
             phase, "Connecting")
@@ -177,7 +176,7 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
     text(64, 683, "Or hold L3 + R3 for 2 seconds.", 18, MUTED)
     rtt = state.get("rtt_ms")
     hz = state.get("hz")
-    device_stat = ("Output", "Standard") if output == "standard" else ("HID queries", str(queries))
+    device_stat = ("Saved mode", "Standard") if output == "standard" else ("HID queries", str(queries))
     for x, label, value in ((550, "Round trip", f"{rtt:.1f} ms" if rtt is not None else "—"),
                             (701, "Send rate" if bluetooth else "Rate · 500 Hz target",
                              f"{hz:.0f} Hz" if hz is not None else "—"),

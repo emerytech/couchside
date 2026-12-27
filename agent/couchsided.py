@@ -12414,7 +12414,7 @@ def _vc_open(home):
     appid = _vc_shortcut(home)
     if not appid:
         raise _ControllerError("Finish adding Virtual Controller in Steam, then tap Open again. "
-                               "If the shortcut is missing, retry setup with Steam running.")
+                               "If it's still missing after 30 seconds, run Enable controller again with Steam open.")
     # As with the screensaver, the first launch can land on the Steam page.
     stamp = home / ".config/couchside/wifi-pad/shortcut-requested"
     _ss_fire(_ss_gameid(appid))
