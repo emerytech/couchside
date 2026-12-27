@@ -60,6 +60,8 @@
     "typescript": "~6.0.3"
   },
   "scripts": {
+    "eas-build-pre-install": "sh scripts/check-ios-toolchain.sh eas",
+    "check:ios": "sh scripts/check-ios-toolchain.sh local",
     "postinstall": "node scripts/patch-tcp-socket-android.cjs && node scripts/patch-gyro-sampling.cjs",
     "start": "expo start",
     "android": "expo run:android",
