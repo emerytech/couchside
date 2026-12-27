@@ -40,6 +40,7 @@ import glob
 import hashlib
 import hmac
 import ipaddress
+import itertools
 import json
 import os
 import random
@@ -51,6 +52,7 @@ import tempfile
 import secrets
 import datetime
 import csv
+import stat
 import struct
 import subprocess
 import sys
@@ -3065,12 +3067,22 @@ def _parse_vdf_paths(text):
     return paths
 
 
-def _steam_libraries(root):
+def _steam_local_path(path):
+    path = os.fspath(path)
+    return os.path.isabs(path) and not path.startswith(("\\\\", "//"))
+
+
+def _steam_libraries(root, local_only=False):
     """The list of steamapps dirs to scan for this Steam root. Never raises."""
     libs = []
     seen = set()
 
+    if local_only and not _steam_local_path(root):
+        return []
+
     def add(steamapps_dir):
+        if local_only and not _steam_local_path(steamapps_dir):
+            return
         try:
             real = os.path.realpath(steamapps_dir)
         except Exception:
@@ -3125,7 +3137,99 @@ def _is_steam_tool(appid, name):
     return False
 
 
-def discover_steam_games():
+# Match the Linux agent's local Steam layouts and shape metadata. Never
+# fetch art from a CDN. The mobile binary response cap is also 8 MiB.
+STEAM_COVER_CACHE = ("appcache", "librarycache")
+_STEAM_ART_MAX_BYTES = 8 * 1024 * 1024
+_STEAM_ART_ID = r"[1-9][0-9]{0,9}"
+_STEAM_ART_CANDIDATES = (
+    ("library_600x900.jpg", "portrait"),
+    ("library_capsule.jpg", "portrait"),
+    ("library_600x900_2x.jpg", "portrait"),
+    ("header.jpg", "header"),
+    ("library_header.jpg", "header"),
+)
+
+# How many hash-named subdirectories to look through per game. Bounded so a
+# weird cache directory can never turn one cover lookup into an unbounded walk.
+_STEAM_ART_MAX_SUBDIRS = 40
+
+
+def _steam_art_entry(path, directory=False):
+    """Reject symlinks and Windows reparse points, including junctions."""
+    try:
+        info = os.lstat(path)
+        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return False
+        if directory:
+            return stat.S_ISDIR(info.st_mode)
+        return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    except OSError:
+        return False
+
+
+def _steam_cover(appid, root=None):
+    """Best local (filename, shape) or (None, None), for a discovered game."""
+    if not isinstance(appid, str) or not re.fullmatch(_STEAM_ART_ID, appid):
+        return None, None
+    root = root or _steam_root()
+    if not root or not _steam_local_path(root):
+        return None, None
+    cache = root
+    for component in STEAM_COVER_CACHE:
+        cache = os.path.join(cache, component)
+        if not _steam_art_entry(cache, directory=True):
+            return None, None
+    game = os.path.join(cache, appid)
+    nested = _steam_art_entry(game, directory=True)
+    subdirs = []
+    if nested:
+        try:
+            with os.scandir(game) as entries:
+                for entry in itertools.islice(entries, _STEAM_ART_MAX_SUBDIRS):
+                    if (re.fullmatch(r"[0-9a-fA-F]{1,64}", entry.name)
+                            and _steam_art_entry(entry.path, directory=True)):
+                        subdirs.append(entry.path)
+        except OSError:
+            pass
+    subdirs.sort()
+
+    # Prefer portraits across ALL layouts before falling back to a banner.
+    for name, kind in _STEAM_ART_CANDIDATES:
+        paths = [os.path.join(cache, "%s_%s" % (appid, name))]
+        if nested:
+            paths.insert(0, os.path.join(game, name))
+            paths.extend(os.path.join(d, name) for d in subdirs)
+        for path in paths:
+            if _steam_art_entry(path):
+                try:
+                    if 0 < os.path.getsize(path) <= _STEAM_ART_MAX_BYTES:
+                        return path, kind
+                except OSError:
+                    pass
+    return None, None
+
+
+def _steam_cover_installed(root, appid):
+    """Check just this game's manifest, including secondary Steam libraries."""
+    if not root or not re.fullmatch(_STEAM_ART_ID, appid):
+        return False
+    for library in _steam_libraries(root, local_only=True):
+        path = os.path.join(library, "appmanifest_%s.acf" % appid)
+        if not _steam_art_entry(path):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                fields = _parse_acf(f.read(65536))
+            name = fields.get("name")
+            if fields.get("appid") == appid and name and not _is_steam_tool(appid, name):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def discover_steam_games(*, include_art=True):
     """Auto-discovered Steam games as Launcher dicts, sorted by name.
     Read-only, best-effort: any error yields an empty list."""
     try:
@@ -3153,15 +3257,316 @@ def discover_steam_games():
                 if _is_steam_tool(appid, name):
                     continue
                 games.setdefault(appid, name)
-        launchers = [
-            {"id": "steam:%s" % appid, "label": name,
-             "kind": "steam", "appid": int(appid)}
-            for appid, name in games.items()
-        ]
+        launchers = []
+        for appid, name in games.items():
+            entry = {"id": "steam:%s" % appid, "label": name,
+                     "kind": "steam", "appid": int(appid)}
+            if include_art:
+                _, art = _steam_cover(appid, root)
+                if art:
+                    entry["art"] = art
+            launchers.append(entry)
         launchers.sort(key=lambda l: (l["label"].lower(), l["appid"]))
         return launchers
     except Exception:
         return []
+
+
+# What to play next. Match the Linux agent's local history, scoring,
+# diversification and response. Do not query Steam's web API or launch games.
+_PLAYTIME_CACHE = {"key": None, "apps": {}}
+_PLAYTIME_LOCK = threading.Lock()
+
+# Steam libraries shared with Linux may include runtimes and Proton.
+_RECO_TOOL_APPIDS = STEAM_TOOL_APPIDS | {"1070560", "1391110", "1628350", "1493710"}
+
+
+def _localconfig_paths(root):
+    """Every user's localconfig.vdf under a Steam root. Usually one; a shared
+    box can have several, and their playtimes are merged (highest wins)."""
+    if not root:
+        return []
+    try:
+        base = os.path.join(root, "userdata")
+        if not os.path.isdir(base):
+            return []
+        out = []
+        for uid in os.listdir(base):
+            p = os.path.join(base, uid, "config", "localconfig.vdf")
+            if os.path.isfile(p):
+                out.append(p)
+        return out
+    except OSError:
+        return []
+
+
+def parse_localconfig_playtime(text):
+    """{appid: {"playtime_min": int, "last_played": int}} from a localconfig body.
+
+    Pure and text-in, so it is testable without a Steam install. Unknown or
+    malformed entries are skipped rather than guessed -- a wrong playtime is
+    worse than an absent one, because the app would filter on it.
+    """
+    out = {}
+    m = re.search(r'"apps"\s*\{', text)
+    if not m:
+        return out
+    i = m.end()
+    depth = 1
+    appid = None
+    # Walk the apps block, tracking brace depth so a nested block cannot be
+    # mistaken for an appid at the top level.
+    token = re.compile(r'"([^"]*)"\s*(?:"([^"]*)")?|(\{)|(\})')
+    for t in token.finditer(text, i):
+        if t.group(3):
+            depth += 1
+            continue
+        if t.group(4):
+            depth -= 1
+            if depth <= 0:
+                break
+            if depth == 1:
+                appid = None
+            continue
+        key, val = t.group(1), t.group(2)
+        if depth == 1 and val is None and key and key.isdigit():
+            appid = key
+            continue
+        if depth == 2 and appid and val is not None:
+            if key == "Playtime":
+                try:
+                    out.setdefault(appid, {})["playtime_min"] = max(0, int(val))
+                except ValueError:
+                    pass
+            elif key == "LastPlayed":
+                try:
+                    out.setdefault(appid, {})["last_played"] = max(0, int(val))
+                except ValueError:
+                    pass
+    return out
+
+
+def _steam_playtime(root):
+    """Cached {appid: {...}} for a Steam root, keyed on the files' mtime+size so
+    a session that changes playtime invalidates it."""
+    paths = _localconfig_paths(root)
+    if not paths:
+        return {}
+    try:
+        key = tuple(sorted((p, os.path.getmtime(p), os.path.getsize(p)) for p in paths))
+    except OSError:
+        return {}
+    with _PLAYTIME_LOCK:
+        if _PLAYTIME_CACHE["key"] == key:
+            return _PLAYTIME_CACHE["apps"]
+    merged = {}
+    for p in paths:
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                got = parse_localconfig_playtime(fh.read())
+        except OSError:
+            continue
+        for appid, rec in got.items():
+            cur = merged.setdefault(appid, {})
+            for k, v in rec.items():
+                if v > cur.get(k, -1):
+                    cur[k] = v
+    with _PLAYTIME_LOCK:
+        _PLAYTIME_CACHE["key"] = key
+        _PLAYTIME_CACHE["apps"] = merged
+    return merged
+
+
+def _reco_ago(days):
+    """A human 'time since' from a day count (float), or 'today'."""
+    if days is None:
+        return "never played"
+    if days < 1:
+        return "today"
+    if days < 2:
+        return "yesterday"
+    if days < 14:
+        return "%d days ago" % int(days)
+    if days < 60:
+        return "%d weeks ago" % int(days / 7)
+    return "%d months ago" % max(1, int(days / 30))
+
+
+def _reco_span(days):
+    """A DURATION (no 'ago') for 'untouched for %s' phrasing, so the reason reads
+    'untouched for 4 weeks' rather than the doubled 'untouched for 4 weeks ago'."""
+    if days is None or days < 1:
+        return "a while"
+    if days < 14:
+        return "%d days" % int(days)
+    if days < 60:
+        return "%d weeks" % int(days / 7)
+    return "%d months" % max(1, int(days / 30))
+
+
+def _reco_score(hours, days):
+    """(score, bucket, tag, reason) for ONE game from local signals only -- total
+    `hours` and `days` since last played (None = never). Higher score = better
+    'play next'. Pure + deterministic (unit-tested, observe every bucket)."""
+    h = round(hours, 1)
+    if days is not None and days <= 4 and hours >= 0.5:
+        return (92.0 - days * 4 + min(hours, 50) * 0.2, "streak", "On a streak",
+                "%gh in · last played %s — pick the run back up." % (h, _reco_ago(days)))
+    if hours >= 2 and days is not None and 7 <= days <= 75:
+        return (72.0 - abs(days - 21) * 0.25, "unfinished", "Unfinished",
+                "%gh in · untouched for %s — unfinished business." % (h, _reco_span(days)))
+    if hours > 30 and (days is None or days > 90):
+        return (62.0 + min(hours, 120) * 0.1, "rediscover", "Rediscover",
+                "You loved this — %gh, %s." % (h, _reco_ago(days)))
+    if hours >= 15:
+        return (50.0 + min(hours, 120) * 0.15, "comfort", "Comfort game",
+                "Your go-to — %gh and counting." % h)
+    return (40.0 + hours * 0.2, "backlog", "Back to it",
+            "%gh in%s." % (h, (" · " + _reco_ago(days)) if days is not None else ""))
+
+
+def _reco_rank(playtime, installed, now, limit=5):
+    """Rank INSTALLED games for 'what to play next'. `playtime` = {appid: {playtime_min,
+    last_played}}, `installed` = set of appid strings, `now` = wall clock. Returns
+    {"primary": pick|None, "alternates": [...], "counts": {...}} where a pick is
+    name-less (the caller attaches the name). Only INSTALLED games are offered (you
+    can launch them now); alternates are DIVERSIFIED across buckets so the row shows
+    varied angles. Pure + deterministic. §11: observe both a strong and empty case."""
+    cands = []
+    for appid, rec in (playtime or {}).items():
+        if appid not in installed:
+            continue                       # only recommend what can launch right now
+        if str(appid) in _RECO_TOOL_APPIDS:
+            continue                       # runtimes/redistributables are not games
+        hours = max(0.0, (rec.get("playtime_min") or 0) / 60.0)
+        lp = rec.get("last_played") or 0
+        days = (now - lp) / 86400.0 if lp > 0 else None
+        score, bucket, tag, reason = _reco_score(hours, days)
+        cands.append({"appid": str(appid), "hours": round(hours, 1),
+                      "days_since": None if days is None else int(days),
+                      "installed": True, "score": round(score, 1),
+                      "bucket": bucket, "tag": tag, "reason": reason})
+    for appid in installed:
+        if str(appid) in _RECO_TOOL_APPIDS:
+            continue
+        if appid not in playtime:          # installed but never launched -> "fresh"
+            cands.append({"appid": str(appid), "hours": 0.0, "days_since": None,
+                          "installed": True, "score": 52.0, "bucket": "fresh",
+                          "tag": "Never played", "reason": "Installed but never launched — give it a shot."})
+    cands.sort(key=lambda c: (c["score"], c["appid"]), reverse=True)
+    counts = {}
+    for c in cands:
+        counts[c["bucket"]] = counts.get(c["bucket"], 0) + 1
+    if not cands:
+        return {"primary": None, "alternates": [], "counts": counts}
+    primary = cands[0]
+    seen = {primary["bucket"]}
+    alts = []
+    for c in cands[1:]:                    # one best-of per OTHER bucket first
+        if len(alts) >= limit:
+            break
+        if c["bucket"] not in seen:
+            alts.append(c)
+            seen.add(c["bucket"])
+    for c in cands[1:]:                    # then fill remaining slots by score
+        if len(alts) >= limit:
+            break
+        if c is not primary and c not in alts:
+            alts.append(c)
+    return {"primary": primary, "alternates": alts[:limit], "counts": counts}
+
+
+def _vdf_line_val(line):
+    """Read the last quoted token of a text-VDF line."""
+    parts = line.split('"')
+    if len(parts) >= 4:
+        return parts[-2]
+    if len(parts) == 3:              # a lone `"token"` (e.g. the "apps" key)
+        return parts[1]
+    return None
+
+
+def _steam_persona(root):
+    """Optional greeting for the paired app, from the most recent local account."""
+    if not root:
+        return None
+    try:
+        with open(os.path.join(root, "config", "loginusers.vdf"),
+                  "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except Exception:
+        return None
+    # Each account is a `"<steamid>" { … }` block carrying a PersonaName and an
+    # optional `"MostRecent" "1"`. Track the current block's persona; prefer the
+    # MostRecent one, else the first seen (covers the single-account box).
+    first = None
+    cur = None
+    most_recent = None
+    for raw in text.splitlines():
+        s = raw.strip()
+        if s.startswith('"PersonaName"'):
+            v = _vdf_line_val(s)
+            if v:
+                cur = v
+                if first is None:
+                    first = v
+        elif s.startswith('"MostRecent"'):
+            if _vdf_line_val(s) == "1" and cur:
+                most_recent = cur
+    return most_recent or first or None
+
+
+def _recommend_payload(limit=5):
+    """The /api/recommend body: analyse local Steam play history + installs and
+    return ranked picks with names. `available: False` when there is nothing to
+    recommend (no Steam, or no installed game with any signal). Read-only."""
+    now = int(time.time())
+    root = _steam_root()
+    if root is None:
+        return {"available": False, "generated": now, "primary": None, "alternates": [], "counts": {}}
+    playtime = _steam_playtime(root)
+    # Windows already discovers names and IDs across all Steam libraries.
+    # Ignore Linux runtimes even on dual-boot libraries with new app IDs.
+    installed = {str(g["appid"]): g["label"] for g in discover_steam_games(include_art=False)
+                 if not g["label"].startswith("Steam Linux Runtime")}
+    ranked = _reco_rank(playtime, set(installed), now, limit)
+
+    def _named(p):
+        return dict(p, name=installed[p["appid"]]) if p is not None else None
+
+    body = {"available": ranked["primary"] is not None, "generated": now,
+            "primary": _named(ranked["primary"]),
+            "alternates": [_named(a) for a in ranked["alternates"]],
+            "counts": ranked["counts"]}
+    # Probe-and-appear: only present when we could read it, so an older app just sees
+    # the field missing and drops the name.
+    persona = _steam_persona(root)
+    if persona:
+        body["persona"] = persona
+    return body
+
+
+def mock_recommend():
+    """Illustrative /api/recommend body for --mock (the web harness)."""
+    now = int(time.time())
+    def pick(appid, name, hours, days, tag, bucket, reason, score):
+        return {"appid": appid, "name": name, "hours": hours, "days_since": days,
+                "installed": True, "score": score, "bucket": bucket, "tag": tag, "reason": reason}
+    return {"available": True, "generated": now,
+            "primary": pick("1145360", "Hades", 22.4, 1, "On a streak", "streak",
+                            "22.4h in · last played yesterday — pick the run back up.", 91.5),
+            "alternates": [
+                pick("588650", "Dead Cells", 27.1, 5, "Comfort game", "comfort",
+                     "Your go-to — 27.1h and counting.", 63.0),
+                pick("632470", "Disco Elysium", 11.2, 24, "Unfinished", "unfinished",
+                     "11.2h in · untouched for 3 weeks — unfinished business.", 71.3),
+                pick("367520", "Hollow Knight", 41.0, 130, "Rediscover", "rediscover",
+                     "You loved this — 41h, 4 months.", 66.1),
+                pick("2231450", "Pizza Tower", 0.0, None, "Never played", "fresh",
+                     "Installed but never launched — give it a shot.", 52.0),
+            ],
+            "counts": {"streak": 1, "comfort": 3, "unfinished": 2, "rediscover": 1, "fresh": 4},
+            "persona": "Taylor"}
 
 
 def _acf_int(s):
@@ -7366,6 +7771,35 @@ def _tls_public():
     return dict(TLS_ADVERT or {})
 
 
+# The app uses one short-lived ticket per paired host to load several
+# covers. Keep this pool completely separate from single-use HTTPS uploads.
+_IMAGE_TICKETS = {}
+_IMAGE_TICKET_LOCK = threading.Lock()
+_IMAGE_TICKET_TTL = 300
+
+
+def _image_ticket_mint(token):
+    now = time.monotonic()
+    with _IMAGE_TICKET_LOCK:
+        for key, (expiry, _) in list(_IMAGE_TICKETS.items()):
+            if expiry <= now:
+                del _IMAGE_TICKETS[key]
+        if len(_IMAGE_TICKETS) >= 128:
+            raise ValueError("too many outstanding tickets")
+        ticket = secrets.token_hex(16)
+        _IMAGE_TICKETS[ticket] = (now + _IMAGE_TICKET_TTL, hashlib.sha256(token.encode()).digest())
+    return ticket
+
+
+def _image_ticket_ok(ticket, token):
+    with _IMAGE_TICKET_LOCK:
+        expiry, owner = _IMAGE_TICKETS.get(ticket, (0, ""))
+        if expiry <= time.monotonic():
+            _IMAGE_TICKETS.pop(ticket, None)
+            return False
+        return bool(token) and hmac.compare_digest(owner, hashlib.sha256(token.encode()).digest())
+
+
 def _ticket_mint():
     now = time.monotonic()
     with _UPLOAD_TICKET_LOCK:
@@ -7689,6 +8123,37 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError: pass
             _UPLOAD_SLOTS.release()
 
+    def _authorized_image(self, parsed):
+        """For GET /api/steam/<appid>/cover only. Never authorize a control."""
+        if self._authorized():
+            return True
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        tickets = query.get("ticket", [])
+        if tickets:
+            return len(tickets) == 1 and _image_ticket_ok(tickets[0], self.token)
+        # Legacy plaintext Android image loaders may omit custom headers.
+        tokens = query.get("token", [])
+        return (not TLS_ADVERT and len(tokens) == 1 and bool(tokens[0])
+                and tokens[0].isascii() and hmac.compare_digest(tokens[0], self.token))
+
+    def _handle_steam_cover(self, appid, started):
+        root = _steam_root()
+        if _steam_cover_installed(root, appid):
+            cover, kind = _steam_cover(appid, root)
+            if cover:
+                try:
+                    with open(cover, "rb") as f:
+                        body = f.read(_STEAM_ART_MAX_BYTES + 1)
+                except OSError:
+                    body = b""
+                if body.startswith(b"\xff\xd8\xff") and len(body) <= _STEAM_ART_MAX_BYTES:
+                    self._send_bytes(200, body, "image/jpeg", started,
+                                     cache_control="private, max-age=300",
+                                     extra_headers={"X-Couchside-Art": kind,
+                                                    "X-Content-Type-Options": "nosniff"})
+                    return
+        self._send(404, {"error": "no cover"}, started)
+
     def _authorized(self):
         auth = self.headers.get("Authorization", "")
         if not auth.startswith("Bearer "):
@@ -7770,6 +8235,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, {"error": "not found"}, started)
                 return
 
+            cover = re.fullmatch(r"/api/steam/(" + _STEAM_ART_ID + r")/cover", path)
+            if cover and not parsed.params:
+                if not self._authorized_image(parsed):
+                    self._send(401, {"error": "unauthorized"}, started)
+                    return
+                self._handle_steam_cover(cover.group(1), started)
+                return
+
             if not self._authorized():
                 self._send(401, {"error": "unauthorized"}, started)
                 return
@@ -7807,6 +8280,16 @@ class Handler(BaseHTTPRequestHandler):
                 # 404 -> the app hides the section (probe-and-appear).
                 downloads = mock_downloads() if self.mock else steam_downloads()
                 self._send(200, {"downloads": downloads}, started)
+            elif path == "/api/recommend":
+                # "What to play next" — ranks INSTALLED Steam games from local play
+                # history (hours + recency). READ-ONLY: it recommends, it never
+                # launches (the app uses the existing steam-launch path). Probe-and-
+                # appear: 404 without Steam so old/non-gaming boxes hide the feature.
+                if not self.mock and _steam_root() is None:
+                    self._send(404, {"error": "no steam"}, started)
+                else:
+                    data = mock_recommend() if self.mock else _recommend_payload()
+                    self._send(200, data, started)
             elif path == "/api/update/check":
                 # Box does the (cached, 6h) GitHub read; the app reads the
                 # result over the LAN and never touches the internet. Force a
@@ -8018,12 +8501,19 @@ class Handler(BaseHTTPRequestHandler):
                     self.close_connection = True
                     self._send(400, {'error': 'ticket request must be empty'}, started)
                     return
+                # Pinned POST /api/ticket is for image GETs. The uploader
+                # explicitly requests ?once=1 and keeps its 120s single use.
+                once = parse_qs(parsed.query, keep_blank_values=True).get("once")
+                if once is not None and once not in (["1"], ["true"], ["yes"]):
+                    self._send(400, {"error": "invalid ticket scope"}, started)
+                    return
                 try:
-                    ticket = _ticket_mint()
+                    ticket = _ticket_mint() if once else _image_ticket_mint(self.token)
                 except ValueError:
                     self._send(429, {'error': 'too many outstanding tickets'}, started)
                     return
-                self._send(200, {'ticket': ticket, 'ttl': 120}, started)
+                self._send(200, {'ticket': ticket, 'ttl': 120 if once else _IMAGE_TICKET_TTL},
+                           started, extra_headers={"Cache-Control": "no-store"})
                 return
 
             # Authorized: now enforce the size cap, then read the body.
