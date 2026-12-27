@@ -1,34 +1,22 @@
 #!/usr/bin/env bash
-# show-qr.sh: print the Couchside pairing QR code. Run FROM YOUR MAC/PC.
-# Reads the agent token over ssh and renders a QR of the app deep link:
-#   couchside://setup?host=<host>&port=8787&token=<token>
-# Usage: ./show-qr.sh user@host      e.g. ./show-qr.sh deck@steamdeck.local
+# Run from a checkout on your Mac/PC. Only the rendered QR travels back over SSH.
 set -euo pipefail
 
-ARG=${1:-}
-if [[ -z "${ARG}" ]]; then
+if [[ $# != 1 || -z "${1:-}" || "$1" == -* ]]; then
     echo "usage: ./show-qr.sh user@host   (e.g. deck@steamdeck.local)" >&2
     exit 2
 fi
-if [[ "${ARG}" == *@* ]]; then
-    DEST="${ARG}"          # ssh destination (user@host)
-    HOST="${ARG#*@}"       # bare host for the URL
-else
-    DEST="${ARG}"
-    HOST="${ARG}"
-fi
 
-# Token file is owned by the agent user (mode 600), so a plain cat works: no sudo/TTY.
-TOKEN=$(ssh "${DEST}" 'cat /etc/couchside/token')
-
-PAIR_URL="couchside://setup?host=${HOST}&port=8787&token=${TOKEN}"
+# Reuse the installer's probe and bundled renderer even on machines without
+# qrencode. All file reads and loopback checks run as the SSH user on the box.
+here="$(cd "$(dirname "$0")" && pwd)"
+probe="$(sed -n '/^# BEGIN LOCAL PAIRING PROBE$/,/^# END LOCAL PAIRING PROBE$/p' "$here/../install.sh")"
+[[ "$probe" == *"# END LOCAL PAIRING PROBE" ]] || { echo "Missing installer pairing probe." >&2; exit 1; }
 echo "Scan with your phone camera to configure the app:"
-echo
-if command -v qrencode > /dev/null 2>&1; then
-    qrencode -t ansiutf8 "${PAIR_URL}"
-elif command -v npx > /dev/null 2>&1; then
-    # no -t flag: the qrcode CLI's default renderer draws in the terminal
-    npx --yes qrcode "${PAIR_URL}" || echo "${PAIR_URL}"
-else
-    echo "${PAIR_URL}"
-fi
+{
+    echo '__name__ = "couchside_qr"'
+    cat "$here/qr.py"
+    printf '\n%s\n' "$probe"
+    echo 'url = ready_pair_url("/var/lib/couchside/config.json", "/etc/couchside/token")'
+    echo 'print(render_terminal(build_qr(url)))'
+} | ssh -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -- "$1" python3 -I -
