@@ -18,6 +18,12 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.143
+
+- Open **Actions → OpenPuck receiver** in the updated Couchside app to check your receiver firmware, inspect battery and signal, or run a ten-second wireless connection test.
+- **Advanced pairing** shows the slots on each receiver and controller. Rename a pairing, move it between controller slots, or connect two empty slots while keeping your original pairing. Close Steam before editing. Wireless access depends on receiver firmware.
+- Reinstall or update a compatible OpenPuck from the app. Couchside checks the firmware file and confirms that the receiver reconnects after flashing. Official Valve receivers support pairing tools only.
+
 ## 2.9.142
 
 - Seeing “App 489830” in Play? Steam changed how it stores game names. Update the Couchside agent on this PC to restore titles in your recommendations. Your pairing and play history stay in place.

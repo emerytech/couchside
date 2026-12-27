@@ -176,6 +176,8 @@ export type BoxCaps = {
    * `steam` for the tab decision — never hides on a guess.
    */
   launchers?: boolean;
+  /** Windows can accept mouse and keyboard sessions independently of ViGEm. */
+  input_only?: boolean;
   /**
    * Phone->box file drop (POST /api/upload, agent >= 2.9.54). Gates the
    * Console-tab "Send a file to your box" card. Optional: absent on older
@@ -2026,6 +2028,7 @@ export function capsEqual(a?: BoxCaps, b?: BoxCaps): boolean {
     a.steammenus === b.steammenus &&
     a.boxbattery === b.boxbattery &&
     a.launchers === b.launchers &&
+    a.input_only === b.input_only &&
     a.file_upload === b.file_upload &&
     a.session_default === b.session_default &&
     a.display_info === b.display_info &&

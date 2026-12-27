@@ -303,6 +303,7 @@ function normalizeCaps(raw: unknown): BoxCaps | undefined {
   // and the cap never persists, so the Launch tab re-decides from `steam` every
   // launch. undefined stays undefined = "fall back to steam".
   const launchers = bool('launchers');
+  const input_only = bool('input_only');
   // file_upload arrived with agent 2.9.54 — same optional-cap drop trap: omit it
   // here (and from capsEqual) and the cap never persists, so the "Send a file"
   // card re-probes every launch.
@@ -366,7 +367,7 @@ function normalizeCaps(raw: unknown): BoxCaps | undefined {
     gamepad, steam, media, tv, screen, power_schedule,
     screensaver, couchmode, bigpicture, desktop, steamlink, gaming, streamhost,
     steammenus,
-    boxbattery, launchers, file_upload, session_default, display_info, player,
+    boxbattery, launchers, input_only, file_upload, session_default, display_info, player,
     steaminstall, utilities, screenstream, screenstream_h264, audioswitch,
     ledcontrol, openrgb, wlclipboard, medialaunch, usbwake,
   };

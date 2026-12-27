@@ -1443,7 +1443,7 @@ def mock_openpuck_flash(variant='pinned'):
 # Same app id the phone expects (AGENT_APPS in app/lib/api.ts); the Windows
 # agent versions independently of the Linux one.
 APP_NAME = "couchside-agent"
-VERSION = "0.4.15-win"
+VERSION = "0.4.18-win"
 
 _PROGRAMDATA = os.environ.get("ProgramData", r"C:\ProgramData")
 DEFAULT_CONFIG_PATH = os.path.join(_PROGRAMDATA, "Couchside", "config.json")
@@ -2344,7 +2344,7 @@ def set_caps(mock):
         # WIN/ALT-TAB cluster on a ViGEm box), not the Plasma desktop-nav cap.
         CAPS = {k: True for k in
                 ("gamepad", "steam", "media", "tv", "screen", "power_schedule",
-                 "launchers", "utilities")}
+                 "launchers", "input_only", "utilities")}
         CAPS["screensaver"] = False
         CAPS["couchmode"] = False
         CAPS["desktop"] = False
@@ -2354,6 +2354,8 @@ def set_caps(mock):
         # ViGEmBus connect, not just the DLL loading, or a driver-less box reports
         # gamepad:true and the app opens a pad it can never create (see vigem_ready).
         "gamepad": safe(vigem_ready),
+        # Protocol support, independent of ViGEm; Win32 injection can still be paused.
+        "input_only": True,
         "steam": _steam_root() is not None,
         "launchers": safe(_any_launcher_source),
         "utilities": True,
@@ -6017,6 +6019,8 @@ class WinKeyboard:
                         inputs.append(_key_input(VK_TAB, False))
                     else:
                         inputs.extend(_unicode_key_inputs(ch))
+            elif kind == "camera":
+                inputs.append(_key_input(ord(ev[1].upper()), bool(ev[2])))
             elif kind == "key":
                 vk = SPECIAL_KEYS[ev[1]]
                 inputs.append(_key_input(vk, True))
@@ -6146,6 +6150,12 @@ def keyboard_events(msg):
     device, so any character is deliverable; only unknown special-key names
     are rejected here."""
     t = msg.get("t")
+    if t == "kh":
+        key, value = msg.get("key"), msg.get("v")
+        if key not in _CAMERA_KEYS or type(value) is not int or value not in (0, 1):
+            raise ValueError("invalid camera key")
+        # Held keys must pass the same foreground and privilege checks as taps.
+        return [("camera", key, value)]
     if t == "kt":
         text = msg.get("text")
         if not isinstance(text, str):
@@ -6544,13 +6554,78 @@ def _fg_watch_loop():
             pass
 
 
+# A missed release must not keep WASD down after a handoff or a lost phone.
+# Each key has its own lease so a held diagonal cannot renew a lost key-up.
+_CAMERA_KEYS = ("w", "a", "s", "d")
+_CAMERA_KEY_LOCK = threading.RLock()
+_CAMERA_KEY_ENTRIES = {}
+_CAMERA_KEY_WORKER = None
+
+
+def _camera_keys_release(entry, keys=None):
+    with _CAMERA_KEY_LOCK:
+        owned = entry.get("camera_keys", {})
+        for key in list(owned) if keys is None else keys:
+            if key not in owned:
+                continue
+            other = any(e is not entry and key in e["camera_keys"]
+                        for e in _CAMERA_KEY_ENTRIES.values())
+            if not other:
+                try:
+                    entry["keyboard"].emit([("camera", key, 0)])
+                except (OSError, ValueError):
+                    # A blocked key-up remains owed, even after disconnect.
+                    owned[key] = time.monotonic() + .05
+                    continue
+            del owned[key]
+        if not owned:
+            _CAMERA_KEY_ENTRIES.pop(id(entry), None)
+            if entry.pop("defer_keyboard_close", False):
+                keyboard, entry["keyboard"] = entry["keyboard"], None
+                try:
+                    keyboard.destroy()
+                except Exception:
+                    pass
+
+
+def _camera_keys_watch():
+    global _CAMERA_KEY_WORKER
+    while True:
+        time.sleep(.05)
+        with _CAMERA_KEY_LOCK:
+            now = time.monotonic()
+            for entry in list(_CAMERA_KEY_ENTRIES.values()):
+                expired = [k for k, until in entry["camera_keys"].items() if until <= now]
+                _camera_keys_release(entry, expired)
+            if not _CAMERA_KEY_ENTRIES:
+                _CAMERA_KEY_WORKER = None
+                return
+
+
+def _camera_key(entry, key, value):
+    global _CAMERA_KEY_WORKER
+    with _CAMERA_KEY_LOCK:
+        if not value:
+            _camera_keys_release(entry, [key])
+            if key in entry.get('camera_keys', {}):
+                raise OSError('Camera key release pending')
+            return
+        owned = entry.setdefault("camera_keys", {})
+        if not any(key in e["camera_keys"] for e in _CAMERA_KEY_ENTRIES.values()):
+            entry["keyboard"].emit([("camera", key, 1)])
+        owned[key] = time.monotonic() + .5
+        _CAMERA_KEY_ENTRIES[id(entry)] = entry
+        if _CAMERA_KEY_WORKER is None:
+            _CAMERA_KEY_WORKER = threading.Thread(target=_camera_keys_watch, daemon=True)
+            _CAMERA_KEY_WORKER.start()
+
+
 def _release_devices(entry):
     """Demote a session that stays connected as a waiter: destroy its gamepad
     (one pad per holder — the new holder brings its own) but KEEP the mouse and
-    keyboard so regaining control is instant. Mouse buttons are defensively
-    released (a drag could be mid-press at demote; keyboard frames always pair
-    press+release, so keys can never be left held). No settle-window guard is
-    needed as on Linux — SendInput is instant."""
+    keyboard so regaining control is instant. Release held mouse buttons and
+    camera keys before the next session can start sending input."""
+    _camera_keys_release(entry)
     dev = entry.get("device")
     if dev is not None:
         try:
@@ -6567,36 +6642,80 @@ def _release_devices(entry):
 
 
 def _make_holder(entry, mock):
-    """Give `entry` the gamepad device and mark it holder, then send hello.
-    A session only ever receives hello on becoming the holder (waiters get
-    'waiting' instead), so hello IS the "you have control now" signal. Returns
-    False (and closes the session) if ViGEm fails. Mouse/keyboard are
-    pre-created for frame-path parity with the Linux agent (both are instant to
-    construct on Windows; a create failure is non-fatal — the lazy path in
-    _gamepad_message retries on first use)."""
+    # Serialize activation with input emission and ownership changes. A late
+    # activation cannot revive a superseded session.
+    with GAMEPAD_LOCK:
+        if GAMEPAD_HOLDER is not entry:
+            return False
+        return _activate_holder(entry, mock)
+
+
+def _activate_holder(entry, mock):
+    """Grant this session's fixed input mode, then acknowledge with hello.
+
+    Input-only clients share ownership and lifecycle with ordinary pads, but
+    must never load ViGEm or create a controller. Omitted mode stays gamepad.
+    Device creation failure never leaves input enabled on a provisional holder.
+    """
+    input_only = entry.get("mode", "gamepad") == "input"
     try:
-        entry["device"] = MockGamepad() if mock else ViGEmGamepad()
+        if not input_only and entry.get("device") is None:
+            entry["device"] = MockGamepad() if mock else ViGEmGamepad()
+        for slot, factory in (("mouse", MockMouse if mock else WinMouse),
+                              ("keyboard", MockKeyboard if mock else WinKeyboard)):
+            if entry.get(slot) is None:
+                try:
+                    entry[slot] = factory()
+                except Exception:
+                    if input_only:
+                        raise
+                    # Preserve legacy lazy retry for existing controller clients.
+                    print("[gamepad] %s pre-create failed (lazy path will retry)"
+                          % slot, flush=True)
     except Exception as e:
+        entry["held"] = False
+        _release_devices(entry)
         print("[gamepad] device create failed: %s" % e, flush=True)
-        _wsend_json(entry, {"t": "err", "msg": "gamepad unavailable: %s" % e})
+        _wsend_json(entry, {"t": "err", "msg": "input unavailable" if input_only
+                            else "gamepad unavailable: %s" % e})
         _wsend_op(entry, WS_OP_CLOSE)
+        try:
+            entry["conn"].shutdown(socket.SHUT_RDWR)
+        except (OSError, AttributeError):
+            pass
         return False
     entry["held"] = True
     entry["requested"] = False
     entry["input_err_count"] = 0
     entry["input_blocked"] = False
-    _wsend_json(entry, {"t": "hello", "dev": entry["device"].name,
-                        "text": "unicode"})
-    for slot, factory in (("mouse", MockMouse if mock else WinMouse),
-                          ("keyboard", MockKeyboard if mock else WinKeyboard)):
-        if entry.get(slot) is None:
-            try:
-                entry[slot] = factory()
-            except Exception as e:
-                print("[gamepad] %s pre-create failed (lazy path will retry):"
-                      " %s" % (slot, e), flush=True)
+    hello = {"t": "hello", "dev": "input" if input_only else entry["device"].name,
+             "text": "unicode"}
+    if input_only:
+        hello["mode"] = "input"
+    if entry.get("nopad"):
+        hello["dev"] = "keyboard only"
+    if not input_only or entry.get("nopad"):
+        hello.update(no_pad=bool(entry.get("nopad")), camera_keys=list(_CAMERA_KEYS))
+    _wsend_json(entry, hello)
     print("[gamepad] control -> %s" % entry.get("name"), flush=True)
     return True
+
+
+def _session_mode(query):
+    """An immutable per-connection choice; reject ambiguous or unknown modes."""
+    params = parse_qs(query, keep_blank_values=True)
+    values = params.get("mode", ["gamepad"])
+    if len(values) != 1 or values[0] not in ("gamepad", "input"):
+        raise ValueError("mode must be gamepad or input")
+    # Legacy mobile clients request keyboard-only control with nopad=1.
+    nopad = params.get("nopad", ["0"])
+    if len(nopad) != 1 or nopad[0] not in ("0", "1"):
+        raise ValueError("nopad must be 0 or 1")
+    if nopad[0] == "1":
+        if params.get("mode") == ["gamepad"]:
+            raise ValueError("conflicting input modes")
+        return "input"
+    return values[0]
 
 
 # ---------------------------------------------------------------------------
@@ -6716,6 +6835,22 @@ def pair_pin_check(pin):
 _BOX_POP_LOCK = threading.Lock()
 _BOX_POP_AT = [0.0]                 # monotonic time of the last box-screen pop
 _BOX_POP_COOLDOWN = 5.0             # hard floor between pops
+
+
+def render_air_mouse_page():
+    """Static local target exercise. No credentials, remote scripts or control API."""
+    return r'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Couchside · Air Mouse setup</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0b1120;color:#e8eef9;font:22px system-ui}header{position:absolute;top:3vh;left:5vw;right:5vw;text-align:center}h1{font-size:32px;margin:0 0 12px}p{color:#a5b3ca;margin:8px}button{background:#152034;color:#e8eef9;border:1px solid #33445f;border-radius:14px;padding:12px 22px;font:inherit;cursor:pointer}#target{position:absolute;width:88px;height:88px;border-radius:50%;border:3px solid #25cdb8;background:#153a40;transform:translate(-50%,-50%);pointer-events:none;display:grid;place-items:center;font-size:38px;box-shadow:0 0 0 18px #25cdb815}footer{position:absolute;bottom:3vh;width:100%;text-align:center}#result{color:#25cdb8}#close{position:absolute;right:20px;top:16px}</style>
+<header><h1>Air Mouse · four-target setup</h1><p id="instruction">On your phone, use Quick calibrate while holding still. Turn Air Mouse on.</p><p>Move the cursor onto each target, then tap Confirm target on your phone.</p><p id="result" aria-live="polite">Target 1 of 4</p></header><button id="close">Exit</button><div id="target" aria-hidden="true">+</div>
+<footer><p>Point the phone toward the TV, screen facing up (Remote grip). Use Speed to tune movement.</p><p>Hold still to pause. Recenter stops motion so you can comfortably regrip; it does not move the cursor.</p><button id="restart">Start again</button> <button id="full">Full screen</button></footer>
+<script>
+'use strict';
+const spots=[[.25,.36],[.75,.36],[.75,.67],[.25,.67]], target=document.querySelector('#target'), result=document.querySelector('#result');let step=0,errors=[];
+function place(){target.style.left=spots[Math.min(step,3)][0]*100+'vw';target.style.top=spots[Math.min(step,3)][1]*100+'vh'}
+function reset(){step=0;errors=[];target.hidden=false;target.style.display='grid';result.textContent='Target 1 of 4';place()}
+document.addEventListener('click',e=>{if(e.target.closest('button')||step>=4)return;const p=spots[step];errors.push(Math.hypot(e.clientX-innerWidth*p[0],e.clientY-innerHeight*p[1])/Math.min(innerWidth,innerHeight));step++;if(step===4){target.style.display='none';const mean=errors.reduce((a,b)=>a+b,0)/4;result.textContent=mean<.05?'Four targets complete · accuracy looks good.':'Four targets complete · try a slower Speed and repeat for more precision.';document.querySelector('#instruction').textContent='Now hold still and check for drift. If it drifts, turn Air Mouse off and Quick calibrate again.'}else{result.textContent='Target '+(step+1)+' of 4';place()}});
+document.querySelector('#restart').onclick=reset;document.querySelector('#full').onclick=()=>{if(document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(()=>{})};document.querySelector('#close').onclick=()=>{window.close();document.querySelector('#instruction').textContent='Test finished. Turn Air Mouse off on your phone, then close this browser or return to Steam.';target.style.display='none';step=4};document.addEventListener('keydown',e=>{if(e.key==='Escape'){target.style.display='none';step=4;result.textContent='Test stopped. Turn Air Mouse off on your phone.'}});reset();
+</script></html>'''
 
 
 def pair_show_on_box(port):
@@ -7396,6 +7531,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._handle_gamepad_ws(parsed, started)
                 return
 
+            if path == "/air-mouse":
+                if not self._is_loopback() or not self._host_header_is_local():
+                    self._send(403, {"error": "forbidden"}, started)
+                    return
+                self._send_html(200, render_air_mouse_page(), started)
+                return
+
             if path == "/pair":
                 # LOCALHOST-ONLY: two gates, both required (see the Linux
                 # agent's security notes).
@@ -7662,6 +7804,24 @@ class Handler(BaseHTTPRequestHandler):
             if not (self._authorized() or ticket_ok):
                 self.close_connection = True
                 self._send(401, {"error": "unauthorized"}, started)
+                return
+
+            if path == "/api/air-mouse/show":
+                # Fixed local URL only; authenticated callers cannot supply a URL.
+                # Close because this action does not consume a request body.
+                self.close_connection = True
+                with _BOX_POP_LOCK:
+                    now = time.monotonic()
+                    if now - _BOX_POP_AT[0] < _BOX_POP_COOLDOWN:
+                        self._send(429, {"error": "Please wait before opening setup again"}, started)
+                        return
+                    _BOX_POP_AT[0] = now
+                try:
+                    os.startfile("http://localhost:%d/air-mouse" % self.port)
+                except Exception:
+                    self._send(503, {"error": "Could not open the on-box browser"}, started)
+                    return
+                self._send(200, {"ok": True, "requested": True}, started)
                 return
 
             if path in ('/api/upload', '/api/ticket'):
@@ -8111,6 +8271,13 @@ class Handler(BaseHTTPRequestHandler):
                        extra_headers={"Connection": "close"})
             return
 
+        try:
+            _session_mode(parsed.query)
+        except ValueError as e:
+            self._send(400, {"error": str(e)}, started,
+                       extra_headers={"Connection": "close"})
+            return
+
         key = self.headers.get("Sec-WebSocket-Key", "")
         upgrade = (self.headers.get("Upgrade") or "").lower()
         if upgrade != "websocket" or not key:
@@ -8147,7 +8314,9 @@ class Handler(BaseHTTPRequestHandler):
         # clients that send no param) = grab it, the pre-2.9.2 behavior.
         ask = q.get("handoff", ["takeover"])[0] == "ask"
         entry = {"conn": conn, "device": None, "mouse": None, "keyboard": None,
-                 "name": name, "held": False, "requested": False,
+                 "name": name, "mode": _session_mode(urlparse(self.path).query),
+                 "nopad": q.get("nopad", [""])[0] == "1",
+                 "held": False, "requested": False,
                  "input_err_count": 0, "input_blocked": False,
                  "slock": threading.Lock()}
 
@@ -8166,12 +8335,12 @@ class Handler(BaseHTTPRequestHandler):
             else:  # takeover
                 holder["held"] = False
                 demoted = holder
+                _release_devices(demoted)
                 GAMEPAD_HOLDER = entry
                 entry["held"] = True
                 role = "hold"
 
         if demoted is not None:
-            _release_devices(demoted)
             _wsend_json(demoted, {"t": "released", "by": name})
         if role == "hold":
             if not _make_holder(entry, self.mock):
@@ -8231,6 +8400,10 @@ class Handler(BaseHTTPRequestHandler):
         global GAMEPAD_HOLDER
         promote = None
         with GAMEPAD_LOCK:
+            if entry not in GAMEPAD_SESSIONS:
+                return  # activation failure and recv-finally may both clean up
+            entry["held"] = False
+            _release_devices(entry)
             was_holder = GAMEPAD_HOLDER is entry
             if entry in GAMEPAD_SESSIONS:
                 GAMEPAD_SESSIONS.remove(entry)
@@ -8242,8 +8415,15 @@ class Handler(BaseHTTPRequestHandler):
                 if promote is not None:
                     GAMEPAD_HOLDER = promote
             # Grab refs while we hold the lock so a concurrent promote can't race.
-            devices = [entry.get("device"), entry.get("mouse"),
-                       entry.get("keyboard")]
+            devices = [entry.get("mouse")]
+            entry["mouse"] = None
+            with _CAMERA_KEY_LOCK:
+                if entry.get("camera_keys"):
+                    # Keep the keyboard alive until the last key-up succeeds.
+                    entry["defer_keyboard_close"] = True
+                else:
+                    devices.append(entry.get("keyboard"))
+                    entry["keyboard"] = None
         for dev in devices:
             if dev is not None:
                 try:
@@ -8261,7 +8441,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # Message-type prefixes routed to the mouse / keyboard virtual devices.
     _MOUSE_TYPES = frozenset(("m", "mb", "mw"))
-    _KEYBOARD_TYPES = frozenset(("kt", "k"))
+    _KEYBOARD_TYPES = frozenset(("kt", "k", "kh"))
 
     # Control frames (holder handoff) — handled regardless of hold state.
     _CONTROL_TYPES = frozenset(("grant", "deny", "request", "force"))
@@ -8276,6 +8456,8 @@ class Handler(BaseHTTPRequestHandler):
         deny = None
         with GAMEPAD_LOCK:
             holder = GAMEPAD_HOLDER
+            if entry not in GAMEPAD_SESSIONS:
+                return False
             if t in ("grant", "deny") and entry is not holder:
                 return True  # only the holder may grant/deny
             if t == "grant":
@@ -8284,7 +8466,7 @@ class Handler(BaseHTTPRequestHandler):
                 if target is not None:
                     entry["held"] = False
                     demoted = entry
-                    target["held"] = True  # provisional; device made below
+                    target["held"] = False  # enabled only after devices are ready
                     GAMEPAD_HOLDER = target
                     promote = target
             elif t == "deny":
@@ -8300,15 +8482,21 @@ class Handler(BaseHTTPRequestHandler):
                 if holder is not None and entry is not holder:
                     holder["held"] = False
                     demoted = holder
-                    entry["held"] = True
+                    entry["held"] = False
                     GAMEPAD_HOLDER = entry
                     promote = entry
+            if demoted is not None:
+                _release_devices(demoted)
         if demoted is not None:
-            _release_devices(demoted)
             _wsend_json(demoted, {"t": "released",
                                   "by": (promote or {}).get("name")})
-        if promote is not None:
-            _make_holder(promote, self.mock)
+        if promote is not None and not _make_holder(promote, self.mock):
+            # Failed grant must not strand every remaining client as a waiter.
+            # Cleanup is idempotent with the failed peer's receive-finally.
+            with GAMEPAD_LOCK:
+                failed_holder = GAMEPAD_HOLDER is promote
+            if failed_holder:
+                self._gamepad_cleanup(promote)
         if notify_holder is not None:
             _wsend_json(notify_holder, {"t": "control_request",
                                         "name": entry.get("name")})
@@ -8337,11 +8525,20 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if t in self._CONTROL_TYPES:
             return self._handle_control(entry, t)
-        # Input frames only from the holder; a waiter's input is ignored.
-        if not entry.get("held"):
+        # Handoff waits for an in-flight emit before releasing devices. This
+        # prevents a late mouse-down from being sent after its release on demote.
+        with GAMEPAD_LOCK:
+            return self._gamepad_input(entry, msg)
+
+    def _gamepad_input(self, entry, msg):
+        # Existing helper callers omit mode. Input-only sessions additionally
+        # check identity, so stale flags cannot revive a disconnected client.
+        if not entry.get("held") or (entry.get("mode") == "input" and
+                                     GAMEPAD_HOLDER is not entry):
             return True
 
         # Select decoder, target device slot, and lazy device factory.
+        t = msg.get("t")
         if t in self._MOUSE_TYPES:
             decode, slot = mouse_events, "mouse"
             factory = MockMouse if self.mock else WinMouse
@@ -8349,6 +8546,10 @@ class Handler(BaseHTTPRequestHandler):
             decode, slot = keyboard_events, "keyboard"
             factory = MockKeyboard if self.mock else WinKeyboard
         else:
+            if entry.get("mode") == "input":
+                _wsend_json(entry, {"t": "err", "msg": "controller input not allowed in input mode"})
+                _wsend_op(entry, WS_OP_CLOSE)
+                return False
             decode, slot, factory = gamepad_events, "device", None
 
         try:
@@ -8398,7 +8599,11 @@ class Handler(BaseHTTPRequestHandler):
                 return True
 
         try:
-            target.emit(events)
+            if t == "kh":
+                _, key, value = events[0]
+                _camera_key(entry, key, value)
+            else:
+                target.emit(events)
             entry["input_err_count"] = 0
             if entry.get("input_blocked"):  # was blocked, now working again
                 entry["input_blocked"] = False
