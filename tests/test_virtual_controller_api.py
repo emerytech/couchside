@@ -177,13 +177,21 @@ class Api(unittest.TestCase):
                     + b'\x01Exe\x00"' + str(exe).encode() + b'"\x00\x08')
         vdf = folder / "shortcuts.vdf"
         wrong = entry(46, self.base / "Wi-Fi Pad Extra")
+        helper = self.base / "py_modules/artwork.py"
+        helper.parent.mkdir(parents=True)
+        helper.touch()
         vdf.write_bytes(wrong)
         self.assertFalse(self.request({"action": "open"})["ok"])
         self.launch.assert_not_called()
+        self.run.assert_not_called()
         vdf.write_bytes(wrong * (agent.MAX_SHORTCUTS + 1) + entry(47, self.base / "Wi-Fi%20Pad"))
         with patch.object(agent, "SS_FIRST_LAUNCH_GAP_S", 0):
+            self.run.side_effect = subprocess.TimeoutExpired("artwork", 3)
             self.assertTrue(self.request({"action": "open"})["ok"])
+            self.assertEqual(self.run.call_args.args[0], ["/usr/bin/python3", "-IB", str(helper)])
+            helper.unlink()  # Older packages still open.
             self.assertTrue(self.request({"action": "open"})["ok"])
+        self.run.assert_called_once()
         self.assertEqual(self.launch.call_count, 3)
         for item in self.launch.call_args_list:
             self.assertEqual(item.args[0], ["steam", "steam://rungameid/%d" % agent._ss_gameid(47)])

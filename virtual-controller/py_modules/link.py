@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Paired point-to-point Couchside controller transport, independent of Decky."""
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, suppress
 import hashlib
 import json
 import os
@@ -11,12 +12,16 @@ import ssl
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 
 from . import routes
 
 PORT = 48762
 FRAME = struct.Struct("!I38s")
+# Echo the last host acknowledgement sampled before reading this input.
+# The receiver can discard a TCP backlog after a scan without clock sync.
+ECHO_FRAME = struct.Struct("!II38s")
 ACK = struct.Struct("!III")
 NEUTRAL = bytes(38)
 WIFI_HZ = 500
@@ -25,8 +30,10 @@ TICK = 1 / WIFI_HZ
 RELEASE = .120
 TIMEOUT = .500
 CONFIG = Path.home() / ".config/couchside/wifi-pad"
-PROTOCOL = "couchside-wifi-pad/2"
+PROTOCOL = "couchside-wifi-pad/3"
+V2 = "couchside-wifi-pad/2"
 LEGACY = "couchside-wifi-pad/1"
+PROTOCOLS = (PROTOCOL, V2, LEGACY)
 
 
 def identity(root):
@@ -78,21 +85,21 @@ def context(root, server, peers=None):
     ctx.load_cert_chain(root/"local.pem", root/"private.key")
     for cert in peers if peers is not None else _peers(root, server):
         ctx.load_verify_locations(cadata=cert)
-    ctx.set_alpn_protocols([PROTOCOL, LEGACY])
+    ctx.set_alpn_protocols(list(PROTOCOLS))
     if server:
         ctx.num_tickets = 0
     return ctx
 
 
-def connect(raw, root, server, ctx, peers=None):
-    raw.settimeout(3)
+def connect(raw, root, server, ctx, peers=None, timeout=3):
+    raw.settimeout(timeout)
     if raw.family in (socket.AF_INET, socket.AF_INET6):
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     sock = ctx.wrap_socket(raw, server_side=server)
     try:
         if peers is None:
             peers = _peers(root, server)
-        if sock.selected_alpn_protocol() not in (PROTOCOL, LEGACY) or sock.getpeercert(True) not in peers:
+        if sock.selected_alpn_protocol() not in PROTOCOLS or sock.getpeercert(True) not in peers:
             raise ConnectionError("This device is not paired with Wi-Fi Pad")
         sock.settimeout(RELEASE)
         return sock
@@ -115,28 +122,44 @@ def receive(sock, buf, fmt, wait):
     return data
 
 
-def relay(sock, controller, stop):
+def relay(sock, controller, stop, *, echo=False):
     """Require in-order full states. Never expose a peer-supplied HID report."""
     buf, expected = bytearray(), 1
     last = time.monotonic()
     start, count = last, 0
+    paused = False
+    challenge, issued = None, 0.
     sock.sendall(b"R")
     while not stop.is_set():
         controller.pump()
-        packet = receive(sock, buf, FRAME, .003)
+        packet = receive(sock, buf, ECHO_FRAME if echo else FRAME, .003)
         now = time.monotonic()
         # TCP can deliver a backlog of old presses when a stalled link recovers.
-        # End the session at neutralization, even if a frame just arrived.
-        if count and now - last > RELEASE:
+        # Neutralize at the original deadline, even if a frame just arrived.
+        if count and not paused and now - last > RELEASE:
             controller.send(NEUTRAL)
-            raise TimeoutError("Input stalled. Reconnect to resume.")
+            if not echo:
+                raise TimeoutError("Input stalled. Reconnect to resume.")
+            paused = True
+            challenge = None
         if now - last > TIMEOUT:
             raise TimeoutError("Input timed out")
         if packet:
-            seq, state = packet
+            seq, state = packet[0], packet[-1]
             if seq != expected:
                 raise ValueError("Bad controller frame number")
             expected = (expected + 1) & 0xffffffff
+            if paused:
+                # Only accept samples taken after a post-stall ACK went
+                # back to the handheld. Expire the challenge if the radio
+                # stalls again. Sequence arithmetic also handles uint32 wrap.
+                if challenge is None or now - issued > RELEASE:
+                    challenge, issued = seq, now
+                age = (seq - packet[1]) & 0xffffffff
+                if not 0 < age <= ((seq - challenge) & 0xffffffff):
+                    sock.sendall(ACK.pack(seq, controller.handshakes, controller.heartbeats))
+                    continue
+                paused = False
             controller.send(state)
             count += 1
             if count == 1:
@@ -168,9 +191,9 @@ def read_hints(root):
     return []
 
 
-def _route(sock, root, fallback):
+def _route(sock, root, *, remember=True):
     if sock.selected_alpn_protocol() == LEGACY:
-        return fallback
+        return "LAN", []
     # Refresh the pinned peer's interface inventory after every successful
     # handshake. The next connection can recover a newly plugged-in cable.
     sock.sendall(b"Q")
@@ -178,19 +201,24 @@ def _route(sock, root, fallback):
     if length > 4096:
         raise ValueError("Route reply too large")
     hints = json.loads(_exact(sock, length))
-    if not isinstance(hints, list) or any(not isinstance(h, dict) for h in hints):
+    if not isinstance(hints, list) or len(hints) > 16 or any(not isinstance(h, dict) for h in hints):
         raise ValueError("Invalid routes")
-    if hints:
+    address = sock.getpeername()[0]
+    current = next((item for item in hints if item.get("address") == address), {})
+    route = current.get("route")
+    # Only a new receiver can hand off this handshake without creating a
+    # controller. Never trust a cached redirect flag on a later connection.
+    retry = current.pop("reselect", False) is True and route == "Wi-Fi"
+    if hints and remember:
         try:
             with tempfile.NamedTemporaryFile(dir=root, delete=False) as out:
                 out.write(json.dumps(hints).encode())
             os.replace(out.name, root/"routes.json")
         except OSError:
             pass  # Read-only config is fine, just keep the previous routes.
-    for item in hints:
-        if item.get("address") == sock.getpeername()[0]:
-            return item.get("route", fallback)
-    return fallback
+    if route not in ("Ethernet", "Wi-Fi"):
+        route = "LAN"
+    return route, hints if retry else []
 
 
 def serve(listener, root, stop, factory, once=False, radio=None):
@@ -214,21 +242,32 @@ def serve(listener, root, stop, factory, once=False, radio=None):
                     serial, mac = peers[sock.getpeercert(True)]
                     if wireless and mac != addr[0].upper():
                         raise ConnectionError("Bluetooth peer does not match its certificate")
-                    sock.settimeout(10)
+                    # Resolve from the local destination address, never a
+                    # peer-supplied device name. No network queries per frame.
+                    endpoints = [] if wireless else routes.addresses(sock)[:16]
+                    # If an interface dies right after binding, don't block
+                    # the next (Wi-Fi) dial for the full capture timeout.
+                    modern = not wireless and sock.selected_alpn_protocol() in (PROTOCOL, V2)
+                    sock.settimeout(1 if modern else 10)
                     sock.sendall(b"P")
                     request = sock.recv(1)
-                    if request == b"Q" and not wireless and sock.selected_alpn_protocol() == PROTOCOL:
-                        hints = json.dumps(routes.addresses()[:16]).encode()
+                    if request == b"Q" and modern:
+                        hints = json.dumps(endpoints).encode()
                         sock.sendall(struct.pack("!H", len(hints)) + hints)
+                        sock.settimeout(10)
                         request = sock.recv(1)
-                    if request != b"S":
+                        if request == b"E" and any(item.get("reselect") for item in endpoints):
+                            # Reselect before capture. No input has been sent.
+                            continue
+                    echo = not wireless and sock.selected_alpn_protocol() == PROTOCOL and request == b"F"
+                    if request != b"S" and not echo:
                         raise ValueError("Expected start of session")
                     sock.settimeout(RELEASE)
                     with factory(serial) as controller:
                         print("Connected", "Bluetooth" if wireless else sock.getsockname()[0],
                               controller.serial, flush=True)
                         try:
-                            relay(sock, controller, stop)
+                            relay(sock, controller, stop, echo=echo)
                         finally:
                             print("Disconnected. Feature reads:", controller.handshakes,
                                   "host writes:", controller.heartbeats, flush=True)
@@ -238,9 +277,10 @@ def serve(listener, root, stop, factory, once=False, radio=None):
             return
 
 
-def stream(sock, pad, stop, update, route="LAN"):
-    sock.settimeout(3)
-    sock.sendall(b"S")
+def stream(sock, pad, stop, update, route="LAN", *, start_timeout=3):
+    sock.settimeout(start_timeout)
+    echo = route != "Bluetooth" and sock.selected_alpn_protocol() == PROTOCOL
+    sock.sendall(b"F" if echo else b"S")
     if sock.recv(1) != b"R":
         raise ConnectionError("Receiver could not create the controller. Check virtual input access on the Steam Machine.")
     sock.settimeout(RELEASE)
@@ -259,7 +299,7 @@ def stream(sock, pad, stop, update, route="LAN"):
                 raise ValueError("Invalid controller state")
             seq = (seq + 1) & 0xffffffff
             sent[seq] = now
-            sock.sendall(FRAME.pack(seq, state))
+            sock.sendall(ECHO_FRAME.pack(seq, last_ack, state) if echo else FRAME.pack(seq, state))
             # Absolute deadlines avoid accumulating scheduler jitter. Skip
             # missed periods rather than replay stale states in a burst.
             next_send = max(now + tick/2, next_send + tick)
@@ -283,18 +323,18 @@ def stream(sock, pad, stop, update, route="LAN"):
             rtt = sample if rtt is None else .9*rtt + .1*sample
 
 
-def _open(raw, root, ctx, route):
+def _open(raw, root, ctx, route, *, alternate=False, remember=True):
     with raw:
-        sock = connect(raw, root, False, ctx)
+        sock = connect(raw, root, False, ctx, timeout=1 if alternate else 3)
         try:
             # With TLS 1.3 the first application byte also confirms the
             # server accepted our client certificate. Only then grab input.
-            sock.settimeout(4)
+            sock.settimeout(1 if alternate else 4)
             if sock.recv(1) != b"P":
                 raise ConnectionError("Pairing was rejected")
-            if route != "Bluetooth":
-                route = _route(sock, root, route)
-            return sock, route
+            if route == "Bluetooth":
+                return sock, route, []
+            return sock, *_route(sock, root, remember=remember)
         except BaseException:
             sock.close()
             raise
@@ -312,22 +352,114 @@ def dial(host, root, stop, port, transport):
     if transport == "bluetooth":
         from . import bluetooth_link
         raw = bluetooth_link.connect(bluetooth_address(root))
-        return _open(raw, root, ctx, "Bluetooth")
+        sock, route, _ = _open(raw, root, ctx, "Bluetooth")
+        return sock, route
     if transport != "wifi":
         raise ValueError("Unsupported transport")
     choices = routes.candidates(host, read_hints(root))
     if not choices:
         raise ConnectionError("No Steam Machine address found. Check the local network.")
-    for i, item in enumerate(choices):
+    attempted = set()
+    reselected = False
+    while choices:
         if stop.is_set():
             raise ConnectionAbortedError("Connection cancelled")
-        try:
-            timeout = .45 if i+1 < len(choices) else 3
-            raw = socket.create_connection((item["address"], port), timeout=timeout)
-            return _open(raw, root, ctx, item["route"])
-        except (OSError, ValueError):
-            if i+1 == len(choices):
-                raise
+        item = choices.pop(0)
+        attempted.add(item["address"])
+        # Exhaust the handheld's paths to the wired receiver before trying
+        # a different receiver address.
+        paths = routes.sender_paths(item["address"])
+        for i, path in enumerate(paths):
+            if stop.is_set():
+                raise ConnectionAbortedError("Connection cancelled")
+            alternate = bool(choices) or i+1 < len(paths)
+            try:
+                raw = routes.open_sender((item["address"], port), path, .45 if alternate else 3)
+                sock, route, fresh = _open(raw, root, ctx, item["route"], alternate=alternate)
+                break
+            except (OSError, ValueError):
+                if not alternate:
+                    raise
+        else:
+            continue
+        if fresh and not reselected:
+            # A dock may have appeared since pairing. Give a newly discovered
+            # wired address one try, then go straight back to this known-good
+            # connection. Do all this before grabbing the handheld controls.
+            wired = routes.new_ethernet(item["address"], fresh, attempted)
+            if wired:
+                reselected = True
+                with sock, suppress(OSError):
+                    sock.sendall(b"E")
+                choices[:0] = [wired, item]
+                continue
+        return sock, route
+
+
+def _wifi_peer(root, port, old_address, dock):
+    """Authenticate one local Wi-Fi endpoint. Only the owner can start input."""
+    if dock:
+        path = routes.undock_path(dock, old_address)
+        if path:
+            # The handheld lost the cable. Its paired receiver can still
+            # be wired, even if it has no wireless interface at all.
+            ctx = context(root, False)
+            raw = routes.open_sender((old_address, port), path, .4)
+            sock, route, _ = _open(raw, root, ctx, "LAN", alternate=True, remember=False)
+            return sock, route
+    for peer in routes.candidates("", read_hints(root), local_only=True):
+        if peer["route"] != "Wi-Fi" or peer["address"] == old_address:
+            continue
+        ctx = context(root, False)
+        raw = socket.create_connection((peer["address"], port), timeout=.4)
+        sock, route, _ = _open(raw, root, ctx, "Wi-Fi", alternate=True, remember=False)
+        if route == "Wi-Fi":
+            return sock, route
+        sock.close()
+        break
+    raise ConnectionError("No paired Wi-Fi receiver available.")
+
+
+def _switch_to_wifi(root, port, address, dock, pad, stop, update):
+    """One bounded attempt within this capture. Never grab controls again."""
+    update(dict(phase="switching", route="Wi-Fi", buttons=0, lx=0, ly=0, rx=0, ry=0, lt=0, rt=0))
+    # Handshake off the input thread. Poll and discard controls during the
+    # gap so the guards and escape gestures stay live even on a dead network.
+    # Keep all TLS I/O for the replacement socket on its new thread. On
+    # SteamOS a read there can otherwise inherit the old stream's EPIPE
+    # when we switch back to the thread that lost its Ethernet connection.
+    ready, proceed = threading.Event(), threading.Event()
+    allowed = False
+
+    def reconnect():
+        sock, route = _wifi_peer(root, port, address, dock)
+        with closing(sock):
+            ready.set()
+            proceed.wait()
+            if allowed and not stop.is_set():
+                stream(sock, pad, stop, update, route, start_timeout=.35)
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(reconnect)
+    pool.shutdown(wait=False)
+    deadline = time.monotonic() + .85
+    try:
+        while not ready.wait(.008):
+            if stop.is_set():
+                return
+            if future.done():
+                return future.result()
+            pad.read()
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+        # Only one thread may read the pad. A late or cancelled handshake
+        # only closes its socket, and cannot start a receiver or grab input.
+        allowed = not stop.is_set() and time.monotonic() < deadline
+        if not allowed and not stop.is_set():
+            raise TimeoutError
+    finally:
+        proceed.set()
+    future.result()
 
 
 def send(host, root, stop, update, source, port=PORT, transport="wifi"):
@@ -336,7 +468,35 @@ def send(host, root, stop, update, source, port=PORT, transport="wifi"):
     with closing(sock):
         if stop.is_set():
             return
+        address, dock = sock.getpeername()[0], None
+        if transport == "wifi" and not address.startswith("127."):
+            local = sock.getsockname()[0]
+            if routes.wired_source(local):
+                dock = local
+        if stop.is_set():
+            return
         update(dict(phase="capturing", route=route))
         with source() as pad:
-            if not stop.is_set():
-                stream(sock, pad, stop, update, route)
+            if stop.is_set():
+                return
+            live = False
+
+            def report(state):
+                nonlocal live
+                live = state.get("rtt_ms") is not None
+                update(state)
+
+            try:
+                stream(sock, pad, stop, report, route)
+            except OSError:
+                if stop.is_set():
+                    return
+                if not live or (route != "Ethernet" and not dock) or address.startswith("127."):
+                    raise
+                sock.close()
+                try:
+                    _switch_to_wifi(root, port, address, dock, pad, stop, update)
+                except OSError as exc:
+                    if not stop.is_set():
+                        raise ConnectionError("Lost the connection to the Steam Machine. "
+                                              "Check your network and try again.") from exc

@@ -2,7 +2,9 @@
 """Real local controller identities and TLS with Steam and systemd simulated."""
 import json
 from pathlib import Path
+import shutil
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -189,6 +191,31 @@ class PhoneSetupTests(unittest.TestCase):
             self.assertFalse(setup.registered(self.sender.home))
         self.assertTrue(self.pair("handheld")["shortcut"])
         self.assertEqual(self.calls[-1][0], "/usr/bin/steamos-add-to-steam")
+
+    def test_phone_prepare_refreshes_existing_pair_with_bundled_art(self):
+        self.assertTrue(self.pair("handheld")["ok"])
+        old = self.sender.config/"peer.pem"
+        original = old.read_bytes()
+        cfg = self.sender.home/".steam/steam/userdata/100/config"
+        cfg.mkdir(parents=True)
+        appid = 0x92000801
+        exe = self.sender.base/"Wi-Fi Pad"
+        vdf = (b"\0shortcuts\0\x000\0\x02appid\0" + struct.pack("<I", appid)
+               + b'\x01Exe\0"' + str(exe).encode() + b'"\0\x08\x08')
+        (cfg/"shortcuts.vdf").write_bytes(vdf)
+        for name in setup.artwork.SLOTS:
+            src = setup.HERE/f"controller-{name}.png"
+            shutil.copyfile(src, self.sender.base/src.name)
+        self.calls.clear()
+        self.assertEqual(self.prepare(self.sender, "handheld"), self.hand)
+        self.assertFalse(self.calls)
+        self.assertEqual(old.read_bytes(), original)
+        self.assertEqual((cfg/"shortcuts.vdf").read_bytes(), vdf)
+        desktop = self.sender.home/setup.artwork.DESKTOP
+        self.assertIn(f"Icon={self.sender.base}/controller-icon.png", desktop.read_text())
+        for name, suffix in setup.artwork.SLOTS.items():
+            self.assertEqual((cfg/f"grid/{appid}{suffix}.png").read_bytes(),
+                             (setup.HERE/f"controller-{name}.png").read_bytes())
 
     def test_missing_shortcut_can_be_requested_again_after_the_pending_window(self):
         self.assertTrue(self.pair("handheld")["ok"])

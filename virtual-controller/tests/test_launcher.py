@@ -25,6 +25,7 @@ class LauncherTests(unittest.TestCase):
         glib.idle_add.side_effect = lambda callback, *args: callback(*args)
         repository = SimpleNamespace(Gtk=self.gtk, Gdk=self.keys, GLib=glib)
         self.enterContext(patch.dict(sys.modules, {"gi": Mock(), "gi.repository": repository}))
+        self.art = self.enterContext(patch("py_modules.artwork.refresh"))
         self.draw = self.enterContext(patch.object(launcher, "_draw"))
 
         def immediate(target, args, daemon):
@@ -44,6 +45,29 @@ class LauncherTests(unittest.TestCase):
     def snapshot(self):
         self.handlers["draw"](self.canvas, None)
         return self.draw.call_args.args[4]
+
+    def test_steam_art_and_scaled_touch_controls_on_a_16_by_10_screen(self):
+        self.canvas.get_allocated_width.return_value = 1920
+        self.canvas.get_allocated_height.return_value = 1200
+        def tap(target):
+            x, y, width, height = target
+            event = SimpleNamespace(button=1, x=1.5*(x+width/2), y=60+1.5*(y+height/2))
+            self.assertTrue(self.handlers["button-press-event"](self.canvas, event))
+        def session(stop, update, transport):
+            self.assertEqual(transport, "wifi")
+            update(dict(phase="live", route="Ethernet"))
+            self.assertEqual(self.snapshot()["route"], "Ethernet")
+            tap(launcher.ACTION)
+            self.assertTrue(stop.is_set())
+        self.gtk.main.side_effect = lambda: tap(launcher.ACTION)
+        start = Mock(side_effect=session)
+        launcher.run("box", start, handheld_name="Legion Go 2")
+        start.assert_called_once()
+        self.assertEqual(self.snapshot(), {})
+        self.art.assert_called_once_with()
+        self.assertTrue(self.window.set_icon_from_file.call_args.args[0].endswith("/controller-icon.png"))
+        tap(launcher.CLOSE)
+        self.window.destroy.assert_called_once()
 
     def test_disconnect_keeps_restore_error(self):
         def session(stop, update, transport):

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -33,7 +34,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(second.read_bytes(), self.archive.read_bytes())
         expected = {"LICENSE", "NOTICE", "README.md", "Wi-Fi Pad", "couchside-wifi-pad.service",
                     "enable-receiver.sh", "disable-receiver.sh", "install.py", "probe.py", "pad.py",
-                    "phone_setup.py"}
+                    "phone_setup.py", "controller-portrait.png", "controller-landscape.png",
+                    "controller-hero.png", "controller-logo.png", "controller-icon.png"}
         for source in ("py_modules", "tests"):
             expected.update(str(p.relative_to(MODULE)) for p in (MODULE/source).glob("*.py"))
         with tarfile.open(self.archive) as files:
@@ -46,6 +48,20 @@ class ReleaseTests(unittest.TestCase):
                     self.assertTrue(entry.mode & 0o100)
         release = (ROOT / "scripts/release-agent.sh").read_text()
         self.assertLess(release.index("files+=("+ASSET+")"), release.index("> SHA256SUMS"))
+
+    def test_artwork_fits_agent_limits_and_steam_slots(self):
+        self.assertLessEqual(self.archive.stat().st_size, 2 << 20)
+        with tarfile.open(self.archive) as files:
+            for name, size in [("icon", (512, 512)), ("portrait", (600, 900)),
+                               ("landscape", (920, 430)), ("hero", (1920, 620)),
+                               ("logo", (740, 368))]:
+                entry = files.getmember(f"virtual-controller/controller-{name}.png")
+                self.assertLessEqual(entry.size, 1 << 20)
+                data = files.extractfile(entry).read(26)
+                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(struct.unpack_from("!II", data, 16), size)
+                if name in ("icon", "logo"):
+                    self.assertEqual(data[25], 6)  # RGBA
 
     def fixture(self):
         # Run the real installer definitions and its CLI generation block. No

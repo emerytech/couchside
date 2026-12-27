@@ -24,6 +24,12 @@ if __name__ == "__main__":
 
 from py_modules import bluetooth_link, handheld, link, routes
 
+# Older agents extract only the files in their original signed allowlist.
+try:
+    from py_modules import artwork
+except ImportError:
+    artwork = None
+
 UNIT = "couchside-wifi-pad.service"
 NETWORKS = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 ROUTES = ("Ethernet", "Wi-Fi", "LAN")
@@ -197,34 +203,60 @@ class Setup:
         except (ValueError, OSError, subprocess.SubprocessError):
             raise SetupError("Could not load the local controller identity. Check OpenSSL and the pairing files.") from None
 
-    def shortcut(self):
+    def desktop(self, create):
         folder = self.home/".local/share/applications"
-        directory(folder, create=True)
+        directory(folder, create=create)
         desktop = folder/"couchside-virtual-controller.desktop"
+        existing = read(desktop)
+        if existing is None and not create:
+            return
         data = (f'[Desktop Entry]\nType=Application\nName=Couchside Virtual Controller\n'
                 f'Comment=Use this handheld as a Steam Controller over Wi-Fi or Bluetooth (Beta)\n'
                 f'Exec="{self.base}/Wi-Fi Pad"\nTerminal=false\nCategories=Game;Utility;\n').encode()
-        existing = read(desktop)
-        check(existing in (None, data, data.replace(b" Bluetooth (Beta)\n", b" Bluetooth\n")),
-              "A different Virtual Controller desktop shortcut exists.")
-        if existing is None:
+        icon = self.base/"controller-icon.png"
+        branded = data + f"Icon={icon}\n".encode()
+        legacy = data.replace(b" Bluetooth (Beta)\n", b" Bluetooth\n")
+        if existing not in (None, data, legacy, branded):
+            # Keep a user-selected launcher icon if the rest of the file
+            # matches our own entry. Never adopt a different executable.
+            check(re.sub(rb"(?m)^Icon=[^\r\n]*\n", b"", existing, count=1) in (data, legacy),
+                  "A different Virtual Controller desktop shortcut exists.")
+            return desktop
+        if icon.is_file() and not icon.is_symlink():
+            write(desktop, branded)
+        elif existing is None:
             write(desktop, data)
+        return desktop
+
+    def refresh_shortcut(self):
+        # A custom desktop entry, read-only grid or missing art must not
+        # prevent an existing controller from launching or being updated.
+        if artwork is not None:
+            try:
+                self.desktop(create=False)
+            except (OSError, SetupError):
+                pass
+            artwork.refresh(self.home)
+
+    def shortcut(self, add_to_steam="/usr/bin/steamos-add-to-steam"):
+        desktop = self.desktop(create=True)
         # Steam writes shortcuts.vdf asynchronously, sometimes only on exit.
         # Suppress immediate duplicate requests, but allow a fresh Enable
         # after 30 seconds if a pending shortcut was cancelled or removed.
         stamp = self.config/"shortcut-requested"
-        if registered(self.home) or (read(stamp) == b"requested" and
-                                     0 <= time.time() - stamp.stat().st_mtime < 30):
-            return True
-        try:
-            result = subprocess.run(["/usr/bin/steamos-add-to-steam", str(desktop)],
-                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=6)
-        except (OSError, subprocess.SubprocessError):
-            return False
-        if result.returncode != 0:
-            return False
-        write(stamp, b"requested")
-        os.utime(stamp, follow_symlinks=False)
+        if not registered(self.home) and not (read(stamp) == b"requested" and
+                                             0 <= time.time() - stamp.stat().st_mtime < 30):
+            try:
+                result = subprocess.run([add_to_steam, str(desktop)],
+                                        stdin=subprocess.DEVNULL, capture_output=True, timeout=6)
+            except (OSError, subprocess.SubprocessError):
+                return False
+            if result.returncode != 0:
+                return False
+            write(stamp, b"requested")
+            os.utime(stamp, follow_symlinks=False)
+        if artwork is not None:
+            artwork.refresh(self.home)
         return True
 
     def receiver(self):
@@ -344,6 +376,8 @@ class Setup:
             check(profile, "Use a supported handheld to send controls.")
             if action == "prepare":
                 preflight(profile)
+                if (self.config/"peer.pem").is_file():
+                    self.refresh_shortcut()
         elif action == "prepare":
             # Detect a conflicting unit, mode or version before the phone
             # commits a new pin on the handheld. Recheck at commit time.
@@ -394,4 +428,16 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--shortcut"]:
+        # The command-line installer shares the phone's exact shortcut
+        # matching, duplicate suppression, icon migration and art handling.
+        home = Path.home().resolve()
+        if HERE != home/".local/opt/couchside/wifi-pad":
+            raise SystemExit("Run shortcut setup from the installed controller directory.")
+        try:
+            check(Setup(home).shortcut("steamos-add-to-steam"),
+                  "Could not add the shortcut. Start Steam on the handheld and retry setup.")
+        except SetupError as exc:
+            raise SystemExit(str(exc)) from None
+    else:
+        main()

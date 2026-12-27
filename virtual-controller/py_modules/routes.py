@@ -44,7 +44,7 @@ def _links():
             except (ValueError, KeyError):
                 continue
             if _usable(local.ip):
-                result.append((local, route))
+                result.append((local, route, name))
     return sorted(result, key=lambda item: _PRIORITY[item[1]])
 
 
@@ -53,11 +53,90 @@ def _usable(ip):
                 or ip.is_multicast or ip.is_reserved)
 
 
-def addresses() -> list[dict]:
-    """Current physical receiver addresses in preferred order."""
+def _pin(sock, name):
+    """Constrain both directions of just this TCP connection on Linux."""
+    option = getattr(socket, "SO_BINDTODEVICE", None)
+    if option is None:
+        return False
+    try:
+        device = name.encode()
+        sock.setsockopt(socket.SOL_SOCKET, option, device + b"\0")
+        return sock.getsockopt(socket.SOL_SOCKET, option, 16).rstrip(b"\0") == device
+    except OSError:
+        # Older kernels may require privileges. A hot-unplug can also race
+        # discovery. Keep a working OS route without claiming it is wired.
+        return False
+
+
+def sender_paths(address):
+    """Try a dock on the peer's LAN first, falling back on that same LAN.
+
+    A Wi-Fi-only handheld keeps its normal OS path. The final ordinary
+    socket also covers hot-unplug and kernels that disallow device binding.
+    """
+    peer = IPv4Address(address)
+    if peer.is_loopback:
+        return [None]
+    matches = [(local, kind, name) for local, kind, name in _links() if peer in local.network]
+    if not matches or matches[0][1] != "Ethernet":
+        return [None]
+    return [(name, str(local.ip)) for local, _, name in matches] + [None]
+
+
+def wired_source(address):
+    return any(kind == "Ethernet" and str(local.ip) == address for local, kind, _ in _links())
+
+
+def undock_path(source, address):
+    """Keep the same receiver if the handheld lost its own dock."""
+    current = _links()
+    if any(str(local.ip) == source and kind == "Ethernet" for local, kind, _ in current):
+        return None
+    peer = IPv4Address(address)
+    for local, kind, name in current:
+        if kind == "Wi-Fi" and peer != local.ip and peer in local.network:
+            return name, str(local.ip)
+    return None
+
+
+def open_sender(target, path, timeout):
+    if path is None:
+        return socket.create_connection(target, timeout=timeout)
+    name, source = path
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(timeout)
+        if not _pin(sock, name):
+            raise OSError("Could not bind controller socket to the selected interface")
+        sock.bind((source, 0))
+        sock.connect(target)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def addresses(receiver=None) -> list[dict]:
+    """List current NICs and optionally pin a newly authenticated connection.
+
+    Linux may route replies from a wired IP out over Wi-Fi. A binding on
+    the accepted socket leaves discovery, Bluetooth and the wildcard listener
+    untouched, and naturally follows DHCP and docking changes on reconnect.
+    """
+    current = receiver.getsockname()[0] if receiver is not None else None
     result = {}
-    for local, route in _links():
-        result.setdefault(local.ip, dict(address=str(local.ip), route=route))
+    for local, route, name in _links():
+        ip = str(local.ip)
+        if ip in result:
+            continue
+        if ip == current and not _pin(receiver, name):
+            route = "LAN"
+        result[ip] = dict(address=ip, route=route)
+    # Advertise a pre-capture retry only on the live Wi-Fi handshake. The
+    # endpoint list used for phone pairing stays in its original format.
+    if (result.get(current, {}).get("route") == "Wi-Fi" and
+            any(item["route"] == "Ethernet" for item in result.values())):
+        result[current]["reselect"] = True
     return list(result.values())
 
 
@@ -86,7 +165,7 @@ def _resolve(host, timeout):
     return result if done.wait(timeout) else []
 
 
-def candidates(host: str, hints: list[dict]) -> list[dict]:
+def candidates(host: str, hints: list[dict], *, local_only=False) -> list[dict]:
     """Rank IPs only. The caller must still verify the pair's TLS identity."""
     host = host.strip()
     try:
@@ -97,8 +176,8 @@ def candidates(host: str, hints: list[dict]) -> list[dict]:
         # A local diagnostic must never fall back to a live paired device.
         return [dict(address=str(literal), route="LAN")]
 
-    links = _links()
-    own = {local.ip for local, _ in links}
+    links = [local for local, _, _ in _links()]
+    own = {local.ip for local in links}
     routes = {}
     for item in hints:
         if not isinstance(item, dict) or not isinstance(item.get("address"), str):
@@ -112,16 +191,31 @@ def candidates(host: str, hints: list[dict]) -> list[dict]:
             if ip not in routes or _PRIORITY[route] < _PRIORITY[routes[ip]]:
                 routes[ip] = route
 
-    resolved = [literal] if literal else _resolve(host, .25 if routes else 2)
+    resolved = [literal] if literal else []
+    if host and not literal:
+        resolved = _resolve(host, .25 if routes else 2)
     for ip in resolved:
         if _usable(ip) and ip not in own:
             routes.setdefault(ip, "LAN")
 
+    def shared(ip):
+        return any(ip in local.network for local in links)
+
     def priority(ip):
         # A cached address on a previous network shouldn't delay the usable
         # Wi-Fi endpoint. Fresh DNS answers can reflect changed DHCP leases.
-        shared = any(ip in local.network for local, _ in links)
-        return (not shared, routes[ip] != "Ethernet", ip not in resolved,
+        return (not shared(ip), routes[ip] != "Ethernet", ip not in resolved,
                 _PRIORITY[routes[ip]])
 
-    return [dict(address=str(ip), route=routes[ip]) for ip in sorted(routes, key=priority)]
+    return [dict(address=str(ip), route=routes[ip]) for ip in sorted(routes, key=priority)
+            if not local_only or shared(ip)]
+
+
+def new_ethernet(connected, hints, attempted):
+    """Pick an untried local wired endpoint. Keep loopback diagnostics local."""
+    if IPv4Address(connected).is_loopback:
+        return None
+    for item in candidates("", hints, local_only=True):
+        if item["route"] == "Ethernet" and item["address"] not in attempted:
+            return item
+    return None

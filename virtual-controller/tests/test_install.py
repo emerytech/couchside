@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -49,7 +50,7 @@ class PairedInstallTests(unittest.TestCase):
         import socket
         import threading
         from py_modules import link
-        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         homes = {name: base/name for name in ("handheld", "machine")}
         for home in homes.values():
             agent = home/".local/opt/couchside/couchsided.py"
@@ -80,6 +81,14 @@ class PairedInstallTests(unittest.TestCase):
                 patch.object(install, "preflight", return_value=machine), patch("builtins.print"):
             install.setup("handheld", "machine", "box.local", info)
             original = (receiver/"local.pem").read_bytes()
+            desktop = homes["handheld"]/".local/share/applications/couchside-virtual-controller.desktop"
+            self.assertIn(f"Icon={homes['handheld']/install.BASE}/controller-icon.png", desktop.read_text())
+            cfg = homes["handheld"]/".steam/steam/userdata/1/config"
+            appid = 0x92000801
+            vdf = (b"\0shortcuts\0\x000\0\x02appid\0" + struct.pack("<I", appid)
+                   + b'\x01Exe\0"' + os.fsencode(desktop) + b'"\0\x08\x08')
+            (cfg/"shortcuts.vdf").write_bytes(vdf)
+            (sender/"shortcut-requested").unlink()
             for conf in (sender, receiver):
                 (conf/"output").write_text("standard")
             info["pin"] = machine["identity"] = hashlib.sha256(original).hexdigest()
@@ -87,6 +96,9 @@ class PairedInstallTests(unittest.TestCase):
             for conf in (sender, receiver):
                 self.assertEqual((conf/"output").read_text(), "steam")
         self.assertEqual((homes["handheld"]/"calls").read_text(), "registered\n")
+        self.assertEqual((cfg/"shortcuts.vdf").read_bytes(), vdf)
+        self.assertEqual((cfg/f"grid/{appid}p.png").read_bytes(),
+                         (install.HERE/"controller-portrait.png").read_bytes())
         self.assertEqual((sender/"peer.pem").read_bytes(), original)
         self.assertEqual((receiver/"peer.pem").read_bytes(), (sender/"local.pem").read_bytes())
         self.assertNotEqual((sender/"private.key").read_bytes(), (receiver/"private.key").read_bytes())

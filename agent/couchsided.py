@@ -12192,6 +12192,8 @@ _VC_UNIT = "couchside-wifi-pad.service"
 _VC_LOCK = threading.Lock()
 _VC_FILES = ("pad.py", "phone_setup.py", "Wi-Fi Pad", _VC_UNIT,
              "LICENSE", "NOTICE", "README.md", "enable-receiver.sh", "disable-receiver.sh",
+             "controller-portrait.png", "controller-landscape.png", "controller-hero.png",
+             "controller-logo.png", "controller-icon.png", "py_modules/artwork.py",
              "py_modules/bluetooth_link.py", "py_modules/deck.py", "py_modules/handheld.py",
              "py_modules/launcher.py", "py_modules/legion.py", "py_modules/link.py",
              "py_modules/routes.py", "py_modules/sc2.py", "py_modules/standard.py")
@@ -12415,6 +12417,17 @@ def _vc_open(home):
     if not appid:
         raise _ControllerError("Finish adding Virtual Controller in Steam, then tap Open again. "
                                "If it's still missing after 30 seconds, run Enable controller again with Steam open.")
+    # Steam assigns the real shortcut ID asynchronously. Refresh missing art
+    # on first open, after a confirmed registration and before launching it.
+    # Only run the installed helper, never a command from the shortcut itself.
+    art = home / ".local/opt/couchside/wifi-pad/py_modules/artwork.py"
+    if art.is_file() and not art.is_symlink():
+        try:
+            subprocess.run(["/usr/bin/python3", "-IB", str(art)], env=_vc_env(),
+                           timeout=3, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            pass  # Artwork is optional, especially on older installations.
     # As with the screensaver, the first launch can land on the Steam page.
     stamp = home / ".config/couchside/wifi-pad/shortcut-requested"
     _ss_fire(_ss_gameid(appid))

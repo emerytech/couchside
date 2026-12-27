@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 from py_modules import link
 
@@ -126,6 +127,47 @@ class LinkTests(unittest.TestCase):
         self.assertTrue(self.hid.closed)
         self.assertFalse(self.hid.states)
 
+    def test_scan_neutralizes_and_discards_every_pre_ack_press(self):
+        keys = b"\x01" + bytes(37)
+        late = b"\x02" + bytes(37)
+        fresh = b"\x04" + bytes(37)
+        frames = [(1,0,keys), None, (2,1,late), (3,1,late), (4,2,fresh)]
+        def read(*args):
+            if len(frames) == 1:
+                self.stop.set()
+            return frames.pop(0)
+        sock = Mock()
+        with patch.object(link, "receive", side_effect=read), \
+             patch.object(link.time, "monotonic", side_effect=[0,.002,.123,.180,.181,.188]):
+            link.relay(sock, self.hid, self.stop, echo=True)
+        self.assertEqual(self.hid.states, [keys,link.NEUTRAL,fresh])
+        self.assertEqual([link.ACK.unpack(i.args[0])[0] for i in sock.sendall.call_args_list[1:]],
+                         [1,2,3,4])
+
+    def test_second_stall_expires_old_echo_and_no_fresh_input_times_out(self):
+        state = self.pad.read()
+        frames = [(1,0,state), (2,1,state), (3,2,state), (4,2,state), (5,3,state)]
+        with patch.object(link,"receive",side_effect=frames), \
+             patch.object(link.time,"monotonic",side_effect=[0,.002,.13,.31,.341,.51]):
+            with self.assertRaisesRegex(TimeoutError,"timed out"):
+                link.relay(Mock(), self.hid, self.stop, echo=True)
+        self.assertEqual(self.hid.states, [state,link.NEUTRAL])
+
+    def test_protocol_two_falls_back_to_ordinary_frames(self):
+        with self.server() as addr:
+            ctx = link.context(self.local, False)
+            ctx.set_alpn_protocols([link.V2, link.LEGACY])
+            with socket.create_connection(addr) as raw, link.connect(raw,self.local,False,ctx) as sock:
+                self.assertEqual(sock.selected_alpn_protocol(), link.V2)
+                self.assertEqual(sock.recv(1), b"P")
+                route, _ = link._route(sock,self.local)
+                cancel = threading.Event()
+                def finish(state):
+                    if state.get("rtt_ms") is not None:
+                        cancel.set()
+                link.stream(sock,self.pad,cancel,finish,route)
+        self.assertEqual(self.hid.states[0],self.pad.read())
+
     def test_ethernet_unavailable_then_refresh_hints(self):
         from unittest.mock import patch
         choices = [{"address":"192.0.2.1", "route":"Ethernet"},
@@ -146,6 +188,225 @@ class LinkTests(unittest.TestCase):
                 self.assertEqual(route,"Wi-Fi")
                 self.assertEqual(attempts,["192.0.2.1","127.0.0.1"])
                 self.assertEqual(link.read_hints(self.local),fresh)
+
+    def test_reselect_newly_discovered_ethernet_before_capture(self):
+        from unittest.mock import patch
+        from ipaddress import IPv4Interface
+        # First handshake discovers the new adapter. Both simulated NICs
+        # terminate on the same pinned loopback TLS server.
+        wifi = {"address":"127.0.0.1", "route":"Wi-Fi"}
+        wired = {"address":"192.0.2.22", "route":"Ethernet"}
+        first = [wired, dict(wifi, reselect=True)]
+        second = [dict(wifi, route="Ethernet")]
+        sender = [(IPv4Interface("192.0.2.3/24"), "Wi-Fi", "wlan0")]
+        attempts = []
+        saved = socket.create_connection
+        def create(addr, timeout):
+            attempts.append(addr[0])
+            self.assertFalse(self.pad.open or self.hid.open)
+            return saved(("127.0.0.1", addr[1]), timeout)
+        with self.server() as (host,port), patch.object(link.routes,"_links",return_value=sender), \
+                patch.object(link.routes,"addresses",side_effect=[first,second]), \
+                patch.object(socket,"create_connection",side_effect=create):
+            sock, route = link.dial("192.0.2.77",self.local,self.stop,port,"wifi")
+            with sock:
+                self.assertEqual(route, "Ethernet")
+                self.assertEqual(attempts, ["192.0.2.77","192.0.2.22"])
+                self.assertEqual(link.read_hints(self.local), second)
+                sock.sendall(b"S")
+                self.assertEqual(sock.recv(1), b"R")
+        self.assertTrue(self.hid.closed)
+
+    def test_new_wired_route_unreachable_retries_known_wifi_exactly_once(self):
+        from unittest.mock import patch
+        from ipaddress import IPv4Interface
+        wifi = {"address":"127.0.0.1", "route":"Wi-Fi"}
+        wired = {"address":"192.0.2.22", "route":"Ethernet"}
+        fresh = [wired, dict(wifi, reselect=True)]
+        sender = [(IPv4Interface("192.0.2.3/24"), "Wi-Fi", "wlan0")]
+        attempts = []
+        saved = socket.create_connection
+        def create(addr, timeout):
+            attempts.append(addr[0])
+            if addr[0] == wired["address"]:
+                self.assertLess(timeout, 1)
+                raise TimeoutError
+            return saved(("127.0.0.1",addr[1]), timeout)
+        with self.server() as (host,port), patch.object(link.routes,"_links",return_value=sender), \
+                patch.object(link.routes,"addresses",return_value=fresh), \
+                patch.object(socket,"create_connection",side_effect=create):
+            sock, route = link.dial("192.0.2.77",self.local,self.stop,port,"wifi")
+            with sock:
+                self.assertEqual(route, "Wi-Fi")
+                self.assertEqual(attempts, ["192.0.2.77","192.0.2.22","192.0.2.77"])
+                self.assertEqual(link.read_hints(self.local), [wired,wifi])
+                sock.sendall(b"S")
+                self.assertEqual(sock.recv(1), b"R")
+        self.assertTrue(self.hid.closed)
+
+    def test_stale_ethernet_hint_is_not_authoritative(self):
+        from unittest.mock import patch
+        old = [{"address":"127.0.0.1", "route":"Ethernet"}]
+        with self.server() as (host,port), patch.object(link.routes,"candidates",return_value=old), \
+                patch.object(link.routes,"addresses",return_value=[]):
+            sock, route = link.dial(host,self.local,self.stop,port,"wifi")
+            with sock:
+                self.assertEqual(route, "LAN")
+
+    def test_failed_dock_tries_local_wifi_before_changing_receiver_address(self):
+        from unittest.mock import patch
+        wired = {"address":"192.0.2.1", "route":"Ethernet"}
+        wifi = {"address":"192.0.2.2", "route":"Wi-Fi"}
+        dock = ("eth0","192.0.2.3")
+        radio = ("wlan0","192.0.2.4")
+        attempts = []
+        def open_sender(target, path, timeout):
+            attempts.append((target[0], path))
+            if path == dock:
+                raise TimeoutError
+            self.assertFalse(self.pad.open or self.hid.open)
+            return socket.create_connection(("127.0.0.1", target[1]), timeout)
+        with self.server() as (_,port), \
+                patch.object(link.routes,"candidates",return_value=[wired,wifi]), \
+                patch.object(link.routes,"addresses",return_value=[dict(wired, address="127.0.0.1")]), \
+                patch.object(link.routes,"sender_paths",return_value=[dock, radio, None]), \
+                patch.object(link.routes,"open_sender",side_effect=open_sender):
+            sock, route = link.dial("machine.local",self.local,self.stop,port,"wifi")
+            with sock:
+                self.assertEqual(route, "Ethernet")
+                self.assertEqual(attempts, [(wired["address"],dock), (wired["address"],radio)])
+                sock.sendall(b"S")
+                self.assertEqual(sock.recv(1), b"R")
+        self.assertTrue(self.hid.closed)
+
+    def test_legacy_client_can_still_start_without_route_exchange(self):
+        with self.server() as addr:
+            ctx = link.context(self.local,False)
+            ctx.set_alpn_protocols([link.LEGACY])
+            with socket.create_connection(addr) as raw, link.connect(raw,self.local,False,ctx) as sock:
+                self.assertEqual(sock.selected_alpn_protocol(), link.LEGACY)
+                self.assertEqual(sock.recv(1), b"P")
+                sock.sendall(b"S")
+                self.assertEqual(sock.recv(1), b"R")
+        self.assertTrue(self.hid.closed)
+
+    def test_live_ethernet_loss_switches_once_with_no_recapture(self):
+        ethernet, wifi = Mock(), Mock()
+        ethernet.getpeername.return_value = ("192.0.2.22", link.PORT)
+        ethernet.getsockname.return_value = ("192.0.2.123", 12345)
+        updates, attempts = [], []
+        source = Mock(return_value=self.pad)
+        threads = []
+        def connect_wifi(*args):
+            threads.append(threading.get_ident())
+            return wifi, "Wi-Fi"
+
+        def stream(sock, pad, stop, report, route, **kwargs):
+            attempts.append(route)
+            self.assertIs(pad, self.pad)
+            self.assertTrue(pad.open and not pad.closed)
+            if sock is ethernet:
+                threads.append(threading.get_ident())
+                report(dict(phase="live", route=route, rtt_ms=2))
+                raise BrokenPipeError
+            threads.append(threading.get_ident())
+            ethernet.close.assert_called()
+            self.assertIs(sock, wifi)
+            self.assertEqual(updates[-1]["phase"], "switching")
+            self.assertEqual(updates[-1]["buttons"], 0)
+            self.assertLess(kwargs["start_timeout"], 1)
+        with patch.object(link, "dial", return_value=(ethernet,"Ethernet")), \
+             patch.object(link, "stream", side_effect=stream), \
+             patch.object(link.routes, "wired_source", return_value=False), \
+             patch.object(link, "_wifi_peer", side_effect=connect_wifi) as fallback:
+            link.send("box",self.local,self.stop,updates.append,source)
+        self.assertEqual(attempts, ["Ethernet", "Wi-Fi"])
+        self.assertNotEqual(threads[0], threads[1])
+        self.assertEqual(threads[1], threads[2])
+        self.assertTrue(self.pad.closed)
+        source.assert_called_once_with()
+        fallback.assert_called_once_with(self.local,link.PORT,"192.0.2.22",None)
+        wifi.close.assert_called_once()
+
+    def test_exit_during_fallback_closes_late_socket_without_starting(self):
+        pending = threading.Event()
+        release = threading.Event()
+        closed = threading.Event()
+        wifi = Mock()
+        wifi.close.side_effect = closed.set
+        def wait(*args):
+            pending.set()
+            release.wait(2)
+            return wifi, "Wi-Fi"
+        def exit_on_read():
+            self.assertTrue(pending.wait(1))
+            self.stop.set()
+        with patch.object(link,"_wifi_peer", side_effect=wait), \
+             patch.object(self.pad,"read",side_effect=exit_on_read), \
+             patch.object(link,"stream") as stream:
+            try:
+                link._switch_to_wifi(self.local,link.PORT,"192.0.2.22",None,self.pad,self.stop,Mock())
+            finally:
+                release.set()
+            self.assertTrue(closed.wait(1))
+            stream.assert_not_called()
+            wifi.sendall.assert_not_called()
+
+    def test_wifi_fallback_uses_local_verified_peer_and_keeps_saved_routes(self):
+        wifi = {"address":"127.0.0.1", "route":"Wi-Fi"}
+        with self.server() as (_,port), patch.object(link.routes,"candidates",return_value=[wifi]) as choices, \
+                patch.object(link.routes,"addresses",return_value=[wifi]):
+            sock, route = link._wifi_peer(self.local, port, "192.0.2.22", None)
+            with sock:
+                self.assertEqual(route, "Wi-Fi")
+                choices.assert_called_once_with("",[],local_only=True)
+                self.assertFalse(self.hid.open)
+                self.assertFalse((self.local/"routes.json").exists())
+                sock.sendall(b"S")
+                self.assertEqual(sock.recv(1), b"R")
+                sock.sendall(link.FRAME.pack(1,link.NEUTRAL))
+                self.assertEqual(link.ACK.unpack(link._exact(sock,link.ACK.size))[0], 1)
+        self.assertTrue(self.hid.closed)
+        self.assertEqual(self.hid.states, [link.NEUTRAL])
+
+    def test_undocking_reaches_the_same_wired_only_receiver(self):
+        wired = {"address":"127.0.0.1", "route":"Ethernet"}
+        radio = ("wlan0", "192.0.2.4")
+        def open_sender(target, path, timeout):
+            self.assertEqual(target[0], "192.0.2.22")
+            self.assertEqual(path, radio)
+            return socket.create_connection(("127.0.0.1", target[1]), timeout)
+        with self.server() as (_,port), patch.object(link.routes,"undock_path",return_value=radio), \
+                patch.object(link.routes,"open_sender",side_effect=open_sender), \
+                patch.object(link.routes,"addresses",return_value=[wired]):
+            sock, route = link._wifi_peer(self.local, port, "192.0.2.22", "192.0.2.3")
+            with sock:
+                self.assertEqual(route, "Ethernet")
+                self.assertFalse(self.hid.open)
+                sock.sendall(b"S")
+                self.assertEqual(sock.recv(1), b"R")
+        self.assertTrue(self.hid.closed)
+
+    def test_no_retry_on_initial_failure_other_transports_or_user_cancel(self):
+        for route,live,stop in [("Ethernet",False,False),("Ethernet",True,True),
+                                ("Bluetooth",True,False),("Wi-Fi",True,False)]:
+            self.stop.clear()
+            sock = Mock()
+            sock.getpeername.return_value = ("192.0.2.22",link.PORT)
+            sock.getsockname.return_value = ("192.0.2.123",12345)
+            def lost(sock,pad,cancel,report,route):
+                if live:
+                    report(dict(phase="live",route=route,rtt_ms=2))
+                if stop:
+                    cancel.set()
+                raise TimeoutError
+            with patch.object(link,"dial",return_value=(sock,route)), \
+                 patch.object(link,"stream",side_effect=lost), patch.object(link,"_wifi_peer") as retry:
+                with contextlib.nullcontext() if stop else self.assertRaises(TimeoutError):
+                    link.send("box",self.local,self.stop,Mock(),lambda:self.pad,
+                              transport="bluetooth" if route == "Bluetooth" else "wifi")
+                retry.assert_not_called()
+                self.assertTrue(self.pad.closed)
 
     def test_bluetooth_uses_direct_tls_and_no_lan_lookup(self):
         from unittest.mock import patch
