@@ -178,8 +178,8 @@ def main():
             keys = (lambda serial: _keyboard(root, serial)) if args.action == "receive" else None
             link.serve(listener, root, stop, factory, once=args.once, radio=radio, keyboard_factory=keys)
         return
-    host = args.host or (root / "host").read_text().strip()
     if args.action == "neutral":
+        host = args.host or (root / "host").read_text().strip()
         started = None
         latest = {}
         def report(state):
@@ -205,6 +205,9 @@ def main():
     if not args.host and (Path(__file__).parent/"py_modules/receivers.py").is_file():
         from py_modules.receivers import Choices
         choices = Choices(root)
+        host = choices.current.host if choices.items else ""
+    else:
+        host = args.host or (root / "host").read_text().strip()
 
     def start(cancel, update, transport, surface):
         if profile is None or handheld.detect() != profile:
@@ -230,7 +233,7 @@ def main():
                 link.send(host, root, cancel, update, source, transport=transport)
         except legion.UserExit:
             return
-    selected = choices.current.folder if choices else root
+    selected = choices.current.folder if choices and choices.items else root
     launcher.run(host, start, bluetooth_available=bluetooth_link.available(link.bluetooth_address(selected)),
                  handheld_name=profile.name if profile else None, output=_output(selected), choices=choices)
 

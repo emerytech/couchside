@@ -124,9 +124,11 @@ Running **Bazzite**? The same steps are in the official [Bazzite documentation](
 
 Use a handheld as a virtual Steam Controller on a Steam Machine over Wi-Fi or paired Bluetooth. The **Legion Go 2** has been tested on hardware. Legion Go, Go S, ROG Ally, Ally X and Steam Deck LCD/OLED support is experimental. You can use it without Decky Loader or a physical receiver.
 
-Install Couchside on both devices and pair each securely with your phone. In **Actions → Virtual Controller**, choose the handheld and living-room PC, then tap **Check both devices → Enable controller**. Tap **Open on handheld** and then **Connect** on the handheld. Setup works from Game Mode without SSH or terminal commands.
+Install Couchside on both devices. On a supported handheld, accept the installer’s offer to add **Couchside Virtual Controller** to Steam. Open the shortcut and choose a nearby PC. Compare the check codes on the handheld and TV, then enter the TV’s six-digit PIN on the handheld. Tap **Connect** when you’re ready. See [pairing without a phone](virtual-controller/README.md#pair-from-the-handheld) for existing installations and network requirements.
 
-Bazzite support is experimental and requires the updated app, agent and add-on. On supported Bazzite PCs, Couchside automatically loads the UHID driver and checks access for Steam Controller 2. If the PC only supports standard gamepad access, you can use Xbox-style controls. See [Bazzite setup](virtual-controller/README.md#steam-controller-2-on-bazzite) for requirements and upgrades.
+For phone setup, pair each device securely with Couchside on your phone. In **Actions → Virtual Controller**, choose the handheld and living-room PC, then tap **Check both devices → Enable controller**. Tap **Open on handheld** and then **Connect** on the handheld. Setup works from Game Mode without SSH or terminal commands.
+
+Bazzite support is experimental and requires the updated agent and add-on. Update the mobile app as well if you use phone setup. On supported Bazzite PCs, Couchside automatically loads the UHID driver and checks access for Steam Controller 2. If the PC only supports standard gamepad access, you can use Xbox-style controls. See [Bazzite setup](virtual-controller/README.md#steam-controller-2-on-bazzite) for requirements and upgrades.
 
 For agent 2.9.143 or older phone apps, see the [command-line setup](virtual-controller/README.md#command-line-setup). This separate route requires Desktop Mode, SSH and local approval for Steam Controller 2 permissions.
 

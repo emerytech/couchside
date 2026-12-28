@@ -42,8 +42,14 @@ class Choices:
 
     def __init__(self, root):
         self.root = root
+        directory(root)
+        self.items = []
+        self.selected = self.default = 0
+        # The first launch may have only the handheld's own identity.
+        if read(root/"peer.pem", 8192) is None:
+            return
         primary = _load(root)
-        self.items = [primary]
+        self.items.append(primary)
         saved = root/"receivers"
         if saved.is_dir() and not saved.is_symlink():
             for path in sorted(saved.iterdir()):
@@ -65,6 +71,15 @@ class Choices:
     @property
     def current(self):
         return self.items[self.selected]
+
+    def reload(self, pin):
+        """Refresh after pairing. Never fall through to a different destination."""
+        try:
+            fresh = Choices(self.root)
+            index = next(i for i, pc in enumerate(fresh.items) if pc.pin == pin)
+        except (OSError, ValueError, SetupError, StopIteration):
+            raise RuntimeError("Reopen Virtual Controller to refresh saved PCs.") from None
+        self.items, self.selected, self.default = fresh.items, index, fresh.default
 
     def validate(self):
         # A phone can update a pairing while the launcher is open. Don't

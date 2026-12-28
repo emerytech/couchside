@@ -291,6 +291,156 @@ class LauncherTests(unittest.TestCase):
         self.enterContext(patch("py_modules.bluetooth_link.available", return_value=False))
         return pcs
 
+    def _discovery(self, count=2):
+        import py_modules
+        from py_modules import pairing_ui as ui
+        pcs = self._paired_pcs()
+        pcs.root = Path("handheld")
+        pcs.reload = Mock()
+        discovery = Mock()
+        discovery.discover.return_value = [
+            SimpleNamespace(name=f"PC {n}", ip=f"192.168.1.{n+1}") for n in range(count)]
+        pairing = Mock()
+        pairing.RetryPin = type("RetryPin", (ValueError,), {})
+        pairing.begin.return_value = SimpleNamespace(check="ABCD 1234")
+        pairing.finish.return_value = "saved"
+        for name, module in (("discovery", discovery), ("pairing", pairing)):
+            self.enterContext(patch.object(py_modules, name, module, create=True))
+        return pcs, ui, discovery, pairing
+
+    def test_address_hint_labels_existing_pc_without_sending_input(self):
+        pcs, ui, discovery, pairing = self._discovery()
+        picker = ui.Picker(pcs, lambda fn, *args: fn(*args), Mock(), Mock())
+        with patch("py_modules.link.read_hints", return_value=[{"address": "192.168.1.2"}]):
+            picker.scan()
+        draw = Mock()
+        picker.draw(draw, Mock())
+        labels = [call.args[2] for call in draw.text.call_args_list]
+        self.assertEqual(labels.count("Pair"), 1)
+        self.assertEqual(labels.count("Pair again"), 1)
+        pairing.begin.assert_not_called()
+
+    def test_no_pairing_scans_then_requires_explicit_code_and_connect(self):
+        pcs, ui, discovery, pairing = self._discovery()
+        paired, pcs.items = pcs.items[1], []
+        def reload(_):
+            pcs.items = [paired]
+        pcs.reload.side_effect = reload
+        launch = Mock()
+        def test():
+            picker = self.snapshot()["picker"]
+            self.assertEqual(picker.page, "list")
+            discovery.discover.assert_called_once_with()
+            pairing.begin.assert_not_called()
+            self.assertNotIn(ui.BACK, picker.targets())
+            self.click(ui.ROWS[1])
+            pairing.begin.assert_called_once_with(pcs.root, discovery.discover.return_value[1])
+            self.assertEqual(picker.session.check, "ABCD 1234")
+            for digit in "0129<34":
+                self.click(next(b for b, key in ui.KEYS.items() if key == digit))
+            self.click(ui.SUBMIT)
+            pairing.finish.assert_not_called()
+            self.click(next(b for b, key in ui.KEYS.items() if key == "5"))
+            self.click(ui.SUBMIT)
+            pairing.finish.assert_called_once_with(pairing.begin.return_value, "012345")
+            pcs.reload.assert_called_once_with("saved")
+            self.assertEqual(self.snapshot()["pc_name"], paired.name)
+            self.assertEqual(self.draw.call_args.args[9], paired.output)
+            self.assertFalse(picker.page or picker.value or picker.session)
+            launch.assert_not_called()
+            self.click(launcher.ACTION)
+            launch.assert_called_once()
+        self.gtk.main.side_effect = test
+        launcher.run("", launch, handheld_name="Legion Go 2", choices=pcs)
+        pairing.cancel.assert_not_called()
+
+    def test_manual_entry_confirms_before_tv_and_pin_retry_preserves_default(self):
+        pcs, ui, discovery, pairing = self._discovery(0)
+        target = SimpleNamespace(name="Office", ip="192.168.1.55")
+        discovery.manual.side_effect = [ValueError("Use a private IP."), target]
+        pairing.finish.side_effect = [pairing.RetryPin("Incorrect PIN."), "saved"]
+        self.keys.keyval_to_unicode.side_effect = lambda key: key
+        pcs.reload.side_effect = lambda pin: setattr(pcs, "selected", 1)
+        launch = Mock()
+        def test():
+            discovery.discover.assert_not_called()
+            self.click(launcher.FIND)
+            picker = self.snapshot()["picker"]
+            self.click(ui.MANUAL)
+            self.key(ord("9"))
+            self.key(self.keys.KEY_Return)
+            self.assertEqual(picker.error, "Use a private IP.")
+            self.key(self.keys.KEY_BackSpace)
+            for digit in target.ip:
+                self.key(ord(digit))
+            self.key(self.keys.KEY_Return)
+            self.assertEqual(picker.results, [target])
+            pairing.begin.assert_not_called()
+            self.key(self.keys.KEY_Down)
+            self.key(self.keys.KEY_Return)
+            pairing.begin.assert_called_once_with(pcs.root, target)
+            for digit in "012345":
+                self.key(ord(digit))
+            self.key(self.keys.KEY_Return)
+            self.assertEqual((picker.page, picker.error, picker.value), ("pin", "Incorrect PIN.", ""))
+            pcs.reload.assert_not_called()
+            for digit in "543210":
+                self.key(ord(digit))
+            self.key(self.keys.KEY_Return)
+            pcs.reload.assert_called_once_with("saved")
+            self.assertEqual((pcs.selected, pcs.default), (1, 0))
+            self.assertEqual(self.snapshot()["pc_name"], "Living Room")
+        self.gtk.main.side_effect = test
+        launcher.run("box", launch, handheld_name="Steam Deck LCD", choices=pcs)
+        launch.assert_not_called()
+
+    def test_inflight_and_abandoned_tv_prompts_cannot_overwrite_selection(self):
+        pcs, ui, discovery, pairing = self._discovery(4)
+        launch = Mock()
+        def test():
+            self.click(launcher.FIND)
+            picker = self.snapshot()["picker"]
+            self.click(ui.MORE)
+            self.click(ui.ROWS[1])
+            pairing.begin.assert_not_called()
+            complete = []
+            immediate = self.glib.idle_add.side_effect
+            self.glib.idle_add.side_effect = lambda callback, *args: complete.append((callback, args))
+            self.click(ui.ROWS[0])
+            self.assertEqual(picker.page, "request")
+            pairing.begin.assert_called_once_with(pcs.root, discovery.discover.return_value[3])
+            self.key(self.keys.KEY_Escape)
+            self.assertEqual(picker.page, "list")
+            self.glib.idle_add.side_effect = immediate
+            for fn, args in complete:
+                fn(*args)
+            self.assertEqual(picker.page, "list")
+            pairing.cancel.assert_called_once_with(pairing.begin.return_value)
+            self.click(ui.REFRESH)
+            self.click(ui.ROWS[0])
+            self.assertEqual(picker.page, "pin")
+            self.click(launcher.CLOSE)
+            self.assertEqual(pairing.cancel.call_count, 2)
+            self.window.destroy.assert_called_once()
+        self.gtk.main.side_effect = test
+        launcher.run("box", launch, handheld_name="Legion Go 2", choices=pcs)
+        pcs.reload.assert_not_called()
+        launch.assert_not_called()
+
+    def test_discovery_unavailable_while_connecting_or_live(self):
+        pcs, ui, discovery, pairing = self._discovery()
+        def session(stop, update, transport, pads):
+            self.click(launcher.FIND)
+            self.assertNotIn("picker", self.snapshot())
+            update(dict(phase="live"))
+            self.assertNotIn("picker", self.snapshot())
+            self.click(launcher.DISCONNECT)
+        self.gtk.main.side_effect = lambda: self.click(launcher.ACTION)
+        launcher.run("box", session, handheld_name="Steam Deck LCD", choices=pcs)
+        self.assertNotIn("error", self.snapshot())
+        discovery.discover.assert_not_called()
+        pairing.begin.assert_not_called()
+
     def test_choosing_pc_changes_mode_and_destination_only_between_sessions(self):
         pcs = self._paired_pcs()
         seen = []

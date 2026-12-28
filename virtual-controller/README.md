@@ -20,6 +20,19 @@ The same package runs on every listed handheld. At launch it reads the system ve
 
 Hardware checks so far cover the Legion Go 2. Treat the other profiles as experimental until tested on each device. The Go S surface normally acts as a mouse. Its local mouse output is suspended during capture. Native Deck capture supports both trackpads, pressure, motion data and Quick Access. Motion calibration and model-specific button mappings need hands-on confirmation.
 
+## Pair from the handheld
+
+Both devices need Couchside with handheld pairing support. Install the agent on the receiving SteamOS or Bazzite PC and sign in to Steam. During a fresh interactive install on a supported handheld, accept the offer to add **Couchside Virtual Controller** to Steam. Confirm Steam’s prompt if it appears. If you already have the shortcut, use it directly. To add a missing shortcut with the updated installer, run `couchside virtual-controller --handheld` once on the handheld. Setup may need internet access to download the signed add-on.
+
+1. Connect both devices to the same trusted home network. Open **Library → Non-Steam → Couchside Virtual Controller**. With no saved PCs, the handheld searches automatically. Otherwise tap **Find a PC**.
+2. Choose a PC. Couchside opens a pairing page on that PC’s screen. Compare the two groups of four characters on both screens. If they differ, tap **Back** and stop.
+3. If the codes match, enter the six-digit TV PIN on the handheld and tap **Pair controller**. This authorizes gamepad input and starts the PC’s receiver at login. It grants no new keyboard or mobile remote access. Keep both devices awake until verification finishes. Dismiss the TV page with **B** in Game Mode or close the browser on desktop.
+4. Tap **Connect** to start sending controls. **Disconnect** returns control to the handheld. The first paired PC is the default. Adding another PC selects it for this session. Only **Make default** changes the saved choice.
+
+Each PIN expires in two minutes, after five incorrect attempts, or on use. After cancelling a request, wait up to 15 seconds before requesting another. Pairing checks the receiver over mutual TLS before saving it locally. If setup stops after PIN approval, the receiver may already trust this handheld. Retry with the same profile to finish.
+
+If the list is empty, wake the PC, check for agent updates and tap **Refresh**. **Enter IP address** can reach a local PC if the network filters discovery broadcasts. On the default configuration, discovery uses UDP 8787 and HTTP 8787, pairing needs HTTPS 8788, and the controller needs TCP 48762. Use a private IPv4 network with device-to-device communication. Keep those ports off the public internet. The handheld checks the PC address and TLS fingerprint advertised during discovery. Comparing the check codes on the two screens is essential on the first connection.
+
 ## Enable from Couchside
 
 Open **Actions → Virtual Controller (Beta)** in Couchside. For mixed systems use the app, Linux agent and signed add-on with Bazzite support. The original 2.9.144 phone setup only supports the SteamOS `deck` account. Run the agent as `deck` on SteamOS or as the signed-in gaming user on Bazzite. Once Couchside is installed and the necessary device permissions are present, you can stay in Game Mode. Phone setup needs no SSH or administrator password.
@@ -60,7 +73,7 @@ If a standard receiver is already running, disconnect first. Tap **Check both de
 
 ### Switching PCs
 
-To add another PC, use **Actions → Virtual Controller** on your phone. Choose the same handheld and the new PC, check both devices and enable the controller. Close and reopen the handheld launcher to refresh the list. The existing pairing stays in place. This requires the selector update on the handheld. The command-line installer still sets up a single primary PC.
+To add another PC directly, tap **Find a PC** and repeat the TV pairing steps. If you prefer phone setup, open **Actions → Virtual Controller**, choose the same handheld and the new PC, check both devices and enable the controller. After phone setup, close and reopen the handheld launcher to refresh the list. The existing pairing stays in place. This requires the selector update on the handheld. The command-line installer still sets up a single primary PC.
 
 Tap **Disconnect** before changing PCs. Tap a PC to select it and **Connect** to start sending input. The selection lasts until you close the launcher or choose another PC. **Make default** changes which PC is selected when you next open the launcher. If there are more than two PCs, **More** cycles through pairs. You can also use the arrow keys and Enter. Check the highlighted destination before connecting, especially when the PC allows keyboard input. Each PC has its own trusted identity, controller mode, Bluetooth address and network routes.
 
@@ -119,7 +132,7 @@ Use SteamOS or Bazzite with Python 3.11+, OpenSSL 3 and user systemd. Only the c
 
 ### Pairing and revocation
 
-The handheld keeps the original PC in `~/.config/couchside/wifi-pad` and additional PCs in `receivers/<SHA256 of receiver local.pem>/` inside that directory. To forget an additional PC, close the launcher and move its folder outside the configuration directory. The original PC becomes the default if the selected default is missing. The receiver remembers multiple handhelds and accepts one active controller at a time. If the receiver's LAN address changes, run **Enable controller** again in Couchside to refresh the saved addresses.
+The handheld keeps the original PC in `~/.config/couchside/wifi-pad` and additional PCs in `receivers/<SHA256 of receiver local.pem>/` inside that directory. To forget an additional PC, close the launcher and move its folder outside the configuration directory. The original PC becomes the default if the selected default is missing. The receiver remembers multiple handhelds and accepts one active controller at a time. If the receiver’s LAN address changes, pair it again using **Find a PC** or **Enable controller** on the phone to refresh its addresses.
 
 On the Steam Machine, run `systemctl --user stop couchside-wifi-pad` before revoking a pairing. In `~/.config/couchside/wifi-pad`, the first handheld uses `peer.pem` and `bluetooth`. Others use `handhelds/<SHA256 of sender local.pem>.pem` and the matching `.bluetooth` file. Identify a handheld by running `sha256sum ~/.config/couchside/wifi-pad/local.pem` on it and comparing its hash to the receiver's copies. Move the matching pair of files outside the configuration directory. If removing the first handheld, promote a remaining pair by moving its two files to `peer.pem` and `bluetooth` before restarting the service. With no remaining handhelds, disable the receiver instead. Remove Bluetooth bonds separately in SteamOS.
 

@@ -27,8 +27,9 @@ PC_MORE = (364, 137, 152, 52)
 PC_DEFAULT = (64, 506, 216, 56)
 DISCONNECT = (519, 526, 242, 62)
 CLOSE = (1090, 28, 130, 58)
-WIFI = (698, 28, 148, 58)
-BLUETOOTH = (852, 28, 194, 58)
+FIND = (607, 28, 158, 58)
+WIFI = (778, 28, 115, 58)
+BLUETOOTH = (901, 28, 178, 58)
 TRANSPORTS = {WIFI: "wifi", BLUETOOTH: "bluetooth"}
 RUMBLE = (550, 28, 193, 58)
 AUTO_SLEEP = (755, 28, 161, 58)
@@ -603,6 +604,9 @@ def _symbol(d, name, x, y, color):
             c.arc(0, 9, r, -2.4, -.74)
             d.finish(None, color, 2.8)
         d.circle(0, 8, 2.7, color)
+    elif name == "search":
+        d.circle(-2, -2, 8, None, color, 2.6)
+        stroke((4, 4), (11, 11))
     elif name == "bluetooth":
         stroke((-8, -7), (8, 7), (0, 14), (0, -14), (8, -7), (-8, 7))
     elif name == "keyboard":
@@ -943,6 +947,12 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
         c.restore()
         return
 
+    if idle and (picker := state.get("picker")):
+        if picker.page:
+            picker.draw(d, button)
+            c.restore()
+            return
+        button(FIND, "Find a PC", "search", CARD, BLUE, BORDER)
     if live:
         delay = state.get("sleep_delay", 60)
         if state.get("rumble_available"):
@@ -1099,8 +1109,9 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
     closing = False
     focus = None
     transport = "wifi"
+    picker = None
     multiple = choices and len(choices.items) > 1
-    if choices:
+    if choices and choices.items:
         host, output = choices.current.host, choices.current.output
     held_keys = set()
     pads = TouchPads()
@@ -1158,7 +1169,8 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
             # that only appeared because the first thumb changed pages.
             def layout():
                 return (tools.page, tools.assign, tools.edit, tools.bank, fading, stop, closing,
-                        choices.selected if multiple else None)
+                        choices.selected if multiple else None,
+                        picker.revision if picker else None)
             with lock:
                 original = layout()
                 thumbs.sync(points, width, height,
@@ -1241,8 +1253,11 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
             GLib.idle_add(finish, error)
 
     def pc_targets():
-        if not multiple or stop is not None:
+        if stop is not None:
             return ()
+        find = (FIND,) if picker else ()
+        if not multiple:
+            return find
         first = choices.selected // 2 * 2
         rows = PC_ROWS[:len(choices.items)-first]
         if len(choices.items) > 2:
@@ -1250,7 +1265,7 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
         if (choices.selected != choices.default and state.get("phase") != "error"
                 and (transport != "bluetooth" or bluetooth_available)):
             rows += (PC_DEFAULT,)
-        return rows
+        return rows + find
 
     def select_pc(index):
         nonlocal host, output, transport, focus, bluetooth_available
@@ -1278,8 +1293,32 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
             GLib.idle_add(checked, bluetooth_link.available(link.bluetooth_address(pc.folder)))
         threading.Thread(target=check_radio, args=(), daemon=True).start()
 
+    def paired():
+        nonlocal multiple
+        multiple = len(choices.items) > 1
+        select_pc(choices.selected)
+
+    if choices is not None and handheld_name and Path(__file__).with_name("pairing_ui.py").is_file():
+        from .pairing_ui import Picker
+        picker = Picker(choices, GLib.idle_add, canvas.queue_draw, paired)
+        if not choices.items:
+            picker.scan()
+
     def activate(target):
         nonlocal closing, stop, transport, focus, sleep_delay
+        if target == CLOSE:
+            if picker and picker.page:
+                picker.close()
+        elif picker and picker.page:
+            picker.activate(target)
+            return True
+        elif target == FIND:
+            if picker and stop is None:
+                focus = None
+                picker.scan()
+            return True
+        elif choices is not None and not choices.items:
+            return True
         if target in PC_ROWS or target in (PC_MORE, PC_DEFAULT):
             if target not in pc_targets():
                 return True
@@ -1348,19 +1387,28 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
                 snapshot["second_screen"] = tools
         if stop and stop.is_set():
             snapshot["phase"] = "stopping"
-        if choices:
+        if picker and stop is None:
+            snapshot["picker"] = picker
+        if choices and choices.items:
             snapshot["pc_name"] = choices.current.name
             if multiple and stop is None:
                 snapshot["choices"] = choices
-        label = choices.current.name if multiple and live() else host
+        label = choices.current.name if choices and choices.items and live() else host
         _draw(c, widget.get_allocated_width(), widget.get_allocated_height(), label, snapshot,
-              focus, transport, bluetooth_available, handheld_name, output)
+              picker.focus if picker and picker.page else focus,
+              transport, bluetooth_available, handheld_name, output)
         if fading is not None and live():
             c.set_source_rgba(0, 0, 0, min(1, (time.monotonic()-fading)/_FADE))
             c.paint()
 
     def begin(x, y):
         screen(False)
+        if picker and picker.page:
+            for target in picker.targets():
+                if _inside(target, x, y):
+                    picker.focus = None
+                    return activate(target)
+            return True
         if live() and state.get("keyboard_available") and y >= 110:
             if tools.page:
                 tools.press(x, y)
@@ -1419,6 +1467,15 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
 
     def key(_widget, event):
         nonlocal focus
+        if picker and picker.page:
+            if event.keyval in held_keys:
+                return True
+            if event.keyval in (Gdk.KEY_Escape, Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+                held_keys.add(event.keyval)
+            target = picker.key(Gdk, event.keyval)
+            if target is not None:
+                activate(target)
+            return True
         if tools.page:
             if event.keyval == Gdk.KEY_Escape:
                 tools.show(0)
@@ -1502,6 +1559,8 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
     try:
         Gtk.main()
     finally:
+        if picker and picker.page:
+            picker.close()
         if panel_timer is not None:
             GLib.source_remove(panel_timer)
         if guard is not None:

@@ -10,11 +10,14 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "virtual-controller"
 INSTALLER = (ROOT / "install.sh").read_text()
 ASSET = "Couchside-Virtual-Controller.tar.gz"
+sys.path.insert(0, str(ROOT / "agent"))
+import couchsided as agent
 
 
 def build(path):
@@ -124,6 +127,100 @@ sudo() {
         self.assertEqual(self.invoke("remove"), [])
         self.assertTrue(self.conf.is_symlink())
         self.assertEqual(self.conf.read_bytes(), original)
+
+
+class HandheldLauncher(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(agent, "_vc_home", return_value=self.home))
+        self.model = self.enterContext(patch.object(agent, "_vc_model", return_value="Legion Go 2"))
+        self.enterContext(patch.object(agent, "_vc_os", return_value="steamos"))
+        self.probe = self.enterContext(patch.object(agent, "_vc_setup_issues", return_value={}))
+        self.stage = self.enterContext(patch.object(agent, "_vc_stage"))
+        self.setup = self.enterContext(patch.object(agent, "_vc_setup", return_value={"ok": True}))
+        self.enterContext(patch.object(agent, "_vc_env", return_value={}))
+        self.shortcut = self.enterContext(patch.object(agent, "_vc_shortcut", return_value=11))
+        self.launch = self.enterContext(patch.object(agent, "_vc_open"))
+        self.run_helper = self.enterContext(patch.object(subprocess, "run"))
+        self.run_helper.return_value.returncode = 0
+
+    def invoke(self, action, status=0):
+        with patch.object(sys, "argv", ["agent", "--handheld-launcher", action]), \
+                patch.object(agent, "load_config") as config, self.assertRaises(SystemExit) as result:
+            agent.main()
+        self.assertEqual(result.exception.code, status)
+        config.assert_not_called()
+
+    def test_check_has_no_side_effects_and_unsupported_hosts_fail_before_download(self):
+        self.invoke("check")
+        self.probe.assert_not_called()
+        self.model.return_value = None
+        self.invoke("open", 1)
+        self.model.return_value = "Steam Deck OLED"
+        self.probe.return_value = {"sender": "Start Steam first."}
+        self.invoke("open", 1)
+        self.probe.return_value = {}
+        saved = self.home / ".config/couchside/wifi-pad/peer.pem"
+        saved.parent.mkdir(parents=True)
+        saved.write_text("receiver")
+        self.invoke("open", 1)
+        self.stage.assert_not_called()
+        self.run_helper.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_empty_config_requires_only_handheld_prepare_and_exact_shortcut(self):
+        base = self.home / ".local/opt/couchside/wifi-pad"
+        self.invoke("install")
+        self.stage.assert_called_once_with(base)
+        self.setup.assert_called_once_with(base, {"action": "prepare", "role": "handheld"})
+        self.assertEqual(self.run_helper.call_args.args[0], [
+            "/usr/bin/python3", "-IB", str(base / "phone_setup.py"), "--shortcut"])
+        self.launch.assert_not_called()
+        self.shortcut.side_effect = [None, 11]
+        with patch.object(agent.time, "sleep"):
+            self.invoke("open")
+        self.launch.assert_called_once_with(self.home)
+
+    def test_setup_failure_or_pending_confirmation_cannot_open_a_different_tile(self):
+        self.stage.side_effect = agent._ControllerError("Signed package unavailable.")
+        self.invoke("open", 1)
+        self.run_helper.assert_not_called()
+        self.stage.side_effect = None
+        self.run_helper.return_value.returncode = 1
+        self.invoke("open", 1)
+        self.shortcut.assert_not_called()
+        self.run_helper.return_value.returncode = 0
+        self.shortcut.return_value = None
+        with patch.object(agent.time, "sleep"):
+            self.invoke("open")
+        self.launch.assert_not_called()
+
+
+class HandheldOffer(unittest.TestCase):
+    def test_installer_only_offers_fresh_supported_interactive_opt_in(self):
+        offer = re.search(r"^offer_handheld_launcher\(\) \{.*?^\}", INSTALLER, re.M | re.S).group()
+        # Substitute a controlled file for the terminal. No real agent or Steam.
+        offer = offer.replace("/dev/tty", '"$TTY"')
+        finish = INSTALLER.split("\noffer_steam_themes\n", 1)[1].split("} # end partial", 1)[0]
+        script = """
+set -euo pipefail
+say() { :; }
+note() { :; }
+ask_yn() { echo ask; return "$DECLINE"; }
+python3() { echo "$4"; return "$UNSUPPORTED"; }
+DAEMON_PATH=fake
+HANDHELD_LAUNCHER=""
+""" + offer + '\noffer_handheld_launcher\n' + finish + '\necho "skip=$NO_OPEN"'
+        def run(**changes):
+            values = dict(TTY="/dev/null", FRESH_TOKEN="1", NO_OPEN="0", DECLINE="0", UNSUPPORTED="0")
+            values.update(changes)
+            return subprocess.check_output(["bash", "-c", script], env=values, text=True).splitlines()
+        self.assertEqual(run(FRESH_TOKEN="0"), ["skip=0"])
+        self.assertEqual(run(TTY="/dev/null/missing"), ["skip=0"])
+        self.assertEqual(run(UNSUPPORTED="1"), ["check", "skip=0"])
+        self.assertEqual(run(DECLINE="1"), ["check", "ask", "skip=0"])
+        self.assertEqual(run(NO_OPEN="1"), ["check", "ask", "install", "skip=1"])
+        self.assertEqual(run(), ["check", "ask", "open", "skip=1"])
 
 
 class ReleaseTests(unittest.TestCase):
@@ -238,6 +335,16 @@ class ReleaseTests(unittest.TestCase):
         self.sign(self.row)
         self.archive.write_bytes(self.archive.read_bytes()+b"changed")
         self.invoke("virtual-controller", "box")
+
+    def test_local_cli_uses_installed_agent_without_an_ssh_host(self):
+        self.fixture()
+        (self.home / "python3").write_text(
+            '#!/bin/sh\nset -eu\n[ "$#" -eq 4 ] && [ "$1" = -IB ] && '
+            '[ "$2" = "$HOME/.local/opt/couchside/couchsided.py" ] && '
+            '[ "$3" = --handheld-launcher ] || exit 6\nprintf "%s" "$4" > "$HOME/executed"\n')
+        self.invoke("virtual-controller", "--handheld", success=True)
+        self.assertEqual(self.log.read_text(), "open")
+        self.invoke("virtual-controller", "--handheld", "extra")
 
     def test_standalone_flag_cannot_be_combined(self):
         for args in (["--virtual-controller=box", "--uninstall"],
