@@ -26,13 +26,14 @@ BASE = ["mouse", "keyboard"]
 TEMP = ["mouse", "hori-steam", "keyboard"]
 BOTH = TEMP + ["deck-uhid"]
 PROFILE = (OWNER, OBJ, [(SOURCE, PHYS[0])], SAVED)
+EXPECTED = a._go2_identity(OUT, PROFILE)
 RULE = '# Managed by InputPlumber\nKERNEL=="hidraw5"\nMODE="000"\n'
 
 
 class Detection(unittest.TestCase):
     def test_private_worker_never_runs_in_mock_or_shutdown_modes(self):
         for arg in ("--mock", "--arm-boot-session"):
-            with patch.object(sys, "argv", ["agent.py", "--legion-resume-check", arg]), \
+            with patch.object(sys, "argv", ["agent.py", "--legion-resume-check", EXPECTED, arg]), \
                     patch.object(a, "_go2_supported", return_value=True), \
                     patch.object(a, "_go2_recover") as recover:
                 a.main()
@@ -95,13 +96,14 @@ class Detection(unittest.TestCase):
 
 
     def test_wait_for_disappearance_and_a_distinct_uhid(self):
-        new = (OUT[1] + "B", "HORI", "temporary")
-        with patch.object(a.os.path, "exists", side_effect=[True, False, False, True, True]), \
-                patch.object(a, "_go2_hid", side_effect=[HID, new]), \
+        new = ("/sys/devices/virtual/misc/uhid/0003:0F0D:01AB.0192",
+               "0003:00000F0D:000001AB", "HORI CO.,LTD. HORIPAD STEAM")
+        with patch.object(a.os.path, "exists", side_effect=[True, False, False, True, True, True, True]), \
+                patch.object(a, "_go2_hid", side_effect=[HID, (new[0], HID[1], new[2]), (*new[:2], "Other"), new]), \
                 patch.object(a.time, "sleep") as wait:
             a._go2_wait_slot(OUT, reserved=False)
             a._go2_wait_slot(OUT, reserved=True)
-            self.assertEqual(wait.call_count, 5)
+            self.assertEqual(wait.call_count, 7)
         with patch.object(a.os.path, "exists", return_value=True), \
                 patch.object(a, "_go2_hid", return_value=PHYS), patch.object(a.time, "sleep"):
             for reserved in (True, False):
@@ -119,7 +121,7 @@ class Resume(unittest.TestCase):
             with self.assertRaises(StopIteration):
                 a._go2_resume_watch()
         for invoked in worker.call_args_list:
-            self.assertEqual(invoked.args[0][-1], "--legion-resume-check")
+            self.assertEqual(invoked.args[0][-2:], ["--legion-resume-check", EXPECTED])
         return checks.call_count, worker.call_count
 
     def test_no_startup_or_clock_noise_trigger(self):
@@ -159,7 +161,8 @@ class InputPlumber(unittest.TestCase):
         self.wait = self.enterContext(patch.object(a, "_go2_wait_slot"))
         self.after_write = lambda: None
         self.enterContext(patch.object(a, "_go2_bus", self.bus))
-        self.hid = self.enterContext(patch.object(a, "_go2_hid", return_value=PHYS))
+        self.hid = self.enterContext(patch.object(
+            a, "_go2_hid", side_effect=lambda n: PHYS if n == SOURCE else None))
         self.blocked = self.enterContext(patch.object(a, "_go2_blocked", return_value=OUT))
         self.idle = self.enterContext(patch.object(a, "_go2_idle", return_value=True))
         self.enterContext(patch.object(a.time, "sleep"))
@@ -189,30 +192,28 @@ class InputPlumber(unittest.TestCase):
         return ""
 
     def test_replaces_only_deck_then_restores_original_order(self):
-        # Ignore non-HID source paths, as on the actual device.
-        self.hid.side_effect = lambda node: PHYS if node == SOURCE else None
-        self.assertTrue(a._go2_reseat(OUT))
+        self.assertTrue(a._go2_reseat(OUT, EXPECTED))
         self.assertEqual(self.writes, [BASE, TEMP, BOTH, SAVED])
         self.assertEqual(self.targets, SAVED)
 
     def test_reservation_failure_still_restores(self):
         self.wait.side_effect = [None, RuntimeError("slot not reserved")]
         with self.assertRaises(RuntimeError):
-            a._go2_reseat(OUT)
+            a._go2_reseat(OUT, EXPECTED)
         self.assertEqual(self.writes, [BASE, TEMP, SAVED])
 
     def test_capture_custom_profile_unsupported_or_busy_no_mutations(self):
         for self.targets in [["xbox-elite", "touchpad"], ["deck-uhid"], BOTH, TEMP]:
-            self.assertFalse(a._go2_reseat(OUT))
+            self.assertFalse(a._go2_reseat(OUT, EXPECTED))
         self.targets = SAVED.copy()
         self.supported = SAVED
-        self.assertFalse(a._go2_reseat(OUT))
+        self.assertFalse(a._go2_reseat(OUT, EXPECTED))
         self.supported = BOTH
         self.idle.return_value = False
-        self.assertFalse(a._go2_reseat(OUT))
+        self.assertFalse(a._go2_reseat(OUT, EXPECTED))
         self.idle.return_value = True
         self.blocked.return_value = None
-        self.assertFalse(a._go2_reseat(OUT))
+        self.assertFalse(a._go2_reseat(OUT, EXPECTED))
         self.assertEqual(self.writes, [])
 
     def test_ambiguous_or_wrong_source_fails_closed(self):
@@ -221,11 +222,12 @@ class InputPlumber(unittest.TestCase):
             original = getattr(self, field)
             setattr(self, field, value)
             with self.subTest(field=field), self.assertRaises((RuntimeError, ValueError)):
-                a._go2_reseat(OUT)
+                a._go2_reseat(OUT, EXPECTED)
             setattr(self, field, original)
+        self.hid.side_effect = None
         self.hid.return_value = HID
         with self.assertRaises(RuntimeError):
-            a._go2_reseat(OUT)
+            a._go2_reseat(OUT, EXPECTED)
         self.assertEqual(self.writes, [])
 
     def test_rollback_if_change_was_queued_before_timeout(self):
@@ -234,7 +236,7 @@ class InputPlumber(unittest.TestCase):
                 raise subprocess.TimeoutExpired("busctl", 2)
         self.after_write = timeout
         with self.assertRaises(subprocess.TimeoutExpired):
-            a._go2_reseat(OUT)
+            a._go2_reseat(OUT, EXPECTED)
         self.assertEqual(self.writes, [BASE, TEMP, BOTH, SAVED])
 
     def test_failed_uhid_creation_does_not_strand_keyboard_mouse(self):
@@ -244,7 +246,7 @@ class InputPlumber(unittest.TestCase):
                 raise RuntimeError("failed to attach")
         self.after_write = failed
         with self.assertRaises(RuntimeError):
-            a._go2_reseat(OUT)
+            a._go2_reseat(OUT, EXPECTED)
         self.assertEqual(self.writes, [BASE, TEMP, SAVED])
 
     def test_rollback_retries_temporary_dbus_failure(self):
@@ -253,7 +255,7 @@ class InputPlumber(unittest.TestCase):
                 self.targets = BOTH
                 raise RuntimeError("busy")
         self.after_write = transient
-        self.assertTrue(a._go2_reseat(OUT))
+        self.assertTrue(a._go2_reseat(OUT, EXPECTED))
         self.assertEqual(self.writes, [BASE, TEMP, BOTH, SAVED, SAVED])
 
     def test_release_does_not_overwrite_another_profile(self):
@@ -262,38 +264,50 @@ class InputPlumber(unittest.TestCase):
             raise RuntimeError("profile changed")
         self.after_write = takeover
         with self.assertRaises(RuntimeError):
-            a._go2_reseat(OUT)
+            a._go2_reseat(OUT, EXPECTED)
         self.assertEqual(self.writes, [BASE])
 
     def test_hotplug_cannot_retarget_replacement_at_same_path(self):
         def disconnect():
+            self.hid.side_effect = None
             self.hid.return_value = (PHYS[0] + "2", *PHYS[1:])
             raise RuntimeError("hotplug")
         self.after_write = disconnect
         with self.assertRaises(RuntimeError):
-            a._go2_reseat(OUT)
+            a._go2_reseat(OUT, EXPECTED)
         self.assertEqual(self.writes, [BASE])
 
     def test_reusing_blocked_number_never_reports_success(self):
         with tempfile.TemporaryDirectory() as runtime, patch.object(a, "XDG_RUNTIME_DIR", runtime), \
                 patch.object(a, "_go2_output", return_value=(NODE, OUT[1] + "2")), \
                 patch.object(a, "_go2_probe") as probe, patch("builtins.print") as log:
-            a._go2_recover()
+            a._go2_recover(EXPECTED)
             probe.assert_not_called()
             self.assertIn("unconfirmed", log.call_args.args[0])
+
+    def test_worker_rejects_hotplug_after_watcher_handoff(self):
+        with tempfile.TemporaryDirectory() as runtime, patch.object(a, "XDG_RUNTIME_DIR", runtime):
+            self.blocked.return_value = NODE, OUT[1] + "2"
+            a._go2_recover(EXPECTED)
+            self.blocked.return_value = OUT
+            for old in ((":1.8", *PROFILE[1:]), (OWNER, OBJ + "1", *PROFILE[2:]),
+                        (OWNER, OBJ, [(SOURCE, PHYS[0] + "2")], SAVED)):
+                a._go2_recover(a._go2_identity(OUT, old))
+            self.assertEqual(self.writes, [])
+            self.idle.assert_not_called()
 
     def test_capture_lock_prevents_changes_released_on_success(self):
         with tempfile.TemporaryDirectory() as runtime, patch.object(a, "XDG_RUNTIME_DIR", runtime):
             with open(os.path.join(runtime, "couchside-go2-target.lock"), "w") as lock:
                 a.fcntl.flock(lock, a.fcntl.LOCK_EX | a.fcntl.LOCK_NB)
                 with self.assertRaises(BlockingIOError):
-                    a._go2_recover()
+                    a._go2_recover(EXPECTED)
                 self.assertEqual(self.writes, [])
                 a.fcntl.flock(lock, a.fcntl.LOCK_UN)
                 with patch.object(a, "_go2_output", return_value=("/dev/hidraw8", "new")), \
                         patch.object(a.os, "access", return_value=True), \
                         patch.object(a, "_go2_probe", side_effect=[{"4"}, {"4"}]):
-                    a._go2_recover()
+                    a._go2_recover(EXPECTED)
                 self.assertEqual(self.writes, [BASE, TEMP, BOTH, SAVED])
                 a.fcntl.flock(lock, a.fcntl.LOCK_EX | a.fcntl.LOCK_NB)
 

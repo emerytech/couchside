@@ -12407,17 +12407,25 @@ def _go2_wait_slot(blocked, *, reserved):
             continue
         if reserved:
             try:
-                path, _, _ = _go2_hid(node)
+                path, ident, name = _go2_hid(node)
             except OSError:
                 continue
-            if path != old_path and path.startswith("/sys/devices/virtual/misc/uhid/"):
+            if (path != old_path and path.startswith("/sys/devices/virtual/misc/uhid/")
+                    and ident == "0003:00000F0D:000001AB" and name == "HORI CO.,LTD. HORIPAD STEAM"):
                 return
     raise RuntimeError("controller slot did not change")
 
 
-def _go2_reseat(blocked):
+def _go2_identity(blocked, profile):
+    # Only the default target set is eligible. Its D-Bus order can vary.
+    # Compare the node, kernel path, bus owner, composite and physical sources
+    # across the process boundary without using any caller-supplied device path.
+    return hashlib.sha256(json.dumps([blocked, profile[:3]]).encode()).hexdigest()
+
+
+def _go2_reseat(blocked, expected):
     profile = _go2_profile(blocked)
-    if not profile:
+    if not profile or _go2_identity(blocked, profile) != expected:
         return False
     owner, obj, physical, saved = profile
     base = [t for t in saved if t != "deck-uhid"]
@@ -12480,7 +12488,7 @@ def _go2_reseat(blocked):
     return True
 
 
-def _go2_recover():
+def _go2_recover(expected):
     # Same nonblocking lock as the handheld's capture guard. No permission,
     # service, Steam profile, or persistent InputPlumber changes.
     fd = os.open(XDG_RUNTIME_DIR + "/couchside-go2-target.lock",
@@ -12491,7 +12499,7 @@ def _go2_recover():
             return
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         blocked = _go2_blocked()
-        if not blocked or not _go2_reseat(blocked):
+        if not blocked or not _go2_reseat(blocked, expected):
             return
     finally:
         os.close(fd)
@@ -12524,13 +12532,13 @@ def _go2_resume_watch():
                     profile = _go2_profile(blocked) if blocked else None
                 except _GO2_ERRORS:
                     profile = None  # hotplug in progress
-                candidate = (blocked, profile[:3]) if profile else None
+                candidate = _go2_identity(blocked, profile) if profile else None
                 if candidate and previous == candidate:
                     remaining = 0
                     # Let a short-lived child finish rollback during service shutdown.
                     try:
                         subprocess.run([sys.executable, "-IB", os.path.abspath(__file__),
-                                        "--legion-resume-check"], stdin=subprocess.DEVNULL,
+                                        "--legion-resume-check", candidate], stdin=subprocess.DEVNULL,
                                        check=True)
                     except (OSError, subprocess.CalledProcessError):
                         print("Legion resume: worker unavailable", flush=True)
@@ -36104,7 +36112,7 @@ def _handheld_launcher(action):
 
 def main():
     p = argparse.ArgumentParser(description="Couchside box agent")
-    p.add_argument("--legion-resume-check", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--legion-resume-check", metavar="IDENTITY", help=argparse.SUPPRESS)
     p.add_argument("--handheld-launcher", choices=("check", "install", "open"),
                    help="check support, install the controller shortcut, or install and open it")
     p.add_argument("--port", type=int, default=None,
@@ -36141,13 +36149,13 @@ def main():
                         "tls.enabled; ephemeral cert, not persisted; dev/CI)")
     args = p.parse_args()
 
-    if args.legion_resume_check:
+    if args.legion_resume_check is not None:
         if not (args.mock or args.arm_boot_session or args.handheld_launcher) and _go2_supported():
             # Finish the short target transaction even during service shutdown.
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             try:
-                _go2_recover()
+                _go2_recover(args.legion_resume_check)
             except _GO2_ERRORS as exc:
                 print("Legion resume: recovery stopped (%s)" % type(exc).__name__, flush=True)
         return
