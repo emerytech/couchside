@@ -18,6 +18,11 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.149
+
+- **Automatic controller recovery on Legion Go 2.** If both grips and Quick Access stop responding after waking from sleep, Couchside checks whether SteamOS has hidden the controller from Steam. When it detects this issue, it reconnects the controller and restores the original controls automatically. Give it a few seconds after waking.
+- Recovery works locally with the default SteamOS controller profile, even without your phone or Decky. It leaves working controllers, custom profiles and active Virtual Controller sessions alone.
+
 ## 2.9.148
 
 - **Finish service updates from your phone.** On SteamOS and Bazzite, open **Setup → Account** and choose **Update now**. Couchside can now use its installed helper to restart the service even when the older restart permission is missing. Leave the app open until the new version appears. Your device stays on.

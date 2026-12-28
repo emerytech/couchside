@@ -426,6 +426,19 @@ success, so the app's TV strip can be built without any hardware.
 Both are immutable-rootfs distros. The agent deliberately touches only
 `~/.local/opt`, `/etc`, and `/etc/systemd/system`, which are writable on both.
 
+### Legion Go 2 controller recovery after sleep
+
+On SteamOS the Linux agent checks the built-in Legion Go 2 controller for
+36 seconds after wake. Occasionally an old InputPlumber rule hides the
+controller from Steam, leaving both grips and Quick Access unresponsive.
+When the same blocked device persists across two checks, Couchside briefly
+reconnects the default controller and checks whether Steam opened it.
+
+This runs locally without a phone, Decky, or an extra admin grant. It skips
+working controllers, active Virtual Controller capture, custom profiles and
+ambiguous devices. It leaves device permissions and system services alone.
+Check `journalctl -u couchside -b --grep 'Legion resume'` for the result.
+
 ## Development
 
 Mock mode (fake data, no real commands, for phone-app development on macOS):

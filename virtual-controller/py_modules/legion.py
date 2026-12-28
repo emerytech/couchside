@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import select
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -242,6 +243,26 @@ def _capture_paths(profile, saved, before):
     return paths
 
 
+@contextmanager
+def _go2_target_lock():
+    # Shared with the agent's post-resume recovery. Never unlink a lock
+    # file on release, as another opener could then lock a different inode.
+    uid = os.getuid()
+    fd = os.open("/run/user/%d/couchside-go2-target.lock" % uid,
+                 os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_RDWR, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1:
+            raise RuntimeError("Cannot safely lock the Legion Go 2 controller")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Legion Go 2 controller is busy. Try again shortly.") from None
+        yield
+    finally:
+        os.close(fd)
+
+
 def _guard(path):
     # Steam can signal an entire game scope. Let the transaction finish
     # instead of interrupting SetTargetDevices or its rollback midway.
@@ -254,11 +275,14 @@ def _guard(path):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     profile = handheld.detect()
-    snapshot = _snapshot(profile) if profile else None
-    if not snapshot or snapshot[1] != path:
-        raise RuntimeError("Selected handheld controller is unavailable")
-    before = {real for _, _, real in _events()}
-    with _temporary_targets(profile, snapshot):
+    with ExitStack() as stack:
+        if profile and profile.key == "go2":
+            stack.enter_context(_go2_target_lock())
+        snapshot = _snapshot(profile) if profile else None
+        if not snapshot or snapshot[1] != path:
+            raise RuntimeError("Selected handheld controller is unavailable")
+        before = {real for _, _, real in _events()}
+        stack.enter_context(_temporary_targets(profile, snapshot))
         deadline = time.monotonic() + 2
         while True:
             if stopping:
