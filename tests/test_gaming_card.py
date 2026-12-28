@@ -189,7 +189,7 @@ STEAM_PUCK = """\
 I: Bus=0003 Vendor=28de Product=1304 Version=0111
 N: Name="Valve Software Steam Controller Puck Mouse"
 P: Phys=usb-0000:00:14.0-2/input2
-U: Uniq=FXB99616032A7
+U: Uniq=TEST-PUCK-001
 H: Handlers=mouse0 event4
 B: PROP=0
 B: EV=17

@@ -17,6 +17,7 @@ SENSITIVE_NAME = re.compile(
     r"|\.(?:p8|p12|pfx|jks|keystore|mobileprovision|key|apk|aab|ipa)$", re.I)
 HOME = re.compile(r"(?:/Users/|[\\/]Users[\\]|-Users-)(?!Shared[/\\]|Public[/\\])[\w.]+[/\\-]", re.I)
 PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----\s+[A-Za-z0-9+/=]{16,}")
+INPUT_UNIQ = re.compile(r"\bU:\s*Uniq=\s*([a-z0-9][a-z0-9:._-]*)", re.I)
 MAC = re.compile(r"(?<![\w:])(?:[a-f0-9]{2}[:-]){5}[a-f0-9]{2}(?![\w:])", re.I)
 LAN = re.compile(r"(?<![\w.])(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|"
                  r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}(?!\d|\.\d)")
@@ -70,6 +71,11 @@ def problems(name, raw):
             yield number, "literal pairing code"
         if any(hardware_address(addr) for addr in MAC.findall(line)):
             yield number, "use a documentation hardware address"
+        # Linux input blocks may contain a USB serial in place of a Bluetooth
+        # address. The MAC check above already handles address-shaped values.
+        for identifier in INPUT_UNIQ.findall(line):
+            if not MAC.fullmatch(identifier) and not identifier.startswith("TEST-"):
+                yield number, "use a TEST- placeholder for the input device identifier"
         if (ip_fixture and number not in prose and not line.lstrip().startswith(("#", "//", "*"))
                 and not re.search(r"@\d+\.", line)):
             continue
@@ -161,6 +167,16 @@ class PrivacyChecks(unittest.TestCase):
         self.assertTrue(list(problems(path, b'"""Device at ' + addr + b'"""')))
         self.assertTrue(list(problems(path, b'host = "user@' + addr + b'"')))
         self.assertFalse(list(problems(path, b'assert is_private("' + addr + b'")')))
+
+    def test_input_device_identifiers(self):
+        field = b"U: Uniq="
+        for name in ("tests/test_device.py", "pull-request"):
+            for identifier in (b"", b"TEST-PUCK-001", b"00:00:5e:00:53:06"):
+                self.assertFalse(list(problems(name, field + identifier)))
+            for identifier in (b"ABC00000000D1", b"08:78:" + b"12:34:56:98"):
+                hits = list(problems(name, field + identifier))
+                self.assertEqual(len(hits), 1)
+                self.assertNotIn(identifier.decode(), str(hits))
 
     def test_sensitive_values_never_in_diagnostics(self):
         for value in ("/Users/" + "sample/private", "100.83." + "42.5",
