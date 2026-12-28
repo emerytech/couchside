@@ -1,7 +1,5 @@
-Virtual Controller (Beta) can now pair directly from your handheld. Find a nearby SteamOS or Bazzite PC, compare the check codes on both screens, then enter the TV’s six-digit PIN on the handheld. No phone is required for gamepad pairing.
+Update the Couchside plugin for Decky from your phone, even if the plugin reports a certificate error. Select your SteamOS or Bazzite device, then open Setup → Account → Couchside plugin for Decky. Check for updates and enter the PIN shown in Game Mode if prompted.
 
-Save multiple PCs, switch between them and choose which one is selected at launch. You can also enter a local IP address if discovery misses a PC.
+With Couchside service 2.9.147 or later, your device verifies the signed update and checks that Decky loaded it. You can restart Decky to refresh Quick Access.
 
-Update both Couchside agents to 2.9.146 or later and use the updated handheld shortcut. Open Actions → Virtual Controller on your phone for setup instructions, receiver management and optional keyboard access. Bazzite support is experimental.
-
-The handheld includes dual touchpads, adjustable rumble and screen sleep. Available controls depend on your hardware and controller mode. Tap Disconnect or press View three times to return to local controls.
+For older devices that can’t update the service from the phone, affected plugins have a Game Mode fallback with a link to the official recovery ZIP. Manual ZIP installation skips the automatic signature check.

@@ -1,3 +1,3 @@
-Virtual Controller (Beta) now finds nearby PCs and pairs directly from your handheld. Compare the check codes on both screens, then enter the TV PIN on your handheld. Save multiple PCs, switch between them and choose a default.
+Update the Couchside plugin for Decky from Setup → Account, even when a certificate error blocks the plugin’s own updater. With Couchside service 2.9.147 or later, your SteamOS or Bazzite device verifies the signed update. Enter the Game Mode PIN if asked, then restart Decky to refresh Quick Access.
 
-Update both agents to 2.9.146 or later and use the updated handheld shortcut. Open Actions → Virtual Controller for instructions and optional keyboard access. Bazzite support is experimental.
+Affected older devices can use the official recovery ZIP in Game Mode. Manual ZIP installation skips the automatic signature check.
