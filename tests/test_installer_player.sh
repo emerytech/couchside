@@ -26,17 +26,13 @@ run_gate() {  # $1=home  $2=COUCHSIDE_PLAYER value ("" = unset/ask)  $3=tty?
     (
         HOME="$home"
         PLAYER_DEST_NAME="Couchside Player"
+        installer_has_tty() { [ "$tty" = yes ]; }
         ask_yn() { return 1; }            # if it ever asks here, treat as "no"
         # "" means unset (the ask path); anything else is the env override.
         if [ -n "$envval" ]; then export COUCHSIDE_PLAYER="$envval"; else unset COUCHSIDE_PLAYER; fi
         # The prompt writes to stdout, so send the gate's own output to stderr
         # or it lands in the captured value.
-        if [ "$tty" = "no" ]; then
-            # Simulate a piped install: nothing readable at /dev/tty.
-            eval "$(printf '%s' "$gate" | sed 's#\[ -r /dev/tty \]#false#')" 1>&2
-        else
-            eval "$gate" 1>&2
-        fi
+        eval "$gate" 1>&2
         printf '%s' "${WANT_PLAYER:-unset}"
     )
 }

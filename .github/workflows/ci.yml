@@ -725,15 +725,12 @@ jobs:
       - name: Unit tests (update page)
         run: python3 tests/test_update_page.py
 
-      # The app-triggered-update sudo grant + detached fast-path (§3). A phone
-      # update on a system-service box stalled because the detached installer
-      # could not restart the service without a password. The fix adds ONE
-      # NOPASSWD grant — so its SHAPE is pinned here: exactly-argument (fixed unit
-      # + --no-block, no wildcard that could restart any unit), and the fast-path
-      # is gated (existing install, not Decky) and exits BEFORE the general-root
-      # setup it cannot do. A grant in the sudo path is where §3 bites hardest.
-      - name: Unit tests (update grant)
-        run: python3 tests/test_update_grant.py
+      # An existing system service may be managed by Decky. Use the local
+      # helper first and keep the legacy command limited to the same unit.
+      - name: Unit tests (phone update restart and exact sudo grant)
+        run: |
+          python3 tests/test_update_grant.py
+          python3 tests/test_phone_update_restart.py
 
       # The flatpak slice of the update hub. Asserts the SECURITY SHAPE (§3):
       # the update functions take zero client-reachable arguments, the elevated

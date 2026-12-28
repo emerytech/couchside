@@ -16,7 +16,7 @@ applies. These assertions pin the grant's SHAPE so a future edit can't widen it:
     `systemctl` that would let any unit be restarted;
   * it adds no privilege (couchside.service runs the user's own code as the
     user), which is why restarting it is safe to grant;
-  * the detached fast-path is gated (existing install, token present, not Decky)
+  * the detached fast-path is gated (existing install, token present, active unit)
     and short-circuits BEFORE the general-root setup it cannot perform.
 
 This reads install.sh as text — the grant lives in a heredoc, and the point is

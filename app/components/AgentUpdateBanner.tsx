@@ -98,7 +98,7 @@ function ComputerUpdates() {
         setMsg(manualUpdateHint(check));
         return;
       }
-      setMsg(windows ? 'Check your PC for the Windows installer.' : 'Updating — your box will restart. This can take a minute.');
+      setMsg(windows ? 'Check your PC for the Windows installer.' : 'Updating and restarting the Couchside service. This can take a minute.');
       const target = check.latest;
       let done = false;
       // Poll generously. A slow box (e.g. a SteamOS Steam Machine whose restart
@@ -133,6 +133,8 @@ function ComputerUpdates() {
           if (p.version === target) {
             setMsg(`Updated to ${target}. `);
             setStep(null);
+            // The pre-install manual check mustn't mask the refreshed version.
+            setForced(undefined);
             poll.refresh();
             done = true;
           }
