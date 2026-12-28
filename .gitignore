@@ -23,6 +23,9 @@ couchside-decky/
 *.jks
 *.keystore
 *.mobileprovision
+*.apk
+*.aab
+*.ipa
 *.key
 node_modules
 

@@ -13,7 +13,7 @@ SENSITIVE_NAME = re.compile(
     r"(?:^|/)(?:\.wrangler|\.aws|\.ssh|node_modules|secrets)(?:/|$)"
     r"|(?:^|/)(?:\.env(?:\..+)?|\.dev\.vars(?:\..+)?|wrangler-account\.json|"
     r"id_(?:rsa|ed25519)|[^/]*service-account[^/]*\.json)$"
-    r"|\.(?:p8|p12|pfx|jks|keystore|mobileprovision|key)$", re.I)
+    r"|\.(?:p8|p12|pfx|jks|keystore|mobileprovision|key|apk|aab|ipa)$", re.I)
 HOME = re.compile(r"(?:/Users/|[\\/]Users[\\]|-Users-)(?!Shared[/\\]|Public[/\\])[\w.]+[/\\-]", re.I)
 PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----\s+[A-Za-z0-9+/=]{16,}")
 MAC = re.compile(r"(?<![\w:])(?:[a-f0-9]{2}[:-]){5}[a-f0-9]{2}(?![\w:])", re.I)
@@ -111,7 +111,8 @@ def check():
 
 class PrivacyChecks(unittest.TestCase):
     def test_forced_add_and_renamed_credentials(self):
-        for path in ("demo/.wrangler/cache/account.json", ".env.local", "app/key.p8", "app/node_modules"):
+        for path in ("demo/.wrangler/cache/account.json", ".env.local", "app/key.p8", "app/node_modules",
+                     "phone.apk", "bundle.aab", "preview.ipa"):
             self.assertTrue(list(problems(path, b"\0")))
         key = b"-----BEGIN " + b"PRIVATE KEY-----\n" + b"A" * 40
         self.assertTrue(list(problems("renamed.txt", key)))
