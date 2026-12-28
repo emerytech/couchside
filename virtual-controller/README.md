@@ -4,6 +4,8 @@ Use a handheld as a Steam Controller 2 or standard gamepad on a Steam Machine or
 
 Bazzite support is experimental. A SteamOS Legion Go 2 has sent neutral reports over the LAN to a Bazzite Deck 44 PC with both standard gamepad and Steam Controller 2 virtual devices. Bazzite handheld capture, gameplay, Bluetooth and keyboard input still need hardware tests.
 
+The top bar shows the handheld’s battery percentage when the system reports it. Green changes to yellow at 30% and red at 15%. A bolt indicates charging. Battery checks pause in OLED sleep.
+
 ## Handheld detection
 
 The same package runs on every listed handheld. At launch it reads the system vendor and model or board ID from Linux DMI, then matches the built-in controller. It does not rely on the hostname or select the first gamepad plugged in. Unknown machines cannot start capture. On Bazzite, managed capture needs InputPlumber. HHD alone cannot capture controls for this add-on. Windows needs a different sender.

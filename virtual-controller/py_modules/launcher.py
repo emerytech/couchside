@@ -897,8 +897,44 @@ def _pc_selector(d, button, choices, focus):
             d.text(x+w-61, y+28, "Default", 15, GREEN if active else BLUE, center=True, bold=True)
 
 
+def _handheld_battery(root=Path("/sys/class/power_supply")):
+    """Read only the local system pack, never a paired peripheral or the PC."""
+    try:
+        supplies = sorted(root.iterdir())
+    except OSError:
+        return None
+    for supply in supplies:
+        try:
+            fields = dict(row.split("=", 1) for row in
+                          (supply / "uevent").read_text(encoding="ascii", errors="replace").splitlines()
+                          if "=" in row)
+            if (fields.get("POWER_SUPPLY_TYPE") != "Battery"
+                    or fields.get("POWER_SUPPLY_SCOPE", "System") != "System"
+                    or fields.get("POWER_SUPPLY_PRESENT", "1") != "1"):
+                continue
+            level = int(fields["POWER_SUPPLY_CAPACITY"])
+            if 0 <= level <= 100:
+                return level, fields.get("POWER_SUPPLY_STATUS") == "Charging"
+        except (OSError, ValueError, KeyError):
+            continue
+    return None
+
+
+def _battery_indicator(d, level, charging):
+    color = RED if level <= 15 else "facc15" if level <= 30 else GREEN
+    d.box(367, 39, 2, 36, 1, BORDER)
+    if charging:
+        d.path([(400, 43), (386, 59), (394, 59), (390, 71),
+                (405, 54), (397, 54)], color)
+    d.box(413, 46, 38, 22, 5, None, color, 2)
+    d.box(454, 53, 3, 8, 1.5, color)
+    if level:
+        d.box(417, 50, max(2, 30 * level / 100), 14, 2, color)
+    d.text(467, 57, f"{level}%", 21, color, bold=True, limit=74)
+
+
 def _draw(c, width, height, host, state, focus=None, transport="wifi",
-          bluetooth_available=False, handheld_name=None, output="steam"):
+          bluetooth_available=False, handheld_name=None, output="steam", *, battery=None):
     """One logical canvas keeps touch targets aligned at any Gamescope scale."""
     d = _Canvas(c)
     c.save()
@@ -927,16 +963,14 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
         d.text(x+w/2+(21 if bounds == RUMBLE else 15), y+h/2, label, size, fg, center=True, bold=True)
 
     d.mark(64, 57, 54)
-    end = 134 + d.text(134, 57, "Couch", 27, mono=True, bold=True)
-    end += d.text(end, 57, "side", 27, GREEN, mono=True, bold=True)
-    d.box(end+21, 42, 2, 30, 1, BORDER)
-    end += 44
-    end += d.text(end, 57, "Virtual Controller", 22, bold=True, limit=230)
+    end = 134 + d.text(134, 42, "Couch", 27, mono=True, bold=True)
+    end += d.text(end, 42, "side", 27, GREEN, mono=True, bold=True)
+    d.box(end+12, 29, 56, 26, 7, "12372f")
+    d.text(end+40, 42, "BETA", 14, GREEN, bold=True, center=True)
+    d.text(134, 75, "Virtual Controller", 19, MUTED, bold=True, limit=218)
+    if battery is not None:
+        _battery_indicator(d, *battery)
     tools = state.get("second_screen") if live and state.get("keyboard_available") else None
-    if not tools or not tools.page:
-        badge_x, badge_y = (260, 170) if live else (end+44, 57)
-        d.box(badge_x-30, badge_y-14, 60, 28, 7, "12372f")
-        d.text(badge_x, badge_y, "BETA", 15, GREEN, bold=True, center=True)
     button(CLOSE, "Close", "close", CARD, INK, BORDER)
     d.box(64, 110, 1156, 1.5, 0, BORDER)
     if not handheld_name:
@@ -1122,6 +1156,19 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
     sleep_delay, last_touch, fading = 60, None, None
     keyboard_ready = None
     black = False
+    battery, next_battery = None, 0.
+    battery_busy = threading.Event()
+
+    def read_battery():
+        nonlocal battery
+        try:
+            value = _handheld_battery()
+            with lock:
+                if value != battery:
+                    battery = value
+                    changed.set()
+        finally:
+            battery_busy.clear()
 
     def release_panel():
         nonlocal panel
@@ -1381,6 +1428,7 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
             return
         with lock:
             snapshot = state.copy()
+            charge = battery
         if snapshot.get("phase") == "live":
             snapshot.update(sleep_delay=sleep_delay, rumble_percent=pads.rumble_percent)
             if snapshot.get("keyboard_available"):
@@ -1396,7 +1444,7 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
         label = choices.current.name if choices and choices.items and live() else host
         _draw(c, widget.get_allocated_width(), widget.get_allocated_height(), label, snapshot,
               picker.focus if picker and picker.page else focus,
-              transport, bluetooth_available, handheld_name, output)
+              transport, bluetooth_available, handheld_name, output, battery=charge)
         if fading is not None and live():
             c.set_source_rgba(0, 0, 0, min(1, (time.monotonic()-fading)/_FADE))
             c.paint()
@@ -1507,7 +1555,7 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
         return False
 
     def refresh():
-        nonlocal last_touch, black
+        nonlocal last_touch, black, next_battery
         now = time.monotonic()
         if tools.page and (not live() or not state.get("keyboard_available")):
             tools.show(0)
@@ -1525,6 +1573,11 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
             last_touch = now
         elif sleep_delay and now - last_touch >= sleep_delay:
             screen(True)
+        # A sysfs read can wait on firmware. Keep it off GTK and the input loop.
+        if handheld_name and fading is None and now >= next_battery and not battery_busy.is_set():
+            next_battery = now + 15
+            battery_busy.set()
+            threading.Thread(target=read_battery, args=(), daemon=True).start()
         if changed.is_set():
             changed.clear()
             canvas.queue_draw()

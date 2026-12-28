@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 import struct
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -187,6 +188,41 @@ class KeyboardTests(unittest.TestCase):
             self.assertEqual(len(frames), 3)
 
 
+class BatteryTests(unittest.TestCase):
+    def test_system_pack_only_skipping_peripherals_empty_bays_and_bad_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def pack(name, level, *extra):
+                folder = root / name
+                folder.mkdir(exist_ok=True)
+                (folder / "uevent").write_text("\n".join(
+                    "POWER_SUPPLY_" + line for line in ("TYPE=Battery", f"CAPACITY={level}", *extra)))
+            self.assertIsNone(launcher._handheld_battery(root / "missing"))
+            pack("0mouse", 3, "SCOPE=Device")
+            pack("1bay", 0, "PRESENT=0")
+            pack("2bad", "?")
+            pack("3bad", 101)
+            self.assertIsNone(launcher._handheld_battery(root))
+            pack("BAT0", 48, "STATUS=Discharging")
+            self.assertEqual(launcher._handheld_battery(root), (48, False))
+            pack("BAT0", 0, "SCOPE=System", "STATUS=Charging")
+            self.assertEqual(launcher._handheld_battery(root), (0, True))
+            pack("BAT0", 100, "STATUS=Full")
+            self.assertEqual(launcher._handheld_battery(root), (100, False))
+
+    def test_icon_and_percentage_share_color_even_when_charging(self):
+        for level, expected in ((0, launcher.RED), (15, launcher.RED), (16, "facc15"),
+                                (30, "facc15"), (31, launcher.GREEN), (100, launcher.GREEN)):
+            for charging in (False, True):
+                d = Mock()
+                launcher._battery_indicator(d, level, charging)
+                self.assertEqual(d.text.call_args.args[2:5], (f"{level}%", 21, expected))
+                self.assertEqual(d.box.call_args_list[1].args[6], expected)
+                self.assertEqual(d.path.called, charging)
+                if charging:
+                    self.assertEqual(d.path.call_args.args[1], expected)
+
+
 class DiagramTests(unittest.TestCase):
     def test_saved_mode_selects_the_same_layout_idle_and_live(self):
         for output, layout in (("steam", "_steam_controller"), ("standard", "_gamepad")):
@@ -261,6 +297,7 @@ class LauncherTests(unittest.TestCase):
         repository = SimpleNamespace(Gtk=self.gtk, Gdk=self.keys, GLib=glib)
         self.enterContext(patch.dict(sys.modules, {"gi": Mock(), "gi.repository": repository}))
         self.art = self.enterContext(patch("py_modules.artwork.refresh"))
+        self.battery = self.enterContext(patch.object(launcher, "_handheld_battery", return_value=None))
         self.draw = self.enterContext(patch.object(launcher, "_draw"))
         self.panel = self.enterContext(patch("py_modules.legion.ThumbScreen.open", return_value=None))
 
@@ -652,6 +689,32 @@ class LauncherTests(unittest.TestCase):
         self.gtk.main.side_effect = lambda: self.click(launcher.ACTION)
         launcher.run("box", session, handheld_name="Legion Go 2", output="standard")
         self.assertEqual(self.snapshot(), {})
+
+    def test_battery_refresh_is_throttled_and_does_not_wake_oled(self):
+        observed = []
+        now = [1.]
+        self.battery.side_effect = [(31, False), (30, True), None]
+        def session(stop, update, transport, pads):
+            refresh = self.glib.timeout_add.call_args.args[1]
+            update(dict(phase="live", rumble_available=True))
+            for t in (1, 5, 16):
+                now[0] = t
+                refresh()
+                self.snapshot()
+                observed.append(self.draw.call_args.kwargs["battery"])
+            self.click(launcher.SLEEP)
+            now[0] = 60
+            refresh()
+            observed.append(self.battery.call_count)
+            self.click((150, 550))
+            refresh()
+            self.snapshot()
+            observed.append(self.draw.call_args.kwargs["battery"])
+            self.click(launcher.DISCONNECT)
+        self.gtk.main.side_effect = lambda: self.click(launcher.ACTION)
+        with patch.object(launcher.time, "monotonic", side_effect=lambda: now[0]):
+            launcher.run("box", session, handheld_name="Legion Go 2")
+        self.assertEqual(observed, [(31, False), (31, False), (30, True), 2, None])
 
     def test_auto_sleep_blacks_window_and_swallows_wake_tap(self):
         now = [100.]
