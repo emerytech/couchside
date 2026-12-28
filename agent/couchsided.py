@@ -1793,7 +1793,7 @@ def _mount_fs_key(path):
     Degrades closed: None on any read failure, and the caller then falls back to
     st_dev rather than merging rows it cannot prove are the same.
 
-    VERIFIED on hardware, both distros, both directions. Bazzite (10.1.1.60):
+    VERIFIED on hardware, both distros, both directions. Bazzite:
     /home and /var both key 0:34 and collapse to one row; composefs / (0:38) and
     ext4 /boot (259:2) stay separate. SteamOS, on a Legion Go S (83N6) and a Deck
     OLED: /home (259:8) and /var (259:7) are separate ext4 PARTITIONS, so all
@@ -9232,8 +9232,8 @@ GAMESCOPE_SESSION_FILE = "gamescope-session.desktop"
 #                               reported 2026-09-26; its boot mode is steamosctl's.)
 #   gamescope-session-ogui-steam.desktop
 #   gamescope-session-steam.desktop
-#                               Bazzite 44 (bazzite-deck 44.20260921.0, living-room
-#                               box 10.1.1.60, 2026-09-26): wayland-sessions holds
+#                               Bazzite 44 (bazzite-deck 44.20260921.0,
+#                               2026-09-26): wayland-sessions holds
 #                               exactly these two + plasma.desktop. There is NO
 #                               gamescope-session.desktop any more, and the image's
 #                               own autologin (/usr/lib/sddm/sddm.conf.d/holo.conf
@@ -9334,8 +9334,8 @@ _DISARMED_DROPIN_BODY = (
 # has been downloaded and will be finalized — and booted — at the end of this
 # shutdown. A module constant so tests can point it at a temp file.
 #
-# WHY ARMING MUST CHECK IT (measured on the Bazzite living-room box, 10.1.1.60,
-# 2026-09-26). The drop-in's Session= is resolved against the RUNNING image's
+# WHY ARMING MUST CHECK IT (measured on Bazzite, 2026-09-26).
+# The drop-in's Session= is resolved against the RUNNING image's
 # session files. On the reboot that applied the staged Bazzite 43 -> 44 update,
 # the ExecStop arm logged "[session] arm: game -> gamescope-session.desktop (ok)"
 # two seconds after `systemctl reboot` — a name 43 had and 44 does not ship.
@@ -25404,7 +25404,7 @@ def clipboard_read(mock):
 #   S: Sysfs=/devices/virtual/misc/uhid/0005:045E:0B22.000B/input/input963
 # The correct discriminator is "P: Phys non-empty OR U: Uniq non-empty".
 # Measured on hardware:
-#   real BT Xbox pad     Phys=ac:f2:3c:8b:64:fe   Uniq=44:16:22:1f:74:5d
+#   real BT Xbox pad     Phys=(adapter address)   Uniq=(controller address)
 #   real wired pad       Phys=usb-0000:c3:00.4-1/input0   Uniq=(empty)
 #   Steam Input phantom  (28de:11ff)  Phys=(empty)  Uniq=(empty)
 #   OUR OWN uinput pad   (045e:028e)  Phys=(empty)  Uniq=(empty)
@@ -28281,7 +28281,7 @@ def mock_gaming():
         ],
         "game": {"appid": 1091500, "label": "Cyberpunk 2077"},
         "output": {"name": "DP-1", "internal": False},
-        "controllers": [{"uniq": "dc:2c:26:aa:bb:cc",
+        "controllers": [{"uniq": "00:00:5e:00:53:05",
                          "name": "Xbox Wireless Controller",
                          "battery_pct": 62, "battery_status": "Discharging"}],
         "session": "gamescope",
@@ -29731,7 +29731,7 @@ def mock_tv():
     return {
         "available": True,
         "backend": "webos",
-        "adapter": "LG webOS (10.7.0.205)",
+        "adapter": "LG webOS (192.0.2.10)",
         "backends": ["webos", "androidtv"],
         "tv_active": "webos",
         "ops": ["power_on", "power_off", "volume_up", "volume_down", "mute"],
@@ -29756,12 +29756,12 @@ def mock_steamlink():
     that stopped responding without ever disconnecting, and one never seen."""
     now = int(time.time())
     return {"available": True, "hosts": [
-        {"host": "emery-pc", "last": now - 900, "online": True,
+        {"host": "gaming-pc", "last": now - 900, "online": True,
          "reason": "connected", "last_seen": now - 42,
          "games": [{"appid": 3164500, "label": "Schedule I"},
                    {"appid": 1174180, "label": "Red Dead Redemption 2"},
                    {"appid": 271590, "label": "Grand Theft Auto V"}]},
-        {"host": "taylor-steamdeck", "last": now - 44536, "online": False,
+        {"host": "handheld", "last": now - 44536, "online": False,
          "reason": "offline (last seen 12h ago)", "last_seen": now - 44536,
          "games": [{"appid": 33230, "label": "Assassin's Creed II"},
                    {"appid": 220, "label": "Half-Life 2"}]},
@@ -32251,7 +32251,7 @@ class Handler(BaseHTTPRequestHandler):
                         "available": True, "enabled": False, "hold_ms": 1200,
                         "uniq": "", "uniq_present": False, "session": "desktop",
                         "controllers": [
-                            {"uniq": "44:16:22:1f:74:5d", "phys": "ac:f2:3c:8b:64:fe",
+                            {"uniq": "00:00:5E:00:53:02", "phys": "00:00:5E:00:53:01",
                              "name": "Xbox Wireless Controller", "readable": True}],
                     }, started)
                 elif guide_hold_available():

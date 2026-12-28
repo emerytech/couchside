@@ -90,7 +90,7 @@ test('a TV host must be a LAN IP literal — both directions', () => {
   // Accepted: real private addresses (the control that stops this passing by
   // rejecting everything).
   assert.equal(isValidTvHost('192.168.1.24'), true);
-  assert.equal(isValidTvHost('10.1.1.60'), true);
+  assert.equal(isValidTvHost('10.1.1.42'), true);
   // Refused: public, the KI-033 octal smuggle (010.1.1.5 resolves to 8.1.1.5),
   // hostnames (what a name resolves to is up to whoever answers DNS), and junk.
   assert.equal(isValidTvHost('8.8.8.8'), false);
@@ -327,9 +327,9 @@ test('identify accepts a Roku and refuses anything else', async () => {
 // ---------------------------------------------------------------- the sweep
 
 test('sweep candidates cover the /24, excluding the phone and network/broadcast', () => {
-  const ips = sweepCandidates('10.1.1.60');
+  const ips = sweepCandidates('10.1.1.42');
   assert.equal(ips.length, 253); // 254 hosts minus the phone itself
-  assert.ok(!ips.includes('10.1.1.60'), 'never probes the phone');
+  assert.ok(!ips.includes('10.1.1.42'), 'never probes the phone');
   assert.ok(!ips.includes('10.1.1.0') && !ips.includes('10.1.1.255'));
   assert.ok(ips.every((ip) => ip.startsWith('10.1.1.')));
   assert.ok(ips.includes('10.1.1.1') && ips.includes('10.1.1.254'));

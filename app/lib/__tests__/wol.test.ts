@@ -31,16 +31,16 @@ function harness(mode: 'ok' | 'stuck' | 'bind-error') {
 }
 test('broadcasts the correct packet to both LAN and global addresses on ports 7/9', async () => {
   const h = harness('ok');
-  assert.equal(await h.send('90:82:c3:5c:26:c8', {ip:'10.1.1.38'}), true);
+  assert.equal(await h.send('00:00:5e:00:53:04', {ip:'10.1.1.38'}), true);
   assert.equal(h.packets.length, 4);
   assert.deepEqual(h.packets.map(p => [p.addr,p.port]), [['10.1.1.255',9],['10.1.1.255',7],['255.255.255.255',9],['255.255.255.255',7]]);
-  const expected = Buffer.concat([Buffer.alloc(6,255), ...Array.from({length:16},()=>Buffer.from('9082c35c26c8','hex'))]);
+  const expected = Buffer.concat([Buffer.alloc(6,255), ...Array.from({length:16},()=>Buffer.from('00005e005304','hex'))]);
   for (const p of h.packets) assert.deepEqual(p.packet,expected);
   assert.equal(h.closed(),1);
 });
 test('missing native bind callback times out without sending later', async () => {
   const h = harness('stuck');
-  const result = h.send('90:82:c3:5c:26:c8');
+  const result = h.send('00:00:5e:00:53:04');
   h.expire();
   assert.equal(await result,false);
   h.lateBind();
@@ -49,6 +49,6 @@ test('missing native bind callback times out without sending later', async () =>
 });
 test('bind failure reports failure and closes socket', async () => {
   const h = harness('bind-error');
-  assert.equal(await h.send('90:82:c3:5c:26:c8'),false);
+  assert.equal(await h.send('00:00:5e:00:53:04'),false);
   assert.equal(h.closed(),1);
 });

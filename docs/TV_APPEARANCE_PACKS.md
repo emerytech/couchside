@@ -159,7 +159,7 @@ folder listed below.
 Source worktrees:
 - couchside-tv-appearance-packs-20261030 (agent and phone)
 - couchside-decky-appearance-packs-20261030 (companion)
-Local integration harness: /Users/temery/Developer/couchside-appearance-integration-20261030
+Local integration harness: ~/Developer/couchside-appearance-integration-20261030
 Phone preview: http://127.0.0.1:8946/steam-themes
 TV preview: http://127.0.0.1:8946/tv
 The harness has real theme-file persistence but simulated hardware capabilities,

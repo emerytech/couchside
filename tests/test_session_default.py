@@ -401,7 +401,7 @@ def test_gamescope_session_resolver():
     """_gamescope_session_for_autologin() picks the gamescope session the box
     ACTUALLY ships, the Game-Mode mirror of _desktop_session_for_autologin.
 
-    Legion Go S, SteamOS 3.8.16 (owner box 10.1.1.195, 2026-08-10) ships the
+    Legion Go S, SteamOS 3.8.16 (2026-08-10) ships the
     Game Mode session as gamescope-WAYLAND.desktop, not gamescope-session.desktop
     — the single hardcoded name refused Couch Mode and would have written an
     autologin entry the box does not have. Degrade closed (None) when neither is
@@ -538,7 +538,7 @@ def test_steamosctl_set_uses_mode_arg(tmp):
 # ---------------------------------------------------------------------------
 # Bazzite 43 -> 44: the OS update that stranded the living-room box.
 #
-# MEASURED 2026-09-26 on 10.1.1.60 (agent 2.9.114, session_default "game"):
+# MEASURED 2026-09-26 on Bazzite (agent 2.9.114, session_default "game"):
 # the ExecStop arm at the update's shutdown wrote Session=gamescope-session
 # .desktop (a 43 name), 44 does not ship it, SDDM logged
 #     Unable to find autologin session entry "gamescope-session.desktop"
@@ -1486,7 +1486,7 @@ def main():
     # Every file body below is byte-for-byte what the named box serves
     # (CLAUDE.md §6: fixtures copied verbatim). Captured 2026-07-30.
     CACHYOS_PLASMALOGIN = {
-        # ASUS G14, CachyOS deckify, 10.7.1.92 — /etc/plasmalogin.conf.d/
+        # ASUS G14, CachyOS deckify — /etc/plasmalogin.conf.d/
         "cachyos.conf": (
             "[General]\n"
             "HaltCommand=/usr/bin/systemctl poweroff\n"
@@ -1510,7 +1510,7 @@ def main():
             "Session=gamescope-session.desktop\n"),
     }
     BAZZITE_SDDM = {
-        # lenovodesktop, Bazzite, 10.7.0.200 — /etc/sddm.conf.d/
+        # Lenovo desktop, Bazzite — /etc/sddm.conf.d/
         "steamos.conf": (
             "[General]\n"
             "DisplayServer=wayland\n"

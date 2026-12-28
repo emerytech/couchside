@@ -18,7 +18,7 @@ test('partial/error/malformed core stats stay rejected', () => {
   }
 });
 const fp='a'.repeat(64);
-const box: FoundBox={ip:'10.1.1.197',name:'emery-pc',host:'emery-pc.local',port:8787,version:'0.4.13-win',fp,tlsPort:8788};
+const box: FoundBox={ip:'10.1.1.20',name:'gaming-pc',host:'gaming-pc',port:8787,version:'0.4.13-win',fp,tlsPort:8788};
 const advert={couchside:true,name:box.name,version:box.version,port:8787,ip:box.ip,tls_fp:fp};
 test('relayed UDP uses advertised address only after matching HTTP identity/pin', async () => {
   const calls:string[]=[];
@@ -60,7 +60,7 @@ function udpHarness(fetcher: typeof fetch) {
   const ctx:any={require:()=>({createSocket:()=>socket}),Buffer,AbortController,
     setTimeout,clearTimeout,fetch:fetcher,verifyDiscoveryEndpoint,DEFAULT_PORT:8787,Network:{}};
   runInNewContext(js+'\nglobalThis.run = udpProbe;',ctx);
-  return {run:(report:(box:FoundBox)=>void)=>ctx.run('10.1.1.94',8787,40,report),
+  return {run:(report:(box:FoundBox)=>void)=>ctx.run('10.1.1.30',8787,40,report),
     reply:()=>listeners.message(Buffer.from(JSON.stringify(advert)),{address:'10.1.1.1'})};
 }
 test('real UDP callback collapses duplicate replies and reports verified address',async()=>{

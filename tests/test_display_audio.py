@@ -24,8 +24,8 @@ is a real one that was measured on hardware, not imagined:
     box has no displays" -- so the parser ignores rc and requires parsed output.
 
 FIXTURES are VERBATIM from real hardware (CLAUDE.md §6), captured 2026-07-27:
-the Bazzite box (bazzite@100.103.155.101, Lenovo TIO24Gen3T on DP-1, IN GAME
-MODE) for everything except the Hisense EDID, which came from EMERY-PC's
+the Bazzite box (Lenovo TIO24Gen3T on DP-1, IN GAME
+MODE) for everything except the Hisense EDID, which came from windows-pc's
 registry and is here as the POSITIVE CONTROL for the HDR branch -- without it
 hdr_supported would only ever have been observed False (§11.2).
 """
@@ -73,7 +73,7 @@ EDID_LENOVO_TIO24 = (
 )
 
 # POSITIVE CONTROL for the HDR branch: a real Hisense 4K HDR TV, read from
-# EMERY-PC's HKLM\...\Enum\DISPLAY\HEC002F\...\Device Parameters\EDID.
+# windows-pc's HKLM\...\Enum\DISPLAY\HEC002F\...\Device Parameters\EDID.
 EDID_HISENSE_HDR = (
     "00ffffffffffff0020a32f00010000000c1d0103807341780acf74a3574cb02309484c"
     "21080081c0814081800101010101010101010104740030f2705a80b0588a00501d7400"

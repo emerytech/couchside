@@ -150,9 +150,9 @@ def test_vram_sanity():
 XBOX_PAD = """\
 I: Bus=0005 Vendor=045e Product=0b13 Version=0513
 N: Name="Xbox Wireless Controller"
-P: Phys=ac:f2:3c:8b:64:fe
+P: Phys=00:00:5e:00:53:01
 S: Sysfs=/devices/virtual/misc/uhid/0005:045E:0B13.0009/input/input39
-U: Uniq=44:16:22:1f:74:5d
+U: Uniq=00:00:5e:00:53:02
 H: Handlers=sysrq kbd event20 js2
 B: PROP=0
 B: EV=120013
@@ -161,7 +161,7 @@ B: KEY=7fff000000000000 1000000000000 8000000000 e080ffdf01cfffff ffffffffffffff
 
 
 # --- Steam Input phantom accounting ------------------------------------------
-# Every block below is verbatim off a live Bazzite box (2026-07-19). A 2025
+# Blocks below use sanitized output from a Bazzite box (2026-07-19). A 2025
 # Steam Controller NEVER presents a gamepad node: it pairs through the Puck
 # dongle, which publishes only lizard-mode mouse/keyboard nodes, and Steam
 # republishes the pad itself phys-less under 28de:11ff. list_real_pads cannot
@@ -189,7 +189,7 @@ STEAM_PUCK = """\
 I: Bus=0003 Vendor=28de Product=1304 Version=0111
 N: Name="Valve Software Steam Controller Puck Mouse"
 P: Phys=usb-0000:00:14.0-2/input2
-U: Uniq=FXB99616032A7
+U: Uniq=TEST-PUCK-001
 H: Handlers=mouse0 event4
 B: PROP=0
 B: EV=17
@@ -284,7 +284,7 @@ def test_controllers_and_battery():
     # Battery supply named with the pad's MAC (uppercase, no colons — the join is
     # separator- and case-insensitive; keeping the fixture colon-free stays
     # portable across the CI/dev filesystems).
-    supply = os.path.join(ps, "hid-4416221F745D-battery")
+    supply = os.path.join(ps, "hid-00005E005302-battery")
     _write(os.path.join(supply, "capacity"), "62\n")
     _write(os.path.join(supply, "status"), "Discharging\n")
 
@@ -295,13 +295,13 @@ def test_controllers_and_battery():
         ctrls = cs._gaming_controllers()
         check(len(ctrls) == 1, "the one real pad is listed")
         c = ctrls[0] if ctrls else {}
-        check(c.get("uniq") == "44:16:22:1f:74:5d", "keyed on uniq, not phys")
+        check(c.get("uniq") == "00:00:5e:00:53:02", "keyed on uniq, not phys")
         check(c.get("battery_pct") == 62, "battery percent joined by uniq")
         check(c.get("battery_status") == "Discharging", "battery status joined")
 
         # Empty power_supply (mains desktop, no pad battery) is NOT an error.
         cs._POWER_SUPPLY_DIR = tempfile.mkdtemp()
-        check(cs._pad_battery("44:16:22:1f:74:5d") == {}, "empty power_supply -> {} (no error)")
+        check(cs._pad_battery("00:00:5e:00:53:02") == {}, "empty power_supply -> {} (no error)")
         again = cs._gaming_controllers()
         check(len(again) == 1 and "battery_pct" not in again[0],
               "pad still listed with no battery fields")

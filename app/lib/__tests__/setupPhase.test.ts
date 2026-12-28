@@ -49,7 +49,7 @@ import {
 const box = (version: string, over: Partial<SetupBox> = {}): SetupBox => ({
   name: 'bazzite',
   host: 'bazzite.local',
-  ip: '10.1.1.60',
+  ip: '192.168.50.20',
   port: 8787,
   version,
   ...over,
@@ -370,7 +370,7 @@ test('an agent that answers 401 is routed away from the PIN input', () => {
   // 401, by which point a specific box was chosen and the phase is `starting`.
   // Honouring it from `found` would mark a whole LIST unsupported because one
   // box answered 401, discarding boxes the user can actually pair.
-  const many: SetupPhase = { k: 'found', boxes: [MODERN, box('2.9.60', { ip: '10.1.1.9' })] };
+  const many: SetupPhase = { k: 'found', boxes: [MODERN, box('2.9.60', { ip: '192.168.50.21' })] };
   assert.deepEqual(nextPhase(many, { t: 'UNSUPPORTED' }), many);
   // CONTROL: it is not a global override — it cannot kill a live PIN entry.
   const pin: SetupPhase = { k: 'pin', box: MODERN, expiresAt: 1 };
@@ -477,21 +477,21 @@ test('HIGH: "expired" is never claimed for a PIN that was never shown', () => {
 
 test('THE LATCH BUG: a second box is added, not discarded', () => {
   // Reported from a device with two boxes on the LAN: the card announced
-  // "Found emery-pc" and offered to pair it, while a Steam Deck sat equally
+  // "Found gaming-pc" and offered to pair it, while a Steam Deck sat equally
   // reachable and invisible. Which box answers the sweep first is timing, not
   // intent, so committing to it is a claim the card cannot back.
-  const a = box('2.9.60', { ip: '10.1.1.197', name: 'emery-pc' });
-  const b = box('2.9.60', { ip: '10.1.1.212', name: 'taylor-steamdeck' });
+  const a = box('2.9.60', { ip: '192.168.50.21', name: 'gaming-pc' });
+  const b = box('2.9.60', { ip: '192.168.50.22', name: 'steamdeck' });
   let p = nextPhase({ k: 'looking', since: 0, sweeps: 1 }, { t: 'FOUND', box: a });
   assert.equal(p.k, 'found');
-  assert.deepEqual(p.k === 'found' && p.boxes.map((x) => x.name), ['emery-pc']);
+  assert.deepEqual(p.k === 'found' && p.boxes.map((x) => x.name), ['gaming-pc']);
   p = nextPhase(p, { t: 'FOUND', box: b });
   assert.deepEqual(p.k === 'found' && p.boxes.map((x) => x.name),
-    ['emery-pc', 'taylor-steamdeck'], 'second box was discarded');
+    ['gaming-pc', 'steamdeck'], 'second box was discarded');
 
   // Dedupe: the HTTP sweep and the UDP probe both report the same box, and
   // listing one machine twice looks broken.
-  p = nextPhase(p, { t: 'FOUND', box: box('2.9.60', { ip: '10.1.1.197', name: 'emery-pc' }) });
+  p = nextPhase(p, { t: 'FOUND', box: box('2.9.60', { ip: '192.168.50.21', name: 'gaming-pc' }) });
   assert.equal(p.k === 'found' && p.boxes.length, 2, 'same ip was added twice');
 
   // CONTROL, the other direction: once the user COMMITS to one, later
@@ -502,8 +502,8 @@ test('THE LATCH BUG: a second box is added, not discarded', () => {
 });
 
 test('one too-old box does not hide boxes that CAN be paired', () => {
-  const good = box('2.9.60', { ip: '10.1.1.212' });
-  const old = box('2.9.1', { ip: '10.1.1.50' });
+  const good = box('2.9.60', { ip: '192.168.50.22' });
+  const old = box('2.9.1', { ip: '192.168.50.23' });
   const found = nextPhase({ k: 'looking', since: 0, sweeps: 1 }, { t: 'FOUND', box: good });
   const after = nextPhase(found, { t: 'FOUND', box: old });
   assert.equal(after.k, 'found', 'an unsupported box replaced a usable list');

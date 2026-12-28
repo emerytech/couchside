@@ -9,7 +9,7 @@ Bazzite box was unreachable) and stay marked until observed.
 
 # Couchside Decky manager — final unified spec, revision 2 (agent 2.9.105 · helper 1.1.0 · app 2.9.58)
 
-Base: "wrapper" (judges' winner on the security lens) with "hybrid"'s root surface and "delegate"'s allowlist details grafted in, then revised against 58 skeptic findings. **Verified against `origin/main` @ 01fa08e (2026-09-06), not the local checkout** — the working tree is 20 commits behind (`git status -sb` → `behind 20`), origin/main's agent is already **2.9.104** and app.json **2.9.57**, so this spec bumps to agent **2.9.105**, helper **1.1.0**, app **2.9.58** (all free). **Pull origin/main before implementing; every anchor below is an origin/main line number and a grep anchor, not a promise.** Draft file: `/private/tmp/claude-501/-Users-temery-Developer/1cfa7543-3936-4162-a5bd-63f4d1316a21/scratchpad/decky-spec-v2.md`.
+Base: "wrapper" (judges' winner on the security lens) with "hybrid"'s root surface and "delegate"'s allowlist details grafted in, then revised against 58 skeptic findings. **Verified against `origin/main` @ 01fa08e (2026-09-06), not the local checkout** — the working tree is 20 commits behind (`git status -sb` → `behind 20`), origin/main's agent is already **2.9.104** and app.json **2.9.57**, so this spec bumps to agent **2.9.105**, helper **1.1.0**, app **2.9.58** (all free). **Pull origin/main before implementing; every anchor below is an origin/main line number and a grep anchor, not a promise.**
 
 ## 1. Goal & scope
 

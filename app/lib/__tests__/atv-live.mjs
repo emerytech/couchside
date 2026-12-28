@@ -10,7 +10,7 @@
  * inside a TestFlight build, which is the slowest possible place to find a
  * protobuf mistake. With it, only the thin RN socket adapter is device-gated.
  *
- * Proven with it on 2026-08-05 against the bedroom Hisense (10.1.1.98).
+ * Verified on 2026-08-05 with a Hisense Google TV.
  */
 import fs from 'node:fs';
 import tls from 'node:tls';

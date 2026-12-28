@@ -122,7 +122,7 @@ the detected one) = no capability, no action — never a fallback to SDDM.
 
 The boot-session drop-in is armed at shutdown from the RUNNING image's session files. On
 the reboot that applies a staged ostree update, "the next boot" is a different image:
-Bazzite 43 -> 44 (living-room box, 2026-09-26) armed `gamescope-session.desktop`, 44 does
+Bazzite 43 -> 44 (test PC, 2026-09-26) armed `gamescope-session.desktop`, 44 does
 not ship it, SDDM failed autologin and parked the TV at a greeter. Rules since then:
 
 - **A staged OS update (`_OSTREE_STAGED_DEPLOYMENT`, `/run/ostree/staged-deployment`)
@@ -195,13 +195,15 @@ Labels are sentences describing the *behaviour*, not the assertion:
 `"[oom_reaper] rejected"`, `"no gpu key when GPU absent (no blank block)"`. Gates are asserted in
 **both directions** — the capability present *and* absent (`.github/workflows/ci.yml:84-86`).
 
-### Fixtures are copied verbatim from real hardware
+### Hardware fixtures preserve the captured format
 
-Fixture blocks are pasted byte-for-byte off a live box, dated, and annotated with what makes them
-tricky — never hand-written to be convenient:
+Start with output from real hardware. Record the date and the behavior that made the
+capture useful. Replace identifying values with documentation addresses and generic
+names before sharing it. Preserve field order, spacing, case, and the relationships
+between identifiers across the fixture and its assertions.
 
-- `# Every block below is verbatim off a live Bazzite box (2026-07-19).`
-  (`tests/test_gaming_card.py:133`)
+- `# Blocks below use sanitized output from a Bazzite box (2026-07-19).`
+  (`tests/test_gaming_card.py:164`)
 - `VERBATIM from a live box, including a genuine macOS Remote Play session it`
   (`tests/test_stream_host.py:7`)
 - Where a fixture is synthetic, it says so and justifies it (`_phantom()`,
@@ -545,8 +547,8 @@ does not delete its branch**, so the work survives in git; commit anything uncom
 ### Android builds on the Linux build box archive the Hermes source map
 
 A release stack from the field reads `index.android.bundle:1:<bytecode offset>`; only the
-source map from THAT exact build turns it back into file:line. The Linux build box (gandalf —
-local Android builds hang on this Mac, see the maintainer notes) re-clones for every release,
+source map from THAT exact build turns it back into file:line. The Linux build host
+clones the repository for every release,
 so a map not copied out at build time is gone. **Every APK up to vc109 shipped with no map.**
 
 `scripts/android-local-build.sh` is the build recipe, run ON the build box from a fresh

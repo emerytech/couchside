@@ -4,6 +4,21 @@ Start with the [code map](docs/CODE_MAP.md) to find the component you need. The 
 service is MIT-licensed; the phone app has its own [license](app/LICENSE). Keep
 changes focused enough that another contributor can understand and revert them.
 
+## Before publishing
+
+Run `python3 tests/test_public_tree.py` after staging your changes and before
+pushing. It checks the Git index, including files added with `git add -f`.
+CI checks the pull request title and description on submission and after edits.
+Public logs give a file number. Run the check locally to see the matching path.
+Read through commit messages, screenshots and logs before sharing them. GitHub
+can retain older versions. Use a GitHub no-reply commit address if you want to
+keep your personal email private.
+
+Use example hostnames, addresses such as `192.0.2.10`, and documentation MAC
+addresses such as `00:00:5e:00:53:01` for test hardware. Keep pairing codes,
+real device addresses, local paths, account caches and credentials out of
+public files and discussion. The check uses patterns and cannot catch everything.
+
 ## Local development
 
 CI uses Python 3.11 and Node.js 22. Agent tests use the Python standard library;

@@ -172,7 +172,7 @@ completion on Steam. This revision changes only the isolated HTTP contract.
 1. Launch the separately installed **Couchside Player Test** Steam shortcut.
    Privately read this package's `state/test-token`; do not use the Themes token.
 2. In the iPhone app's Setup, expand the manual host/port/token add-box form.
-   **Add a new box**, named **Player Test**, host `10.1.1.209`, port **8791**,
+   **Add a new box**, named **Player Test**, host **the test PC’s LAN address**, port **8791**,
    and that temporary test token. Leave the existing Themes box untouched.
    Do not edit its connection, token, TLS settings, or remove it. Manual add
    distinguishes the same host on different ports. There is no LAN discovery,

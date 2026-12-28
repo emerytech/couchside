@@ -34,8 +34,8 @@ def status():
             {"mount": "/", "total_gb": 464.2, "used_gb": 203.9, "free_gb": 260.3, "pct": 44},
             {"mount": "/var/home", "total_gb": 931.5, "used_gb": 612.4, "free_gb": 319.1, "pct": 66},
         ],
-        "net": {"iface": "enp5s0", "mac": "d8:bb:c1:12:34:56", "wired": True, "wol_armed": True},
-        "ip": "10.7.0.64", "agent_version": "2.9.56",
+        "net": {"iface": "enp5s0", "mac": "00:00:5e:00:53:03", "wired": True, "wol_armed": True},
+        "ip": "10.0.0.20", "agent_version": "2.9.56",
         "os": {"name": "Bazzite", "version": "43", "kernel": "6.17.4-300.bazzite.fc43"},
         "caps": {"gamepad": True, "steam": True, "media": True, "tv": False, "screen": False, "power_schedule": True,
                  "gaming": True, "streamhost": True, "boxbattery": False, "file_upload": False,
@@ -59,13 +59,13 @@ def gaming():
                 "vram_used_mb": 3277, "vram_total_mb": 8192, "busy_pct": 63},
         "game": {"appid": 1091500, "label": "Cyberpunk 2077", "running_s": 5520 + int(elapsed()), "pid": 4242},
         "output": {"name": "DP-1", "internal": False},
-        "controllers": [{"uniq": "e4:17:d8:aa:bb:cc", "name": "Xbox Wireless Controller",
+        "controllers": [{"uniq": "00:00:5e:00:53:05", "name": "Xbox Wireless Controller",
                          "battery_pct": 62, "battery_status": "Discharging"}],
         "session": "gamescope",
     }
 
 ROUTES = {
-    "/api/ping": lambda: {"ok": True, "app": "couchside-agent", "version": "2.9.56", "ip": "10.7.0.64", "host": "couchside-box"},
+    "/api/ping": lambda: {"ok": True, "app": "couchside-agent", "version": "2.9.56", "ip": "10.0.0.20", "host": "couchside-box"},
     "/api/status": status,
     "/api/units": lambda: {"units": [
         {"name": "couchside.service", "scope": "system", "active": "active", "sub": "running", "description": "Couchside agent"},

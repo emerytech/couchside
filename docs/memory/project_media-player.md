@@ -203,7 +203,7 @@ control. Budget for that in Phase 2 rather than assuming it is free.
 
 ---
 
-## 4. Phase 0 spike — RESULTS (bazzite 10.1.1.60, agent 2.9.60, 2026-07-27)
+## 4. Phase 0 spike — RESULTS (Bazzite, agent 2.9.60, 2026-07-27)
 
 Harness: `scripts/` candidate, currently `/tmp/cdp_spike.py` on the box — stdlib CDP client,
 Chrome launched via flatpak, driven over the DevTools WebSocket.
@@ -239,7 +239,7 @@ would have been ours and not a service's anti-automation.
 - Existing working tiles are `flatpak run com.google.Chrome --no-first-run --start-fullscreen
   --app=<url>` for **Hulu / Disney+ / Prime Video / Max** — logged in, shared profile.
 - **Netflix is the odd one out**: its tile is
-  `/var/home/bazzite/Applications/streaming_scripts/netflix` = StreamingServiceLauncher, with
+  `~/Applications/streaming_scripts/netflix` = StreamingServiceLauncher, with
   its own CDM at `~/.config/streaming-service-launcher/WidevineCdm/4.10.3050.0/`. That is the
   duplicate-with-an-empty-cookie-jar mess the ROADMAP describes, sitting on the box right now.
 - Chrome flatpak owns `org.mpris.MediaPlayer2.chromium.*`, so MPRIS during playback is
@@ -381,7 +381,7 @@ normalizeCaps + capsEqual; and `protocol/protocol.json`, where it sits in
 - **Phase 0 — spike. DONE 2026-07-27.** Results in §4. Design is viable.
 - **Phase 1 — the tile. DONE 2026-07-27.** `agent/couchside-player.sh` + branded grid art +
   `tests/test_player_tile.py` (20 checks, wired into CI, two mutation-checked).
-  **Verified live in Game Mode on bazzite 10.1.1.60:** `steamos-add-to-steam` registered it
+  **Verified live in Game Mode on Bazzite:** `steamos-add-to-steam` registered it
   (appid `3442312991`), 3 grid-art files installed, `steam://rungameid` launched it, the tile
   auto-selected `--ozone-platform=x11` from `DISPLAY=:1` with `WAYLAND_DISPLAY` unset, Hulu
   came up **fullscreen and chromeless** (screen-captured), CDP listened on `127.0.0.1:38977`
@@ -396,7 +396,7 @@ normalizeCaps + capsEqual; and `protocol/protocol.json`, where it sits in
   request by asking it (`--print-url <service> <path>`, non-zero means refused), so there is
   exactly one copy of the table and the validator is literally the code that will run. A
   second copy in the agent would be a copy that drifts.
-  **Verified live on bazzite 10.1.1.60:** `caps.player` true; `GET` returns the tile's own
+  **Verified live on Bazzite:** `caps.player` true; `GET` returns the tile's own
   service list; unauthenticated 401; unknown service and a bad `max` path both 404 with no conf
   written and nothing launched; `POST open netflix` → 200 → tile up with Netflix on the TV
   (screen-captured); `POST close` → 200 and **15 Chrome processes → 0**, flatpak instances 0,
@@ -418,7 +418,7 @@ normalizeCaps + capsEqual; and `protocol/protocol.json`, where it sits in
   client, ops (play/pause/playpause/mute/seek/picture), `playback` on `GET /api/player`, and the
   transport UI in `WatchPanel`. 81 unit checks, mutation-checked, UI exercised in the harness.
 
-  **Live on bazzite 10.1.1.60, Game Mode, against Twitch's autoplaying stream:**
+  **Live on Bazzite, Game Mode, against Twitch's autoplaying stream:**
 
   | Op | Observed |
   |---|---|
@@ -581,7 +581,7 @@ this reason.
   is NOT offered; and the launch itself screen-captured off the TV, because it is only
   observable there.
 
-  **MEASURED on bazzite 10.1.1.60, 2026-07-31** — the survey that was pending when this was
+  **MEASURED on Bazzite, 2026-07-31** — the survey that was pending when this was
   scoped. Numbers are from 232 real `.desktop` files in `/usr/share/applications` and
   `/var/lib/flatpak/exports/share/applications`:
 

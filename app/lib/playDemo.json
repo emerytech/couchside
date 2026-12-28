@@ -66,19 +66,19 @@
       "rediscover": 1,
       "fresh": 4
     },
-    "persona": "Taylor"
+    "persona": "Demo Player"
   },
   "profile": {
     "configured": true,
     "connected": true,
-    "persona": "Taylor",
+    "persona": "Demo Player",
     "avatar": "https://avatars.example/steam_full.jpg",
     "state_code": 1,
     "state": "Online",
     "playing": "Hades II",
     "gameid": "1145350",
     "level": 42,
-    "profileurl": "https://steamcommunity.com/id/taylor/"
+    "profileurl": "https://steamcommunity.example/id/demo-player/"
   },
   "library": {
     "configured": true,
@@ -244,7 +244,7 @@
     },
     "controllers": [
       {
-        "uniq": "dc:2c:26:aa:bb:cc",
+        "uniq": "00:00:5e:00:53:05",
         "name": "Xbox Wireless Controller",
         "battery_pct": 62,
         "battery_status": "Discharging"

@@ -82,8 +82,8 @@ export type BrandProbe = {
 };
 
 /**
- * The Google TV / Chromecast name endpoint. MEASURED against a real device
- * (returned "Bedroom TV"): plain HTTP, answers even when the TV is in standby.
+ * On a test device the Google TV / Chromecast name endpoint responded
+ * over plain HTTP even while the TV was in standby.
  * Name only — it does NOT prove the remote service is up, which is why the
  * androidtv probe still requires port 6466. Never throws.
  */

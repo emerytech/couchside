@@ -55,9 +55,8 @@ export function BoxScanPair({
         // /24, so a box on a different subnet is invisible to it however
         // healthy the network is.
         //
-        // HIT LIVE 2026-07-22 on two devices: an iPad on 10.7.1.170/24 and a
-        // phone on 10.7.1.224/24 both reported "not found" while the box sat on
-        // 10.7.0.64 — routing between them worked fine and mDNS resolved. The
+        // On two devices, discovery reported "not found" for a box on a
+        // different /24 subnet even though routing and mDNS worked. The
         // old copy named the swept range but never said a different range was
         // even possible, so it read as "your network is broken" when nothing
         // was. Mesh routers and guest VLANs make this ordinary, not exotic.

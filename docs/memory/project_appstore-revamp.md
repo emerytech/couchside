@@ -5,7 +5,7 @@
 reflects the current app (reactor skin, TV control, gaming/battery cards, Fleet, PIN pairing),
 and fix a live licensing violation while we're in there.
 
-App: Apple id **6786884115**, bundle `com.ets3d.rescueremote`, seller Taylor Emery. Live version
+App: Apple id **6786884115**, bundle `com.ets3d.rescueremote`. Live version
 **2.9.21**. Also Google Play `com.ets3d.rescueremote`.
 
 > Do NOT publish (screenshots or copy) to App Store Connect without explicit maintainer go-ahead —
@@ -183,7 +183,7 @@ change the final shoot:
    agent 2.9.47. Album art is a black square though — a real box playing real media still makes the
    better frame.
 2. **Mock Steam covers confirmed flat solid-color tiles** (seen, not assumed) — Launch hero MUST be
-   a real box. Mock's PLAYING NOW / DOWNLOADING 28% / STREAM FROM PC (emery-pc + offline hosts)
+   a real box. Mock's PLAYING NOW / DOWNLOADING 28% / STREAM FROM PC (a desktop and offline hosts)
    cards all render well and could composite over a real grid.
 3. **Fleet tile names come from the AGENT's reported hostname**, not the app-side box name — two
    mock boxes both render "couchside-box". The Fleet shot needs genuinely distinct real boxes
@@ -198,16 +198,15 @@ change the final shoot:
    Reboot / Power Off) — grouping story reads fine, but a real box shows a fuller set.
 7. Harness quirks (browser-preview only, none affect Simulator finals): viewport resize needs a
    reload to re-layout; app column renders at a fixed width with dead space at larger sizes.
-8. **Realistic fleet names rig (built + proven 2026-07-23, maintainer asked for real device
-   names).** Scratchpad `fleetmock/`: three sed-patched agent copies (only change:
-   `"hostname": "couchside-box"` at couchsided.py:3351 → `bazzite` / `taylor-steamdeck` /
-   `lenovodesktop`) on :8101-8103, plus `proxy-multi.py` — a variant of scripts/web-dev-proxy.py
-   that routes /api by BEARER TOKEN so all three appear as distinct live boxes at ONE origin
-   (:8099). App-side boxes: same host:port, tokens tok-bazzite/tok-deck/tok-lenovo, plus a dead
-   `legion-go` @10.255.255.1 for the red DOWN tile. Fleet + box-switcher dropdown both render the
-   real names. NOTHING committed to the repo — rig lives in the session scratchpad; recreate with
-   the same sed + proxy for the Simulator finals (Simulator reaches 127.0.0.1, so this same rig
-   solves Fleet names for the native shoot too — real boxes still preferred for authentic IPs).
+8. **Fleet screenshot setup (verified 2026-07-23).** Use fictional device names.
+   In the local `fleetmock/` harness, run three agent copies with different names
+   in place of `"hostname": "couchside-box"`. Use `bazzite`, `steamdeck` and
+   `gaming-pc` on ports 8101–8103. The `proxy-multi.py` variant of `scripts/web-dev-proxy.py`
+   routes `/api` by bearer token so the app sees three boxes at one origin on port 8099.
+   Give each box its own dummy token. For the red DOWN tile, add an offline handheld
+   at the documentation address `192.0.2.20`. Check the labels in Fleet and the box switcher.
+   This harness is local to the development session. Recreate it for Simulator screenshots
+   using loopback (`127.0.0.1`). Keep real device names and addresses out of screenshots.
    Nit for finals: dead tile reads "last seen never" — pre-seed one successful probe so it reads
    "last seen Nh ago".
 9. **Browser-pane gotcha:** when the pane is backgrounded, `document.visibilityState === 'hidden'`

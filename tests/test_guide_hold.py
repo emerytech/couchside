@@ -53,7 +53,7 @@ def _state(n=1):
 # Real-vs-emulated discrimination. The catastrophic failure mode: the agent
 # creates its OWN pad named "Microsoft X-Box 360 pad" on every phone WebSocket
 # connect, so a filter that matches it would tear down the desktop session every
-# time someone opens the app. Sample below is real hardware output.
+# time someone opens the app. Sample output uses documentation addresses.
 # --------------------------------------------------------------------------
 REAL_DUMP = '''\
 I: Bus=0003 Vendor=1a86 Product=e310 Version=0043
@@ -76,9 +76,9 @@ B: KEY=7cdb000000000000 0 0 0 0
 
 I: Bus=0005 Vendor=045e Product=0b22 Version=0522
 N: Name="Xbox Wireless Controller"
-P: Phys=ac:f2:3c:8b:64:fe
+P: Phys=00:00:5e:00:53:01
 S: Sysfs=/devices/virtual/misc/uhid/0005:045E:0B22.000A/input/input962
-U: Uniq=44:16:22:1f:74:5d
+U: Uniq=00:00:5e:00:53:02
 H: Handlers=sysrq kbd event20 js2
 B: EV=30001b
 B: KEY=7fff000000000000 1000000000000 8000000000 e080ffdf01cfffff fffffffffffffffe
@@ -87,7 +87,7 @@ I: Bus=0003 Vendor=054c Product=0ce6 Version=8111
 N: Name="Sony Interactive Entertainment DualSense Wireless Controller"
 P: Phys=
 S: Sysfs=/devices/pci0000:00/0000:c3:00.3/usb5/5-2/5-2:1.0/0003:054C:0CE6.000D/input/input980
-U: Uniq=14:3a:9a:1b:e9:01
+U: Uniq=00:00:5e:00:53:06
 H: Handlers=event24 js4
 B: EV=20000b
 B: KEY=7fdb000000000000 0 0 0 0
@@ -96,7 +96,7 @@ I: Bus=0003 Vendor=054c Product=0ce6 Version=8111
 N: Name="Sony Interactive Entertainment DualSense Wireless Controller Motion Sensors"
 P: Phys=
 S: Sysfs=/devices/pci0000:00/0000:c3:00.3/usb5/5-2/5-2:1.0/0003:054C:0CE6.000D/input/input981
-U: Uniq=14:3a:9a:1b:e9:01
+U: Uniq=00:00:5e:00:53:06
 H: Handlers=event25 js5
 B: EV=9
 
@@ -177,7 +177,7 @@ def test_declares_key():
           lg["phys"], "usb-0000:c3:00.4-1/input0")
     xb = recs["Xbox Wireless Controller"]
     check("Uniq (pad MAC, stable across BT reconnect) parsed",
-          xb["uniq"], "44:16:22:1f:74:5d")
+          xb["uniq"], "00:00:5e:00:53:02")
     check("js token matched by prefix, not equality ('js2' not 'js')",
           any(t.startswith("js") for t in xb["handlers"]), True)
     ds = recs["Sony Interactive Entertainment DualSense Wireless Controller"]
@@ -187,15 +187,15 @@ def test_declares_key():
 
 def test_favourite_filter():
     print("favourite-pad filter")
-    pad = {"uniq": "44:16:22:1F:74:5D", "phys": "x", "name": "p", "event": "event20"}
+    pad = {"uniq": "00:00:5e:00:53:02", "phys": "x", "name": "p", "event": "event20"}
     other = {"uniq": "aa:bb:cc:dd:ee:ff", "phys": "x", "name": "q", "event": "event21"}
     check("empty uniq matches any real pad", cs._guide_pad_matches(pad, ""), True)
     check("favourite matches case-insensitively",
-          cs._guide_pad_matches(pad, "44:16:22:1f:74:5d"), True)
+          cs._guide_pad_matches(pad, "00:00:5E:00:53:02"), True)
     # Fail CLOSED: the user sets uniq to EXCLUDE another pad, so falling back to
     # "any pad" would re-admit exactly what they excluded.
     check("non-favourite pad excluded",
-          cs._guide_pad_matches(other, "44:16:22:1f:74:5d"), False)
+          cs._guide_pad_matches(other, "00:00:5e:00:53:02"), False)
 
 
 def test_hold_timing():

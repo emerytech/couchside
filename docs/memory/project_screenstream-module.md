@@ -36,7 +36,7 @@ the feature." This is the P4a tier of `docs/memory/project_remote-desktop.md` (P
 ## 2. Grounding facts (measured on real boxes 2026-08-10)
 
 - Current viewer = still-frame poller. `GET /api/screen/frame` → one downscaled JPEG (960px, q80) per
-  HTTP GET. On the work box (10.7.0.200, gamescope) a frame is a valid 960×540 JPEG (~61 KB) in ~1.2s;
+  HTTP GET. On a test PC running gamescope a frame is a valid 960×540 JPEG (~61 KB) in ~1.2s;
   server floor ~2 captures/s (`SCREEN_MIN_INTERVAL_S=0.5` + 500 ms cache). **Ceiling ~1.4 fps.** The
   4K `gamescopectl screenshot` write is **async ~1.5s** (this bit me — KI-058 was a false alarm; there
   is NO capture bug). Capture is healthy on both boxes.

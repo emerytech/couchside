@@ -31,7 +31,7 @@ funnel is the user standing at their PC with no idea whether anything worked.
 | `GET /pair` and `/api/pair/status` are **loopback-only** (`/pair` also Host-header checked) | `agent/couchsided.py:10348-10373` | The phone can never read these. The asymmetry is the design — do not "fix" it. |
 | `PAIR_PIN_TTL = 120`, `MAX_ATTEMPTS = 5`, `START_DEBOUNCE = 3` | `agent/couchsided.py:9968-9973` | The card can and should show a real countdown. |
 | The agent **binds at the midpoint of `install.sh`** — ~850 more lines run afterwards | `install.sh:880-889`, QR at `:1708-1728` | **The box answers `/api/ping` well before the terminal finishes.** The card can say "found it" while the installer is still scrolling. |
-| The agent has **no** first-run / unpaired / paired flag anywhere | verified live vs 10.1.1.60 | Cannot ask the box "are you new?" — but see §3. |
+| The agent has **no** first-run / unpaired / paired flag anywhere | verified on a test PC | Cannot ask the box "are you new?" — but see §3. |
 
 **The one that matters most:** the agent binds long before the installer prints its QR, so the
 card reaches "found your box" *while the user is still watching the terminal*. That is the
@@ -124,7 +124,7 @@ show a "Keep looking" button rather than burning battery forever. Cancel in flig
    *1. On your PC, switch to Desktop Mode and open a terminal. 2. Open couchside.tv and run
    the install command. 3. Watch this screen — it updates by itself. 4. A PIN appears on your
    TV; type it here.* Plus a live "Looking for your box on the network…" line.
-2. **`found`** — *"Found **bazzite** at 10.1.1.60 · service v2.9.36"* and a single **Pair now**
+2. **`found`** — *"Found **bazzite** at 192.0.2.10 · service v2.9.36"* and a single **Pair now**
    button. This is the payoff moment and it can fire while the installer is still running.
 3. **`pin`** — fires `POST /api/pair/start`, which pops the PIN on the TV. Shows the 6-digit
    input **and a countdown from the returned `ttl`**. Today the app requests `ttl` and throws
@@ -165,8 +165,8 @@ when none exists. One half is how a card shipped advertising a dead session for 
 
 **Harness gap, stated plainly:** the web harness's own IP is loopback, so an HTTP `/24` sweep
 has nothing real to find. Discovery timing and the `found` transition **cannot be proven in the
-harness** and must be exercised on a device against a real box (10.1.1.60 answers pre-auth
-today). Do not mark this feature complete on harness evidence alone.
+harness** and must be exercised on a device against a real box that answers pre-auth
+requests. Do not mark this feature complete on harness evidence alone.
 
 ---
 

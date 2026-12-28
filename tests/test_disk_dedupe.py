@@ -10,7 +10,7 @@ and /var as two rows with byte-identical numbers:
     /var    163.8 / 464.2 GB   36%
 
 read_disks() deduped on os.stat().st_dev, and btrfs gives every SUBVOLUME its
-own st_dev. MEASURED on the box, 10.1.1.60:
+own st_dev. MEASURED on the box:
 
     /home  st_dev=49    498GB total, 322GB free
     /var   st_dev=44    498GB total, 322GB free
@@ -58,7 +58,7 @@ def check(name, got, want):
         FAILURES.append(name)
 
 
-# VERBATIM from bazzite 10.1.1.60, 2026-07-28.
+# VERBATIM from bazzite, 2026-07-28.
 MOUNTINFO = """\
 79 2 0:38 / / ro,relatime shared:1 - overlay composefs ro,seclabel,lowerdir+=/run/ostree/.private/cfsroot-lower,datadir+=/sysroot/ostree/repo/objects,redirect_dir=on,metacopy=on
 52 79 0:34 /var /var rw,noatime shared:112 - btrfs /dev/nvme0n1p3 rw,seclabel,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/var
@@ -67,8 +67,8 @@ MOUNTINFO = """\
 """
 
 
-# VERBATIM from a Legion Go S (DMI 83N6) running SteamOS, 10.1.1.195, 2026-07-28,
-# and byte-identical for /home and /var on a Deck OLED (Galileo) at 10.1.1.212.
+# VERBATIM from a Legion Go S (DMI 83N6) running SteamOS, 2026-07-28,
+# and byte-identical for /home and /var on a Deck OLED (Galileo).
 # The OTHER layout this agent must survive: here /home and /var are their own
 # ext4 PARTITIONS, not btrfs subvolumes of one filesystem, so they must stay
 # SEPARATE rows. This is the regression guard for "the Bazzite fix must not
