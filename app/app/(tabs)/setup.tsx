@@ -26,6 +26,7 @@ import {
 } from 'react-native';
 
 import { AgentUpdateBanner } from '@/components/AgentUpdateBanner';
+import { CouchsidePluginUpdate } from '@/components/CouchsidePluginUpdate';
 import { AppUpdateRow } from '@/components/AppUpdateRow';
 import { useConfirm } from '@/components/ConfirmDialog';
 import { NewsletterCard } from '@/components/NewsletterCard';
@@ -2622,6 +2623,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
             )}
             {replaceBoxButton}
             <AgentUpdateBanner />
+            <CouchsidePluginUpdate />
             {IS_PERSONAL_APK ? (
               <Text style={styles.fieldLabel}>To update Couchside Personal, rebuild from source with --personal.</Text>
             ) : <AppUpdateRow />}

@@ -13,7 +13,7 @@ import { withForeverUnlock } from '@/components/Gated';
  *   INSTALLED    filesystem-listed plugins: name, version, author, root badge,
  *                disabled / hidden / frozen marks, a running dot ONLY when the
  *                agent's probe is real (`running_probe === "proc"`), "Update to
- *                x.y.z", Reload / Uninstall…; the Couchside panel is read-only.
+ *                x.y.z", Reload / Uninstall… and the signed Couchside panel updater.
  *   STORE        the box's cached catalogue, searched and sorted ON THE PHONE
  *                (lib/deckyPlugins.ts — no free text reaches the box), icons
  *                proxied by the box, and a button whose label is the honest
@@ -47,6 +47,7 @@ import {
   toneColor, useDeckyLoaderOp,
 } from '@/components/DeckyCard';
 import { DeckyInstallConfirmation } from '@/components/DeckyInstallConfirmation';
+import { CouchsidePluginUpdate } from '@/components/CouchsidePluginUpdate';
 import { useLockOrientation } from '@/hooks/useLockOrientation';
 import { usePoll } from '@/hooks/usePoll';
 import {
@@ -119,14 +120,16 @@ function DeckyPluginRow({ p, storeEntry, runningProbe, disabled, installsDisable
     </View>
     {flags.length ? <View style={styles.badgeRow}>{flags.map(k =>
       <View key={k} style={styles.badge}><Text style={styles.badgeText}>{k[0].toUpperCase() + k.slice(1)}</Text></View>)}</View> : null}
-    <View style={styles.pluginFooter}>
-      <Text style={styles.sub}>{p.version ?? 'Version unknown'}{p.update ? ` → ${p.update.version}` : ''}</Text>
-      {!p.protected && p.update && storeEntry ? <Pressable onPress={() => onUpdate(storeEntry, p)} disabled={installsDisabled}
-        testID={`decky-update-${p.name}`} style={[styles.primaryBtn, installsDisabled && styles.pressed]}
-        accessibilityRole="button" accessibilityLabel={`Update ${p.name} to ${p.update.version}`}>
-        <Text style={styles.primaryBtnText}>Update</Text></Pressable> : !p.protected && !p.update ? <Text style={styles.installedLabel}>Installed</Text> : null}
-    </View>
-    {p.protected ? <Text style={styles.faint}>Managed by the Couchside installer.</Text> : p.update && !storeEntry ? <Text style={styles.faint}>Update available — open Store.</Text> : null}
+    {p.protected && p.name === 'Couchside' ? <CouchsidePluginUpdate inline disabled={disabled} /> : <>
+      <View style={styles.pluginFooter}>
+        <Text style={styles.sub}>{p.version ?? 'Version unknown'}{p.update ? ` → ${p.update.version}` : ''}</Text>
+        {!p.protected && p.update && storeEntry ? <Pressable onPress={() => onUpdate(storeEntry, p)} disabled={installsDisabled}
+          testID={`decky-update-${p.name}`} style={[styles.primaryBtn, installsDisabled && styles.pressed]}
+          accessibilityRole="button" accessibilityLabel={`Update ${p.name} to ${p.update.version}`}>
+          <Text style={styles.primaryBtnText}>Update</Text></Pressable> : !p.protected && !p.update ? <Text style={styles.installedLabel}>Installed</Text> : null}
+      </View>
+      {p.protected ? <Text style={styles.faint}>Managed by the Couchside installer.</Text> : p.update && !storeEntry ? <Text style={styles.faint}>Update available — open Store.</Text> : null}
+    </>}
   </View>;
 }
 
@@ -695,7 +698,7 @@ function DeckyContent() {
 
         {hint ? (
           hint.kind === 'optin' ? (
-            <Text style={styles.hint}>Enable on the box: <Text style={styles.code}>couchside allow-decky on</Text></Text>
+            <Text style={styles.hint}>To manage Decky Loader and store plugins, run <Text style={styles.code}>couchside allow-decky on</Text> on the box.</Text>
           ) : (
             <Text style={styles.hint}>{hint.text}</Text>
           )
@@ -709,6 +712,11 @@ function DeckyContent() {
     if (restarting) return <View style={styles.banner} accessibilityLiveRegion="polite"><ActivityIndicator color={t.blue} /><Text style={styles.note}>Reconnecting plugins…</Text><Text style={styles.faint}>Waiting for Decky to confirm it is running.</Text></View>;
     const note = visibleJobNote(jobNote, l?.state, !!loader.error, loader.lastSuccess);
     const shown = !note && job && job.started_at !== dismissedJob ? job : null;
+    // The protected panel has its own job readback and restart confirmation.
+    // Never revive a completed restart prompt from Decky's persisted last job.
+    // Keep the generic failure notice if Decky removed the row during a failed swap.
+    if (shown?.kind === 'update' && shown.name === 'Couchside' && shown.store_id == null &&
+        (shown.ok || installedByName.has('Couchside'))) return null;
     if (!shown && !note) return null;
     const jc = shown ? jobCopy(shown, opSteamUiUp ?? l?.steam_ui_up) : null;
     return (

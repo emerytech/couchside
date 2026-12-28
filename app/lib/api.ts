@@ -8,6 +8,7 @@ import { isPinMismatchError, isPinnedTimeoutError, pinnedRequest, type PinnedRes
 import { raceIpFirst, ttlMemo } from './boxRoute.ts';
 import { connIsPinned } from './boxConn';
 import type { ControllerCommand } from './virtualController';
+import type { PanelCommand, PanelReply, PanelStatus } from './couchsidePlugin';
 import { isDeclaredTooLarge, isUsableBodySize } from './responseCap';
 import { ensureImageTicket, getImageTicket, mintUploadTicket } from './ticket.ts';
 import { sendFile, parseUploadResult, type UploadResult } from './fileUpload.ts';
@@ -411,7 +412,7 @@ export type DeckyPlugin = {
   frozen: boolean | null;
   /** null until the /proc fixture lands (KI-072); a bool only when `running_probe === "proc"`. */
   running: boolean | null;
-  /** The Couchside panel — read-only in the app, 409 on every op. */
+  /** Protected from generic plugin operations. The Couchside panel has a separate signed updater. */
   protected: boolean;
   /** Store has a strictly newer semver; null when unknown or the store cache is cold. */
   update: { version: string; hash: string } | null;
@@ -2740,11 +2741,12 @@ export const api = {
     return request<{ actions: ActionInfo[] }>(settings, '/api/actions');
   },
 
-  runAction(settings: ConnSettings, id: string): Promise<ActionResult> {
+  runAction(settings: ConnSettings, id: string, current?: () => boolean): Promise<ActionResult> {
     // Actions block server-side for up to 15s (e.g. `systemctl restart sddm`);
     // outlive that so a slow-but-successful action isn't reported as a timeout.
     return request<ActionResult>(settings, `/api/actions/${encodeURIComponent(id)}`, {
       method: 'POST',
+      current,
       timeoutMs: 20000,
     });
   },
@@ -2892,6 +2894,25 @@ export const api = {
 
   deckyLoader(settings: ConnSettings): Promise<DeckyLoader | null> {
     return probeOrNull(request<DeckyLoader>(settings, '/api/decky/loader'));
+  },
+
+  /** Local status only. The device checks GitHub on explicit user request. */
+  couchsidePlugin(settings: ConnSettings): Promise<PanelStatus | null> {
+    return probeOrNull(request<PanelStatus>(settings, '/api/decky/couchside').then(status => {
+      // Only HTTP 404 can identify a legacy service. Never offer a manual
+      // installation because an agent returned a malformed success payload.
+      if (!status || typeof status.pin_required !== 'boolean' || typeof status.busy !== 'boolean' ||
+          (status.installed !== null && typeof status.installed !== 'string')) {
+        throw new Error('Unexpected plugin status.');
+      }
+      return status;
+    }));
+  },
+
+  couchsidePluginOp(settings: ConnSettings, body: PanelCommand, current: () => boolean): Promise<PanelReply> {
+    return request<PanelReply>(settings, '/api/decky/couchside', {
+      method: 'POST', body, current, timeoutMs: 25000,
+    });
   },
 
   /** Tail of the loader install/uninstall transcript (constant box-side path).

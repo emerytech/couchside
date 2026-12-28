@@ -281,7 +281,7 @@ export function DeckyCard() {
       {hint ? (
         hint.kind === 'optin' ? (
           <Text style={styles.hint}>
-            Enable on the box: <Text style={styles.code}>couchside allow-decky on</Text>
+            To manage Decky Loader and store plugins, run <Text style={styles.code}>couchside allow-decky on</Text> on the box.
           </Text>
         ) : (
           <Text style={styles.hint}>{hint.text}</Text>
