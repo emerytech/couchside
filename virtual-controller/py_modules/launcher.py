@@ -916,7 +916,8 @@ def _handheld_battery(root=Path("/sys/class/power_supply")):
             # Keep scanning after the battery. The power adapter can sort last
             # and remain online at full charge or a battery-care limit.
             if kind in ("Mains", "Wireless") or kind.startswith("USB"):
-                plugged |= fields.get("POWER_SUPPLY_ONLINE") == "1"
+                # Linux reports 1 for fixed power and 2 for programmable USB PD.
+                plugged |= fields.get("POWER_SUPPLY_ONLINE") in ("1", "2")
             elif (kind == "Battery" and level is None
                   and fields.get("POWER_SUPPLY_PRESENT", "1") == "1"):
                 capacity = int(fields["POWER_SUPPLY_CAPACITY"])

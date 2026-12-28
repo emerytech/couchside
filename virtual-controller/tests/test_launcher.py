@@ -221,6 +221,7 @@ class BatteryTests(unittest.TestCase):
                     f"POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_STATUS={status}\nPOWER_SUPPLY_CAPACITY={pct}")
                 for kind, scope, online, bolt in (("Mains", "System", 1, True),
                                                    ("USB_PD", "System", 1, True),
+                                                   ("USB_PD", "System", 2, True),
                                                    ("USB", "Device", 1, False),
                                                    ("Mains", "System", 0, False)):
                     (adapter / "uevent").write_text(
