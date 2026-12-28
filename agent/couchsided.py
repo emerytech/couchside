@@ -17591,6 +17591,16 @@ setTimeout(end,%d);
 </body></html>""" % (target, code, left * 1000)
 
 
+def _panel_repair_needed(version):
+    """A failed file check can leave package.json at the target version."""
+    with _DECKY_JOB_LOCK:
+        rec = _DECKY_JOB["rec"]
+    if rec is None:
+        rec = _decky_job_read()
+    return bool(rec and rec.get("panel_id") and rec.get("done") and not rec.get("ok")
+                and rec.get("panel_repair") and rec.get("version") == version)
+
+
 def _panel_authorize(req, source, port):
     """Bind one local approval to this requester and this version pair."""
     action = req["action"]
@@ -17622,7 +17632,10 @@ def _panel_authorize(req, source, port):
         if now >= _PANEL_CHECK.get("until", 0) or source != _PANEL_CHECK.get("source"):
             raise _PanelError("Check for plugin updates again.")
         current, latest = _PANEL_CHECK["current"], _PANEL_CHECK["latest"]
-        if _semver_tuple(latest) <= _semver_tuple(current):
+        if req["version"] != latest:
+            raise _PanelError("The offered version changed. Check for plugin updates again.")
+        if _semver_tuple(latest) <= _semver_tuple(current) and not (
+                current == latest and _PANEL_CHECK.get("repair") and _panel_repair_needed(current)):
             raise _PanelError("The Couchside plugin is already up to date.")
         if not _panel_needs_pin():
             return current, latest, False
@@ -17632,11 +17645,11 @@ def _panel_authorize(req, source, port):
                  source=source, current=current, latest=latest, attempts=0,
                  until=now + 120, again=now + 15)
         pair_show_on_box_url("http://localhost:%d/decky-update-pin" % port)
-        return {"ok": True, "session": s["session"]}
+        return {"ok": True, "session": s["session"], "version": latest}
 
 
 def _panel_request(req, source, port):
-    fields = {"check": set(), "start": set(), "confirm": {"session", "pin"},
+    fields = {"check": set(), "start": {"version"}, "confirm": {"session", "pin"},
               "cancel": {"session"}}
     action = req.get("action") if isinstance(req, dict) else None
     if (not isinstance(action, str) or action not in fields
@@ -17655,21 +17668,24 @@ def _panel_request(req, source, port):
                 cached = time.monotonic() < _PANEL_CHECK.get("refresh", 0)
                 latest = _PANEL_CHECK.get("latest") if cached else None
             latest = latest or _panel_latest()
+            repair = current == latest and _panel_repair_needed(current)
             with _PANEL_LOCK:
                 if not cached:
                     _PANEL_CHECK["refresh"] = time.monotonic() + 30
-                _PANEL_CHECK.update(current=current, latest=latest, source=source,
+                _PANEL_CHECK.update(current=current, latest=latest, source=source, repair=repair,
                                     until=time.monotonic() + 300)
-            return {"ok": True, "latest": latest, "available": _semver_tuple(latest) > _semver_tuple(current)}
+            return {"ok": True, "latest": latest, "repair": repair,
+                    "available": repair or _semver_tuple(latest) > _semver_tuple(current)}
         decision = _panel_authorize(req, source, port)
         if isinstance(decision, dict):
             return decision
         old, target, local = decision
-        if old != current:
+        repair = old == target
+        if old != current or (repair and not _panel_repair_needed(current)):
             raise _PanelError("The installed version changed. Check again.")
         rec = _decky_new_job("update", "Couchside", version=target,
                              install_type="update", old_version=old)
-        rec.update(panel_id=secrets.token_hex(12), local_approval=local)
+        rec.update(panel_id=secrets.token_hex(12), local_approval=local, panel_repair=repair)
         if _decky_job_take(rec):
             raise _PanelError("Another Decky operation started. Please retry.")
         return {"ok": True, "job_id": rec["panel_id"], "version": target}
@@ -17687,7 +17703,8 @@ def _panel_install(rec):
             package, digest, files = _panel_package(Path(tmp), target)
             current, reason = _panel_installed()
             if (reason or current != rec["old_version"] or _decky_op_running()
-                    or _semver_tuple(current) >= _semver_tuple(target)
+                    or (_semver_tuple(current) >= _semver_tuple(target)
+                        and not (current == target and rec.get("panel_repair")))
                     or (not rec["local_approval"] and _panel_needs_pin())):
                 raise _PanelError("The plugin or permissions changed. Check for updates again.")
             token = _decky_fetch_token()
@@ -17759,7 +17776,8 @@ def _panel_readback(rec):
             if not data or hashlib.sha256(data).hexdigest() != digest:
                 raise ValueError
     except (OSError, ValueError, TypeError):
-        _decky_job_finish(rec, "failed", False, error="Could not verify the installed Couchside files.")
+        _decky_job_finish(rec, "failed", False, panel_repair=True,
+                          error="Could not verify the installed Couchside files. Check for updates to repair the plugin.")
         return
     if loaded:
         _decky_job_finish(rec, "done", True, verified=True)

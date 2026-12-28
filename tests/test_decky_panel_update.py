@@ -116,8 +116,9 @@ class PanelUpdate(unittest.TestCase):
     def start_pin(self):
         self.assertTrue(self.status()["pin_required"])
         self.assertTrue(self.post("check")["available"])
-        result = self.post("start")
-        self.assertEqual(set(result), {"ok", "session"})
+        result = self.post("start", version=NEW)
+        self.assertEqual(set(result), {"ok", "session", "version"})
+        self.assertEqual(result["version"], NEW)
         self.assertTrue(result["session"])
         self.display.assert_called_once()
         self.assertTrue(self.display.call_args.args[0].endswith(PAGE))
@@ -143,7 +144,7 @@ class PanelUpdate(unittest.TestCase):
             for method, body in (("GET", None), ("POST", {"action": "check"})):
                 self.assertEqual(decky._req(self.port, method, API, token=token, body=body)[0], 401)
         for body in ({"action": "check", "url": "https://example.invalid/"},
-                     {"action": "start", "version": NEW}, {"action": "start", "name": "Other"},
+                     {"action": "start"}, {"action": "start", "version": NEW, "name": "Other"},
                      {"action": "start", "confirm": True}, {"action": "install"}):
             code, result = decky._req(self.port, "POST", API, body=body)
             self.assertEqual(code, 200)
@@ -174,11 +175,23 @@ class PanelUpdate(unittest.TestCase):
         self.latest.assert_not_called()
         self.untouched()
 
+    def test_changed_offer_never_starts_or_opens_pin(self):
+        self.assertEqual(self.post("check")["latest"], NEW)
+        self.latest.return_value = "0.2.112"
+        cs._PANEL_CHECK["refresh"] = 0
+        self.assertEqual(self.post("check")["latest"], "0.2.112")
+        for enabled in (True, False):
+            with decky.Patch(ALLOW_APP_UPDATE=enabled, _decky_allowed=lambda: enabled):
+                self.assertIn("changed", self.post("start", version=NEW, ok=False)["error"])
+                self.post("start", ok=False)
+        self.display.assert_not_called()
+        self.untouched()
+
     def test_current_never_installs(self):
         self.latest.return_value = OLD
         self.assertEqual(self.status()["installed"], OLD)
         self.assertFalse(self.post("check")["available"])
-        self.post("start", ok=False)
+        self.post("start", version=OLD, ok=False)
         self.display.assert_not_called()
         self.untouched()
 
@@ -187,7 +200,7 @@ class PanelUpdate(unittest.TestCase):
         with decky.Patch(ALLOW_APP_UPDATE=True, _decky_allowed=lambda: True):
             result = self.post("check")
             self.assertEqual((result["latest"], result["available"]), (NEW, False))
-            self.post("start", ok=False)
+            self.post("start", version=NEW, ok=False)
         self.assertEqual(self.status()["installed"], "0.2.112")
         self.untouched()
 
@@ -195,15 +208,15 @@ class PanelUpdate(unittest.TestCase):
         for setting in ("disabled_plugins", "frozenPlugins"):
             decky.write(cs._DECKY_SETTINGS, json.dumps({setting: ["Couchside"]}))
             self.assertTrue(self.status().get("blocked"))
-            self.post("start", ok=False)
+            self.post("start", version=NEW, ok=False)
         decky.write(cs._DECKY_SETTINGS, "{}")
         for bad in ({"_panel_owned": lambda path: False}, {"_decky_loader_is_root": lambda: False}):
             with decky.Patch(**bad):
                 self.assertTrue(self.status().get("blocked"))
-                self.post("start", ok=False)
+                self.post("start", version=NEW, ok=False)
         (Path(cs.TOKEN_STATE_DIR) / "no-decky-panel").touch()
         self.assertTrue(self.status().get("blocked"))
-        self.post("start", ok=False)
+        self.post("start", version=NEW, ok=False)
         self.display.assert_not_called()
         self.untouched()
 
@@ -259,6 +272,10 @@ class PanelUpdate(unittest.TestCase):
         with patch.dict(cs._PANEL_PIN, source="192.0.2.8"):
             self.post("confirm", ok=False, session=session, pin=pin)
         self.untouched()
+        # A later check must not change the version bound to this PIN.
+        self.latest.return_value = "0.2.112"
+        cs._PANEL_CHECK["refresh"] = 0
+        self.assertEqual(self.post("check")["latest"], "0.2.112")
         job = self.finish(self.post("confirm", session=session, pin=pin))
         self.assertTrue(job["ok"], job)
         self.assertEqual(self.status()["installed"], NEW)
@@ -278,7 +295,7 @@ class PanelUpdate(unittest.TestCase):
         self.loaded = OLD
         with decky.Patch(ALLOW_APP_UPDATE=True, _decky_allowed=lambda: True):
             self.assertTrue(self.post("check")["available"])
-            job = self.finish(self.post("start"))
+            job = self.finish(self.post("start", version=NEW))
         self.display.assert_not_called()
         self.assertTrue(decky.calls(self.loader, LIST))
         self.assertFalse(job["ok"], job)
@@ -287,7 +304,7 @@ class PanelUpdate(unittest.TestCase):
         self.package.side_effect = cs._PanelError("Invalid signature.")
         with decky.Patch(ALLOW_APP_UPDATE=True, _decky_allowed=lambda: True):
             self.post("check")
-            job = self.finish(self.post("start"))
+            job = self.finish(self.post("start", version=NEW))
         self.assertFalse(job["ok"])
         self.assertIn("signature", job["error"])
         self.assertEqual((self.loader.opens, self.loader.token_reqs, decky.SOCKETS["ws"]), (0, 0, 0))
@@ -318,11 +335,11 @@ class PanelUpdate(unittest.TestCase):
         self.package.side_effect = wait_for_conflict
         with decky.Patch(ALLOW_APP_UPDATE=True, _decky_allowed=lambda: True):
             self.post("check")
-            response = self.post("start")
+            response = self.post("start", version=NEW)
             try:
                 self.assertTrue(started.wait(2))
                 self.assertTrue(self.status()["busy"])
-                self.post("start", ok=False)
+                self.post("start", version=NEW, ok=False)
                 code, data = decky._req(self.port, "POST", "/api/decky/loader/check")
                 self.assertEqual(code, 409, data)
                 self.assertEqual(self.loader.token_reqs, 0)
@@ -341,9 +358,19 @@ class PanelUpdate(unittest.TestCase):
         self.loader.script[CONFIRM] = tamper
         with decky.Patch(ALLOW_APP_UPDATE=True, _decky_allowed=lambda: True):
             self.post("check")
-            job = self.finish(self.post("start"))
+            job = self.finish(self.post("start", version=NEW))
         self.assertFalse(job["ok"])
         self.assertTrue(job["error"])
+        self.assertEqual(self.status()["installed"], NEW)
+        self.loader.script[CONFIRM] = self.confirm
+        checked = self.post("check")
+        self.assertTrue(checked["repair"] and checked["available"])
+        session = self.post("start", version=NEW)["session"]
+        result = self.finish(self.post("confirm", session=session, pin=cs._PANEL_PIN["code"]))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((self.panel / "main.py").read_bytes(), self.members["main.py"])
+        self.assertFalse(self.post("check")["available"])
+        self.post("start", version=NEW, ok=False)
 
     def test_generic_routes_remain_protected(self):
         decky.warm_store(decky.STORE_SYNTHETIC)
