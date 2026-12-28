@@ -567,10 +567,10 @@ class LauncherTests(unittest.TestCase):
             guard.active.return_value = False
             poll({})
             observed.append(pads.active())
-            self.assertEqual(panel.close.call_count, 2)
+            observed.append(panel.close.call_count)
         with patch.object(launcher.time, "monotonic", side_effect=lambda: now[0]):
             launcher.run("box", session, handheld_name="Legion Go 2")
-        self.assertEqual(observed, [0,False,True,False,True,False])
+        self.assertEqual(observed, [0,False,True,False,True,False,2])
 
     def test_keyboard_requires_capability_and_consumes_hidden_controls(self):
         observed = []

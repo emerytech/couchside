@@ -85,6 +85,16 @@ class LinkTests(unittest.TestCase):
             link.verify_receiver(self.local)
         dial.assert_not_called()
 
+    def test_verify_hostname_uses_only_resolved_private_addresses(self):
+        (self.local/"host").write_text("steam-machine.local")
+        with self.server() as endpoint, patch.object(link.routes, "_links", return_value=[]), \
+                patch.object(link.routes, "_resolve", return_value=[
+                    link.IPv4Address(ip) for ip in ("8.8.8.8", "10.0.0.5")]), \
+                patch.object(link.routes, "open_sender", side_effect=lambda *a: socket.create_connection(endpoint)) as dial:
+            link.verify_receiver(self.local)
+            dial.assert_called_once_with(("10.0.0.5", link.PORT), None, .65)
+        self.assertFalse(self.hid.open or self.pad.open)
+
     def test_stream_ack_and_cleanup(self):
         seen = []
         cancel = threading.Event()
@@ -689,6 +699,19 @@ class LinkTests(unittest.TestCase):
                 self.assertEqual(link.ACK.unpack(link._exact(sock,link.ACK.size))[0], 1)
         self.assertTrue(self.hid.closed)
         self.assertEqual(self.hid.states, [link.NEUTRAL])
+
+    def test_both_undock_then_stale_address_does_not_hide_verified_wifi(self):
+        choices = [dict(address=f"10.0.0.{i}", route="Wi-Fi") for i in (5, 6, 7)]
+        live = Mock()
+        with patch.object(link.routes, "undock_path", return_value=("wlan0","10.0.0.3")), \
+                patch.object(link.routes, "open_sender", side_effect=TimeoutError), \
+                patch.object(link.routes, "candidates", return_value=choices), \
+                patch.object(socket, "create_connection", side_effect=[TimeoutError, Mock(), Mock()]) as dial, \
+                patch.object(link, "_open", side_effect=[ConnectionError, (live, "Wi-Fi", [])]) as auth:
+            result = link._wifi_peer(self.local, link.PORT, "10.0.0.2", "10.0.0.4")
+        self.assertEqual(result, (live, "Wi-Fi"))
+        self.assertEqual(auth.call_count, 2)
+        self.assertEqual([c.args[0][0] for c in dial.call_args_list], [c["address"] for c in choices])
 
     def test_undocking_reaches_the_same_wired_only_receiver(self):
         wired = {"address":"127.0.0.1", "route":"Ethernet"}

@@ -39,13 +39,13 @@ Once Steam saves the shortcut, Couchside fills empty artwork slots at setup or l
 | Only `/dev/uinput` is writable | Standard Xbox-style gamepad with buttons, D-pad, sticks and triggers. Steam touchpads, motion, Quick Access, paddles and haptics are unavailable in this mode. |
 | Neither | No controller is enabled. After installing or updating Couchside, restart the Steam Machine once and check again. |
 
-The phone grants no new Linux permissions. To change output or update a running receiver, disconnect and close the handheld launcher, tap **Disable receiver**, then repeat setup. This stops the receiver for all paired handhelds, turns off automatic startup and keeps pairings. If your receiver was set up by command line, run **Enable controller** once to add phone management. A receiver can be checked and disabled while its handheld is asleep.
+The phone grants no new Linux permissions. To change output or update a running receiver, disconnect and close the handheld launcher, select both devices and tap **Check both devices → Disable receiver**, then repeat setup. This stops the receiver for all paired handhelds, turns off automatic startup and keeps pairings. If your receiver was set up by command line, run **Enable controller** once to add phone management. A receiver can be checked and disabled while its handheld is asleep.
 
 ### Steam Controller 2 on Bazzite
 
 Sign in to Game Mode on the receiving PC. **Check both devices** only checks compatibility. If the app offers automatic setup, tap **Enable controller** and confirm. Couchside tries to load the UHID driver, then checks access from the account running the receiver. Bazzite’s existing device rule gives the active local user access. The app never asks for your Linux password.
 
-If a standard receiver is already running, disconnect first. Tap **Disable receiver → Check both devices → Enable controller** to switch modes. Your pairings stay saved. Keyboard and shortcut access remains a separate choice.
+If a standard receiver is already running, disconnect first. Tap **Check both devices → Disable receiver**, then **Check both devices → Enable controller** to switch modes. Your pairings stay saved. Keyboard and shortcut access remains a separate choice.
 
 - Full Couchside installations on Bazzite with the stock Sunshine UHID rule load the driver and save `/etc/modules-load.d/couchside-uhid.conf` for future boots. Uninstall removes the unmodified Couchside file and leaves the shared driver loaded until reboot.
 - On an older install, the updated agent can load the missing driver on demand if the system already authorizes that operation without a password. It also retries at startup for a paired Steam Controller 2 receiver set to start at login.
@@ -146,7 +146,7 @@ Steam may register the virtual controller and synchronize its own configuration 
 
 To pause the beta, use **Disable receiver** in the phone app. This leaves any permissions previously granted through the CLI unchanged.
 
-For complete removal, disconnect and close the launcher. Remove Couchside Virtual Controller via Steam's Manage menu. On the Steam Machine, run the following as `deck`.
+For complete removal, disconnect and close the launcher. Remove Couchside Virtual Controller via Steam's Manage menu. On the receiving PC, run the following as the gaming account that enabled the receiver.
 
 ```sh
 ~/.local/opt/couchside/wifi-pad/disable-receiver.sh

@@ -499,7 +499,7 @@ def _open(raw, root, ctx, route, *, alternate=False, remember=True):
 def verify_receiver(root):
     """Confirm both pins and the receiver's LAN listener without starting play."""
     networks = tuple(IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
-    host = str(IPv4Address((root/"host").read_text().strip()))
+    host = (root/"host").read_text().strip()
     ctx = context(root, False)
     deadline = time.monotonic() + 6
     for item in routes.candidates(host, read_hints(root)):
@@ -578,25 +578,34 @@ def dial(host, root, stop, port, transport):
 
 def _wifi_peer(root, port, old_address, dock):
     """Authenticate one local Wi-Fi endpoint. Only the owner can start input."""
+    deadline = time.monotonic() + .85
+    ctx = context(root, False)
     if dock:
         path = routes.undock_path(dock, old_address)
         if path:
             # The handheld lost the cable. Its paired receiver can still
             # be wired, even if it has no wireless interface at all.
-            ctx = context(root, False)
-            raw = routes.open_sender((old_address, port), path, .4)
-            sock, route, _ = _open(raw, root, ctx, "LAN", alternate=True, remember=False)
-            return sock, route
+            try:
+                raw = routes.open_sender((old_address, port), path, .4)
+                sock, route, _ = _open(raw, root, ctx, "LAN", alternate=True, remember=False)
+                return sock, route
+            except (OSError, ValueError):
+                # Both cables may have been unplugged. Try the receiver's radio.
+                pass
     for peer in routes.candidates("", read_hints(root), local_only=True):
         if peer["route"] != "Wi-Fi" or peer["address"] == old_address:
             continue
-        ctx = context(root, False)
-        raw = socket.create_connection((peer["address"], port), timeout=.4)
-        sock, route, _ = _open(raw, root, ctx, "Wi-Fi", alternate=True, remember=False)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            raw = socket.create_connection((peer["address"], port), timeout=min(.4, remaining))
+            sock, route, _ = _open(raw, root, ctx, "Wi-Fi", alternate=True, remember=False)
+        except (OSError, ValueError):
+            continue
         if route == "Wi-Fi":
             return sock, route
         sock.close()
-        break
     raise ConnectionError("No paired Wi-Fi receiver available.")
 
 
