@@ -2,4 +2,4 @@ Update the Couchside plugin for Decky from your phone, even if the plugin report
 
 With Couchside service 2.9.147 or later, your device verifies the signed update and checks that Decky loaded it. You can restart Decky to refresh Quick Access.
 
-For older devices that can’t update the service from the phone, affected plugins have a Game Mode fallback with a link to the official recovery ZIP. Manual ZIP installation skips the automatic signature check.
+On compatible older services (2.9.105–2.9.146), the app can offer a Game Mode recovery ZIP for affected plugins. For earlier services, see the manual recovery instructions in the Couchside README. Manual ZIP installation skips the automatic signature check.

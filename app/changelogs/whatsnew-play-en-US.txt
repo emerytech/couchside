@@ -1,3 +1,3 @@
 Update the Couchside plugin for Decky from Setup → Account, even when a certificate error blocks the plugin’s own updater. With Couchside service 2.9.147 or later, your SteamOS or Bazzite device verifies the signed update. Enter the Game Mode PIN if asked, then restart Decky to refresh Quick Access.
 
-Affected older devices can use the official recovery ZIP in Game Mode. Manual ZIP installation skips the automatic signature check.
+On compatible older services, use the official recovery ZIP in Game Mode. Manual ZIP installation skips the automatic signature check.

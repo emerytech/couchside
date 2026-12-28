@@ -20,21 +20,22 @@ export type PanelStatus = {
   job?: PanelJob | null;
 };
 export type PanelCommand =
-  | { action: 'check' | 'start' }
+  | { action: 'check' }
+  | { action: 'start'; version: string }
   | { action: 'confirm'; session: string; pin: string }
   | { action: 'cancel'; session: string };
 export type PanelReply =
   | { ok: false; error: string; retry_pin?: boolean }
-  | { ok: true; latest: string; available: boolean }
-  | { ok: true; session: string }
+  | { ok: true; latest: string; available: boolean; repair?: boolean }
+  | { ok: true; session: string; version: string }
   | { ok: true; job_id: string; version: string }
   | { ok: true };
 
 export type PanelStep =
   | { kind: 'idle'; message?: string }
   | { kind: 'error'; message: string }
-  | { kind: 'offer'; version: string }
-  | { kind: 'pin'; session: string; expires: number; message?: string }
+  | { kind: 'offer'; version: string; repair?: true }
+  | { kind: 'pin'; version: string; repair?: true; session: string; expires: number; message?: string }
   | { kind: 'waiting'; id: string; version: string }
   | { kind: 'restart'; version: string };
 
@@ -79,17 +80,27 @@ export function panelReply(
   if (command.action === 'check') {
     if (!('latest' in result)) return invalid;
     const order = compareSemver(result.latest, installed);
+    if (result.repair === true) {
+      return order === 0 && result.latest === installed && result.available === true
+        ? { kind: 'offer', version: installed, repair: true } : invalid;
+    }
     if (order === 1 && result.available === true) return { kind: 'offer', version: result.latest };
     if (order !== null && order <= 0 && result.available === false) {
       return { kind: 'idle', message: 'Your Couchside plugin is up to date.' };
     }
     return invalid;
   }
+  if (step.kind !== 'offer' && step.kind !== 'pin') return invalid;
+  if (command.action === 'start') {
+    if (step.kind !== 'offer' || command.version !== step.version) return invalid;
+  } else if (step.kind !== 'pin' || command.session !== step.session) return invalid;
+  if (!('version' in result) || result.version !== step.version ||
+      (step.repair ? installed !== step.version : compareSemver(step.version, installed) !== 1)) return invalid;
   if (command.action === 'start' && 'session' in result && typeof result.session === 'string' && result.session) {
-    return { kind: 'pin', session: result.session, expires: now + 120_000 };
+    return { kind: 'pin', version: step.version, ...(step.repair ? { repair: true } : {}),
+      session: result.session, expires: now + 120_000 };
   }
-  if ('job_id' in result && typeof result.job_id === 'string' && result.job_id &&
-      compareSemver(result.version, installed) === 1) {
+  if ('job_id' in result && typeof result.job_id === 'string' && result.job_id) {
     return { kind: 'waiting', id: result.job_id, version: result.version };
   }
   return invalid;

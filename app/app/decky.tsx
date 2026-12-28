@@ -714,9 +714,9 @@ function DeckyContent() {
     const shown = !note && job && job.started_at !== dismissedJob ? job : null;
     // The protected panel has its own job readback and restart confirmation.
     // Never revive a completed restart prompt from Decky's persisted last job.
-    // Keep the generic failure notice if Decky removed the row during a failed swap.
+    // Keep failed jobs visible even after the user leaves the updater.
     if (shown?.kind === 'update' && shown.name === 'Couchside' && shown.store_id == null &&
-        (shown.ok || installedByName.has('Couchside'))) return null;
+        (shown.ok || (!shown.done && installedByName.has('Couchside')))) return null;
     if (!shown && !note) return null;
     const jc = shown ? jobCopy(shown, opSteamUiUp ?? l?.steam_ui_up) : null;
     return (

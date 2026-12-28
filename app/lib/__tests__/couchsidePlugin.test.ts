@@ -11,7 +11,7 @@ const version = '0.2.111';
 const status: PanelStatus = { installed, pin_required: true, busy: false };
 const idle = { kind: 'idle' } as const;
 const check = { action: 'check' } as const;
-const start = { action: 'start' } as const;
+const start = { action: 'start', version } as const;
 const offer = { kind: 'offer', version } as const;
 const done: PanelJob = { id: 'job-a', version, phase: 'done', done: true, ok: true };
 const target = { kind: 'waiting', id: 'job-a', version } as const;
@@ -67,23 +67,47 @@ test('only a verified newer version can be offered, and failures never claim cur
 
 test('PIN retry preserves the original deadline, cancellation drops the challenge, expiry fails closed', () => {
   const session = 'test-session';
-  const step = panelReply(start, { ok: true, session }, installed, offer, 100);
-  assert.deepEqual(step, { kind: 'pin', session, expires: 120100 });
+  const step = panelReply(start, { ok: true, session, version }, installed, offer, 100);
+  assert.deepEqual(step, { kind: 'pin', version, session, expires: 120100 });
   const confirm = { action: 'confirm', session, pin: '001234' } as const;
   const wrong = { ok: false, retry_pin: true, error: 'Try again.' } as const;
   assert.deepEqual(panelReply(confirm, wrong, installed, step, 5100), { ...step, message: wrong.error });
   assert.equal(panelReply(confirm, wrong, installed, step, 120100).kind, 'error');
   assert.deepEqual(panelReply({ action: 'cancel', session }, { ok: true }, installed, step), idle);
-  assert.equal(panelReply(start, { ok: true, session: '' }, installed, offer).kind, 'error');
+  assert.equal(panelReply(start, { ok: true, session: '', version }, installed, offer).kind, 'error');
 });
 
 test('preauthorized and PIN-confirmed updates only start polling for an identified job', () => {
   const reply = { ok: true, version, job_id: target.id } as const;
   assert.deepEqual(panelReply(start, reply, installed, offer), target);
-  const step: PanelStep = { kind: 'pin', session: 'test-session', expires: 500 };
+  const step: PanelStep = { kind: 'pin', version, session: 'test-session', expires: 500 };
   assert.deepEqual(panelReply({ action: 'confirm', session: step.session, pin: '012345' }, reply, installed, step, 200), target);
   assert.equal(panelReply(start, { ...reply, job_id: '' }, installed, offer).kind, 'error');
   assert.equal(panelReply(start, { ok: true }, installed, offer).kind, 'error');
+});
+
+test('an offer, approval session and job must agree on the target', () => {
+  const changed = '0.2.112';
+  const job = { ok: true, version: changed, job_id: target.id } as const;
+  const session = 'test-session';
+  const pin = { kind: 'pin', version, session, expires: 500 } as const;
+  assert.equal(panelReply(start, job, installed, offer).kind, 'error');
+  assert.equal(panelReply({ ...start, version: changed }, job, installed, offer).kind, 'error');
+  assert.equal(panelReply(start, { ok: true, session, version: changed }, installed, offer).kind, 'error');
+  assert.equal(panelReply({ action: 'confirm', session, pin: '123456' }, job, installed, pin, 200).kind, 'error');
+});
+
+test('a failed installation can be repaired only for the exact installed version', () => {
+  const result = { ok: true, latest: version, available: true, repair: true } as const;
+  const repair = panelReply(check, result, version, idle);
+  assert.deepEqual(repair, { ...offer, repair: true });
+  assert.equal(panelReply(check, result, installed, idle).kind, 'error');
+  assert.equal(panelReply(check, result, '0.2.112', idle).kind, 'error');
+  const job = { ok: true, version, job_id: target.id } as const;
+  assert.deepEqual(panelReply(start, job, version, repair), target);
+  const session = 'test-session';
+  const pin = panelReply(start, { ok: true, version, session }, version, repair, 100);
+  assert.deepEqual(panelReply({ action: 'confirm', session, pin: '123456' }, job, version, pin, 200), target);
 });
 
 test('a missing, running or unrelated job cannot satisfy the request, even after a service restart', () => {

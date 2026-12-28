@@ -167,11 +167,12 @@ function Updater({ inline, disabled }: Props) {
     </Pressable>
   );
   const check = () => send({ action: 'check' });
-  const confirm = (version: string) => deckyConfirm('Update the Couchside plugin to ' + version + '?',
+  const confirm = (version: string, repair = false) => deckyConfirm(
+    repair ? 'Repair Couchside ' + version + '?' : 'Update the Couchside plugin to ' + version + '?',
     'Install the official signed update on ' + settings.host + '? The Couchside panel will briefly reload. ' +
     'A newer bundled Couchside service may update too.' +
     (status?.pin_required ? ' You’ll need the PIN shown in Game Mode.' : ''),
-    'Update', () => void send({ action: 'start' }));
+    repair ? 'Repair' : 'Update', () => void send({ action: 'start', version }));
 
   return <View style={inline ? styles.inline : styles.card} testID="couchside-plugin-card">
     {!inline && <View style={styles.head}>
@@ -213,7 +214,12 @@ function Updater({ inline, disabled }: Props) {
       {poll.error ? button('Reconnect', refresh, 'refresh', !!disabled) : status?.busy ?
         <Text style={styles.copy}>Decky is busy. Try again shortly.</Text>
         : status?.blocked ? <Text style={styles.copy}>{status.blocked}</Text>
-        : step.kind === 'offer' && compareSemver(step.version, installed) === 1
+        : step.kind === 'offer' && step.repair && step.version === installed
+          ? <>
+            <Text style={styles.copy}>The last installation could not be verified. Reinstall the signed plugin to repair it.</Text>
+            {button('Repair ' + step.version, () => confirm(step.version, true), 'repair', busy, true)}
+          </>
+        : step.kind === 'offer' && !step.repair && compareSemver(step.version, installed) === 1
           ? button('Update to ' + step.version, () => confirm(step.version), 'update', busy, true)
         : button('Check for plugin updates', check, 'check')}
     </>}
