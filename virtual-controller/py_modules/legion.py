@@ -17,9 +17,10 @@ import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 
 if __package__:
     from . import handheld
@@ -36,6 +37,11 @@ else:
 _STATE = struct.Struct("<I4hBB4hHH6h")
 _EVENT = struct.Struct("@llHHi")  # struct input_event on SteamOS x86-64
 _EVIOCGRAB = 0x40044590
+_EV_FF, _FF_RUMBLE = 0x15, 0x50
+_EVIOCSFF, _EVIOCRMFF = 0x40304580, 0x40044581
+# x86-64 struct ff_effect: type, id, replay length (ms), strong and weak.
+_EFFECT = struct.Struct("=Hh6xH4xHH28x")
+_RUMBLE_MS = 100
 _STICKS = 0x8020
 _KEYS = {
     # xpad and InputPlumber map X to BTN_NORTH, Y to BTN_WEST.
@@ -53,7 +59,8 @@ _TOUCH = (0, 0xFFFF, "InputPlumber Touchpad")
 _HID = Path("/sys/class/hidraw")
 _COMPOSITE = "org.shadowblip.Input.CompositeDevice"
 _IP = "org.shadowblip.InputPlumber"
-_GAMEPADS = {"deck-uhid", "deck", "xb360", "gamepad", "xbox-elite", "xbox-series"}
+_GAMEPADS = {"deck-uhid", "deck", "xb360", "gamepad", "xbox-elite", "xbox-series",
+             "ds5", "ds5-edge", "ds5-usb", "ds5-edge-usb", "ds5-bt", "ds5-edge-bt", "hori-steam"}
 # Verify the sources behind InputPlumber's named composite, not just a
 # Microsoft VID shared by many unrelated physical and virtual controllers.
 _GO2 = {(0x17EF, pid) for pid in (0x61EB, 0x61EC, 0x61ED)}
@@ -301,6 +308,156 @@ def _get(fd, code, size):
     return buf
 
 
+class GamescopeFocus:
+    """Require Gamescope's foreground app, exact X window and internal display."""
+    _PROPS = ("GAMESCOPE_FOCUSED_APP", "GAMESCOPE_FOCUSED_WINDOW", "GAMESCOPE_DISPLAY_IS_EXTERNAL")
+
+    def __init__(self, proc, app, xid):
+        self.proc = proc
+        self.expected = {name.encode(): f"{name}(CARDINAL) = {value}".encode()
+                         for name, value in zip(self._PROPS, (app, xid, 0))}
+        self.matched = set()
+        self.pending = b""
+
+    @classmethod
+    def open(cls, xid):
+        app = os.environ.get("SteamAppId", "")
+        if (type(xid) is not int or not 0 < xid <= 0xffffffff or
+                not re.fullmatch("[0-9]{1,10}", app) or not 0 < int(app) <= 0xffffffff):
+            return None
+        try:
+            proc = subprocess.Popen(
+                ["/usr/bin/xprop", "-display", ":0", "-spy", "-root", *cls._PROPS],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            return None
+        guard = cls(proc, int(app), xid)
+        try:
+            os.set_blocking(proc.stdout.fileno(), False)
+        except OSError:
+            guard.close()
+            return None
+        return guard
+
+    def active(self):
+        if self.proc is None or self.proc.poll() is not None:
+            return False
+        # Drain queued changes before trusting the snapshot. Even a short
+        # overlay between polls must interrupt the previous touch gesture.
+        interrupted = False
+        for _ in range(4):
+            try:
+                data = os.read(self.proc.stdout.fileno(), 4096)
+            except BlockingIOError:
+                return not interrupted and not self.pending and self.matched == self.expected.keys()
+            except OSError:
+                data = b""
+            if not data:
+                self.matched.clear()
+                return False
+            *lines, self.pending = (self.pending + data).split(b"\n")
+            if len(self.pending) > 256:
+                self.matched.clear()
+                self.pending = b""
+                return False
+            for line in lines:
+                # Deleted properties are printed as "NAME:  not found."
+                name = re.split(br"[(:]", line, maxsplit=1)[0]
+                if name not in self.expected:
+                    self.matched.clear()
+                    interrupted = True
+                elif line != self.expected[name]:
+                    self.matched.discard(name)
+                    interrupted = True
+                else:
+                    self.matched.add(name)
+        return False  # Backlog. Yield to GTK and check again on the next tick.
+
+    def close(self):
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        proc.stdout.close()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=.2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+class ThumbScreen:
+    """Snapshot the built-in Go 2 panel when Gamescope merges thumbs into one mouse."""
+    _PANEL = (0x27C6, 0x0133, "GXTP6933:00 27C6:0133")
+    _PATH = re.compile(r"/sys/devices/platform/AMDI0010:[0-9]+/i2c-[0-9]+/i2c-GXTP6933:00/"
+                       r"0018:27C6:0133\.[0-9a-fA-F]+/input/input[0-9]+")
+    _SLOTS = struct.Struct("=I10i")  # EVIOCGMTSLOTS: axis followed by ten signed values
+    _X, _Y, _ID = 0x35, 0x36, 0x39
+    _WIDTH, _HEIGHT = 19200, 12000
+
+    def __init__(self, fd):
+        self.fd = fd
+
+    @classmethod
+    def open(cls):
+        """Return None on any mismatch. The normal GTK input path remains available."""
+        try:
+            profile = handheld.detect()
+            if not profile or profile.key != "go2":
+                return None
+            paths = [path for path, ident, real in _events()
+                     if ident == cls._PANEL and cls._PATH.fullmatch(real)]
+            if len(paths) != 1 or not re.fullmatch(r"/dev/input/event[0-9]+", paths[0]):
+                return None
+            with ExitStack() as cleanup:
+                fd = os.open(paths[0], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                cleanup.callback(os.close, fd)
+                # Recheck the opened node in case Linux recycled its event number.
+                bus, vendor, product, _ = struct.unpack("=4H", _get(fd, 2, 8))
+                name = _get(fd, 6, 128).split(b"\0")[0].decode(errors="replace").strip()
+                if bus != 0x18 or (vendor, product, name) != cls._PANEL:
+                    return None
+                if not _get(fd, 0x09, 4)[0] & 2:  # INPUT_PROP_DIRECT
+                    return None
+                axes = int.from_bytes(_get(fd, 0x23, 8), "little")  # EVIOCGBIT(EV_ABS)
+                if not axes & (1 << cls._ID):
+                    return None
+                for code, limit in ((0x2F, 9), (cls._X, cls._WIDTH), (cls._Y, cls._HEIGHT)):
+                    if struct.unpack_from("=ii", _get(fd, 0x40 + code, 24), 4) != (0, limit):
+                        return None
+                panel = cls(fd)
+                panel._slots(cls._ID)  # Confirm that slot queries work without a grab.
+                cleanup.pop_all()
+                return panel
+        except OSError:
+            return None
+
+    def _slots(self, code):
+        if self.fd is None:
+            raise OSError("Touchscreen closed")
+        buf = bytearray(self._SLOTS.size)
+        struct.pack_into("=I", buf, 0, code)
+        fcntl.ioctl(self.fd, 0x8000450A | (len(buf) << 16), buf)
+        return self._SLOTS.unpack(buf)[1:]
+
+    def points(self):
+        ids = self._slots(self._ID)
+        if max(ids) < 0:
+            return {}
+        xs, ys = self._slots(self._X), self._slots(self._Y)
+        after = self._slots(self._ID)
+        # A slot can be released or reassigned between the coordinate queries.
+        return {key: (x/self._WIDTH, y/self._HEIGHT)
+                for key, x, y, final in zip(ids, xs, ys, after)
+                if key == final and key >= 0 and 0 <= x <= self._WIDTH and 0 <= y <= self._HEIGHT}
+
+    def close(self):
+        if self.fd is not None:
+            fd, self.fd = self.fd, None
+            os.close(fd)
+
+
 def _scale(axis, trigger=False):
     value, low, high = axis
     value = max(low, min(value, high))
@@ -392,11 +549,111 @@ def _encode(pad, touch):
                        lt, rt, 0, 0, x, y, 0, pressure, 0, 0, 0, 0, 0, 0)
 
 
+class _Rumble:
+    """One short, renewable effect. InputPlumber uploads can block, so keep
+    them off the input thread and retain only the most recent motor state.
+    """
+    def __init__(self, path, captured):
+        bits = _get(captured, 0x20 + _EV_FF, 16)
+        if not int.from_bytes(bits, "little") & (1 << _FF_RUMBLE):
+            raise OSError("Rumble unavailable")
+        self.condition = threading.Condition()
+        self.pending = None
+        self.closed = False
+        self.effect = -1
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        # A separate file description lets capture release EVIOCGRAB even
+        # if a driver stalls during cleanup. Never follow a recycled node.
+        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            if not os.path.samestat(os.fstat(captured), os.fstat(self.fd)):
+                raise OSError("Gamepad changed during connection")
+            self.thread.start()
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+    def set(self, strong, weak):
+        with self.condition:
+            if self.closed:
+                return False
+            self.pending = (time.monotonic(), (strong, weak))
+            self.condition.notify()
+            return True
+
+    def close(self):
+        with self.condition:
+            self.closed = True
+            self.condition.notify()
+        self.thread.join(.2)
+
+    def _play(self, value):
+        event = _EVENT.pack(0, 0, _EV_FF, self.effect, value)
+        if os.write(self.fd, event) != len(event):
+            raise OSError("Incomplete rumble command")
+
+    def _upload(self, levels):
+        data = bytearray(_EFFECT.pack(_FF_RUMBLE, self.effect, _RUMBLE_MS, *levels))
+        fcntl.ioctl(self.fd, _EVIOCSFF, data)
+        self.effect = _EFFECT.unpack(data)[1]
+        if self.effect < 0:
+            raise OSError("No rumble effect slot available")
+
+    def _run(self):
+        previous, expires = None, None
+        retried = False
+        try:
+            # Allocating the first InputPlumber effect on the Go 2 can
+            # take 300–400 ms. Reserve it silently during connection so a
+            # short first pulse needs only a fast in-place update.
+            self._upload((0, 0))
+            while True:
+                with self.condition:
+                    wait = None if expires is None else max(0, expires - time.monotonic())
+                    self.condition.wait_for(lambda: self.closed or self.pending is not None, wait)
+                    if self.closed:
+                        return
+                    received, levels = self.pending or (0, (0, 0))
+                    self.pending = None
+                if any(levels) and levels != previous:
+                    self._upload(levels)
+                    previous = levels
+                # Coalesce once. If levels keep changing faster than the
+                # driver uploads, play this fresh sample and catch up next.
+                # Stops and disconnects always take priority.
+                with self.condition:
+                    if self.closed:
+                        return
+                    if self.pending is not None and any(levels):
+                        if not any(self.pending[1]):
+                            levels = (0, 0)
+                        elif not retried:
+                            retried = True
+                            continue
+                retried = False
+                if any(levels) and time.monotonic() - received < .050:
+                    self._play(1)
+                    expires = received + _RUMBLE_MS / 1000
+                elif expires is not None:
+                    self._play(0)
+                    expires = None
+        except OSError:
+            pass  # Loss of feedback must not interrupt gamepad capture.
+        finally:
+            self.closed = True
+            if self.effect >= 0:
+                with suppress(OSError):
+                    self._play(0)
+                with suppress(OSError):
+                    fcntl.ioctl(self.fd, _EVIOCRMFF, self.effect)
+            os.close(self.fd)
+
+
 class Pad:
     def __init__(self, path):
         self.path = path
         self.stack = ExitStack()
-        self.guard = self.touch = self.hold = None
+        self.guard = self.touch = self.hold = self._rumble = None
         self.heartbeat = 0
 
     def __enter__(self):
@@ -410,6 +667,9 @@ class Pad:
             if touch:
                 self.touch = _Evdev(self.stack, touch, touch=True)
             self.pad = _Evdev(self.stack, path)
+            with suppress(OSError, RuntimeError):
+                self._rumble = _Rumble(path, self.pad.fd)
+                self.stack.callback(self._rumble.close)
             return self
         except BaseException:
             self.stack.close()
@@ -417,6 +677,13 @@ class Pad:
 
     def __exit__(self, *exc):
         self.stack.close()
+
+    @property
+    def rumble_available(self):
+        return self._rumble is not None and not self._rumble.closed
+
+    def rumble(self, strong, weak):
+        return self.rumble_available and self._rumble.set(strong, weak)
 
     def read(self):
         now = time.monotonic()

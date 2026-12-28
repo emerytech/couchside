@@ -1,6 +1,8 @@
-Play on a Steam Machine using your SteamOS handheld with Virtual Controller (Beta). Update the Couchside agent on both devices to 2.9.144 or later, pair each securely with your phone, then open Actions → Virtual Controller. Setup works in Game Mode without terminal commands or SSH.
+Virtual Controller (Beta) lets you use a handheld as a controller for your living-room PC. Couchside detects SteamOS and Bazzite on each device. You can mix the two systems. Bazzite support is experimental.
 
-Couchside uses Steam Controller 2 when available and offers a standard gamepad otherwise. Tap Disconnect on the handheld or press View three times to get local controls back.
+Update both agents to 2.9.145 or later, pair each device securely with your phone, then open Actions → Virtual Controller. Tap Check both devices and Enable controller. On supported Bazzite PCs, Couchside sets up Steam Controller 2 automatically in Game Mode. A standard gamepad is available when supported.
+
+The handheld adds dual touchpads, adjustable rumble, screen sleep and optional keyboard shortcuts. Available controls depend on your hardware and controller mode. Tap Disconnect or press View three times to return to local controls.
 
 Secure QR pairing checks the computer’s certificate before saving changes. We also fixed a crash when opening pairing links during the tour.
 

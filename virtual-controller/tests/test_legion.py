@@ -1,10 +1,13 @@
 """Linux controller capture tests. No devices, D-Bus or Steam required."""
 import os
+import queue
 import subprocess
 import sys
 import struct
+import threading
+import time
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
@@ -100,6 +103,356 @@ class EncodingTests(unittest.TestCase):
                     L._Evdev(stack, path)
             opened.assert_not_called()
 
+
+class GamescopeFocusTests(unittest.TestCase):
+    app = b"GAMESCOPE_FOCUSED_APP(CARDINAL) = 2451676728\n"
+    window = b"GAMESCOPE_FOCUSED_WINDOW(CARDINAL) = 6291459\n"
+    internal = b"GAMESCOPE_DISPLAY_IS_EXTERNAL(CARDINAL) = 0\n"
+    snapshot = app + window + internal
+
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, SteamAppId="2451676728"))
+        self.spawn = self.enterContext(patch.object(subprocess, "Popen"))
+        self.proc = self.spawn.return_value
+        self.proc.poll.return_value = None
+        reader, writer = os.pipe()
+        self.proc.stdout = self.enterContext(os.fdopen(reader, "rb"))
+        self.pipe = self.enterContext(os.fdopen(writer, "wb", buffering=0))
+
+    def guard(self):
+        guard = L.GamescopeFocus.open(6291459)
+        self.addCleanup(guard.close)
+        self.assertFalse(os.get_blocking(self.proc.stdout.fileno()))
+        return guard
+
+    def test_requires_real_window_and_steam_app(self):
+        for xid in (None, True, "6291459", 1.0, 0, -1, 2**32):
+            self.assertIsNone(L.GamescopeFocus.open(xid))
+        for app in ("", "0", "00", "-10", "1\n", " 1", "3.2", "4294967296", "１"):
+            os.environ["SteamAppId"] = app
+            self.assertIsNone(L.GamescopeFocus.open(6291459))
+        del os.environ["SteamAppId"]
+        self.assertIsNone(L.GamescopeFocus.open(6291459))
+        self.spawn.assert_not_called()
+
+    def test_partial_snapshot_overlay_window_change_and_docking(self):
+        guard = self.guard()
+        self.spawn.assert_called_once_with(
+            ["/usr/bin/xprop", "-display", ":0", "-spy", "-root", "GAMESCOPE_FOCUSED_APP",
+             "GAMESCOPE_FOCUSED_WINDOW", "GAMESCOPE_DISPLAY_IS_EXTERNAL"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.assertFalse(guard.active())
+        self.pipe.write(self.app + self.window + self.internal[:-1])
+        self.assertFalse(guard.active())
+        self.pipe.write(b"\n")
+        self.assertTrue(guard.active())
+        self.assertTrue(guard.active())
+        for prop, other in ((self.app, b"769"), (self.window, b"62914590"),
+                            (self.internal, b"1"), (self.internal, b"0, 1")):
+            change = prop.split(b" = ")[0] + b" = " + other + b"\n"
+            self.pipe.write(change)
+            self.assertFalse(guard.active())
+            self.assertFalse(guard.active())
+            self.pipe.write(prop)
+            self.assertTrue(guard.active())
+        self.pipe.write(b"GAMESCOPE_FOCUSED_WINDOW:  not found.\n" + self.window)
+        self.assertFalse(guard.active())  # Never carry a gesture across an overlay.
+        self.assertTrue(guard.active())
+        self.pipe.write(self.app[:10])
+        self.assertFalse(guard.active())  # A pending change invalidates the prior snapshot.
+        self.pipe.write(self.app[10:])
+        self.assertTrue(guard.active())
+
+    def test_eof_and_cleanup_are_safe_even_with_buffered_values(self):
+        guard = self.guard()
+        self.pipe.write(self.snapshot)
+        self.pipe.close()
+        self.assertFalse(guard.active())
+        self.proc.wait.side_effect = [subprocess.TimeoutExpired("xprop", .2), 0]
+        guard.close()
+        guard.close()
+        self.assertFalse(guard.active())
+        self.assertTrue(self.proc.stdout.closed)
+        self.proc.terminate.assert_called_once()
+        self.proc.kill.assert_called_once()
+        self.assertEqual(self.proc.wait.call_count, 2)
+
+    def test_child_exit_stops_input(self):
+        guard = self.guard()
+        self.pipe.write(self.snapshot)
+        self.assertTrue(guard.active())
+        self.proc.poll.return_value = 1
+        self.assertFalse(guard.active())
+        guard.close()
+        self.proc.terminate.assert_not_called()
+
+    def test_missing_xprop_or_nonblocking_failure(self):
+        with patch.object(os, "set_blocking", side_effect=OSError()):
+            self.assertIsNone(L.GamescopeFocus.open(6291459))
+        self.assertTrue(self.proc.stdout.closed)
+        self.proc.terminate.assert_called_once()
+        self.proc.wait.assert_called_once()
+        self.spawn.side_effect = FileNotFoundError()
+        self.assertIsNone(L.GamescopeFocus.open(6291459))
+
+
+class ThumbScreenTests(unittest.TestCase):
+    def setUp(self):
+        self.model = self.enterContext(patch.object(L.handheld, "detect", return_value=PROFILES[1][0]))
+        self.node = ("/dev/input/event86", (0x27C6, 0x0133, "GXTP6933:00 27C6:0133"),
+                     "/sys/devices/platform/AMDI0010:03/i2c-2/i2c-GXTP6933:00/"
+                     "0018:27C6:0133.0004/input/input11")
+        self.events = self.enterContext(patch.object(L, "_events", return_value=[self.node]))
+        self.open = self.enterContext(patch.object(os, "open", return_value=14))
+        self.close = self.enterContext(patch.object(os, "close"))
+        self.read = self.enterContext(patch.object(os, "read", side_effect=AssertionError))
+        self.ioctl = self.enterContext(patch.object(L.fcntl, "ioctl", side_effect=self.query))
+        self.info = {
+            2: struct.pack("=4H", 0x18, 0x27C6, 0x0133, 1), 6: self.node[1][2].encode(),
+            9: b"\x02", 0x23: (1 << 0x39).to_bytes(8, "little"),
+            0x6F: struct.pack("=3i", 0, 0, 9), 0x75: struct.pack("=3i", 0, 0, 19200),
+            0x76: struct.pack("=3i", 0, 0, 12000),
+        }
+        self.frames = []
+
+    def query(self, fd, op, buf):
+        self.assertEqual(fd, 14)
+        self.assertEqual(op, 0x80004500 | len(buf) << 16 | (op & 255))  # only EVIOCG*
+        if op == 0x802C450A:  # EVIOCGMTSLOTS for a panel with ten slots
+            code, values = self.frames.pop(0) if self.frames else (0x39, [])
+            self.assertEqual(struct.unpack_from("=I", buf)[0], code)
+            struct.pack_into("=10i", buf, 4, *(values + [-1]*(10-len(values))))
+        else:
+            data = self.info[op & 255]
+            buf[:len(data)] = data
+
+    def test_two_independent_contacts_release_and_cleanup(self):
+        panel = L.ThumbScreen.open()
+        self.open.assert_called_once_with(self.node[0], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        ids = [0] + [-1]*8 + [123]
+        self.frames = [(0x39, ids), (0x35, [4800] + [0]*8 + [19200]),
+                       (0x36, [9000] + [0]*8 + [0]), (0x39, ids)]
+        self.assertEqual(panel.points(), {0: (.25, .75), 123: (1., 0.)})
+        self.assertEqual(panel.points(), {})
+        self.read.assert_not_called()
+        self.ioctl.side_effect = OSError("unplugged")
+        with self.assertRaises(OSError):
+            panel.points()
+        panel.close()
+        panel.close()
+        self.close.assert_called_once_with(14)
+
+    def test_mid_sample_release_and_slot_reuse_keep_only_stable_contacts(self):
+        panel = L.ThumbScreen.open()
+        self.frames = [(0x39, [1, 2, 3, 4]), (0x35, [24, 100, 9600, -40]),
+                       (0x36, [15, 10, 12000, 40]), (0x39, [-1, 8, 3, 4])]
+        self.assertEqual(panel.points(), {3: (.5, 1.)})
+        panel.close()
+
+    def test_only_one_builtin_go2_panel_is_eligible(self):
+        self.model.return_value = PROFILES[0][0]
+        self.assertIsNone(L.ThumbScreen.open())
+        self.events.assert_not_called()
+        self.model.return_value = PROFILES[1][0]
+        for events in ([], [self.node, self.node], [(*self.node[:2], "/sys/devices/virtual/input/input7")]):
+            self.events.return_value = events
+            self.assertIsNone(L.ThumbScreen.open())
+        self.open.assert_not_called()
+        self.events.return_value = [self.node]
+        self.open.side_effect = PermissionError()
+        self.assertIsNone(L.ThumbScreen.open())
+        self.close.assert_not_called()
+
+    def test_recycled_node_invalid_capabilities_and_unavailable_slot_api(self):
+        for code in self.info:
+            with self.subTest(code=code), patch.dict(self.info, {code: b""}):
+                self.assertIsNone(L.ThumbScreen.open())
+        query = self.query
+        def unsupported(fd, op, buf):
+            if op == 0x802C450A:
+                raise OSError("slots unavailable")
+            query(fd, op, buf)
+        self.ioctl.side_effect = unsupported
+        self.assertIsNone(L.ThumbScreen.open())
+        self.assertEqual(self.close.call_args_list, [call(14)]*(len(self.info)+1))
+
+
+class RumbleTests(unittest.TestCase):
+    def setUp(self):
+        pad = pad_state()
+        pad.fd = 10
+        self.path = "/dev/input/event19"
+        self.enterContext(patch.object(L, "_watch", return_value=nullcontext(
+            (None, (self.path, None)))))
+        self.enterContext(patch.object(L, "_Evdev", return_value=pad))
+        self.open = self.enterContext(patch.object(os, "open", return_value=11))
+        self.close = self.enterContext(patch.object(os, "close"))
+        self.node = SimpleNamespace(st_ino=111, st_dev=1)
+        self.stat = self.enterContext(patch.object(os, "fstat", return_value=self.node))
+        self.caps = self.enterContext(patch.object(
+            L, "_get", return_value=(1 << 0x50).to_bytes(16, "little")))
+        self.uploads = []
+        self.events = queue.Queue()
+
+        def ioctl(fd, op, data):
+            if op == 0x40304580:
+                self.uploads.append(bytes(data))
+                struct.pack_into("=h", data, 2, 7)
+
+        def write(fd, data):
+            self.events.put((fd, L._EVENT.unpack(data)))
+            return len(data)
+
+        self.ioctl = self.enterContext(patch.object(L.fcntl, "ioctl", side_effect=ioctl))
+        self.write = self.enterContext(patch.object(os, "write", side_effect=write))
+
+    def expect(self, value):
+        self.assertEqual(self.events.get(timeout=1), (11, (0, 0, 0x15, 7, value)))
+
+    def test_renews_effect_without_reupload_and_expires_without_updates(self):
+        with L.Pad("mock") as pad:
+            self.assertTrue(pad.rumble_available)
+            self.caps.assert_called_once_with(10, 0x35, 16)
+            self.open.assert_called_once_with(self.path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+            self.assertTrue(pad.rumble(65535, 123))
+            self.expect(1)
+            time.sleep(.025)
+            refresh = time.monotonic()
+            pad.rumble(65535, 123)
+            self.expect(1)
+            self.expect(0)
+            self.assertGreaterEqual(time.monotonic() - refresh, .09)
+            self.assertEqual(self.uploads, [
+                struct.pack("=HhHHHHHHHH", 0x50, -1, 0, 0, 0, 100, 0, 0, 0, 0) + bytes(28),
+                struct.pack("=HhHHHHHHHH", 0x50, 7, 0, 0, 0, 100, 0, 0, 65535, 123)
+                + bytes(28)])
+            pad.rumble(0, 765)
+            self.expect(1)
+            self.assertEqual(struct.unpack_from("=h", self.uploads[-1], 2), (7,))
+            pad.rumble(0, 0)
+            self.expect(0)
+            self.assertEqual(pad.read(), bytes(38))
+            pad.rumble(123, 0)
+            self.expect(1)
+        self.expect(0)
+        self.assertFalse(pad.rumble_available)
+        self.ioctl.assert_called_with(11, 0x40044581, 7)
+        self.close.assert_called_once_with(11)
+
+    def test_silent_allocation_allows_a_short_first_pulse(self):
+        # On the Legion the initial allocation can outlast a short pulse.
+        allocated = threading.Event()
+        original = self.ioctl.side_effect
+        now = [1.]
+        def warm_up(fd, op, data):
+            original(fd, op, data)
+            if op == L._EVIOCSFF and len(self.uploads) == 1:
+                now[0] += .35
+                allocated.set()
+        self.ioctl.side_effect = warm_up
+        with patch.object(L, "time", SimpleNamespace(monotonic=lambda: now[0])), L.Pad("mock") as pad:
+            self.assertTrue(allocated.wait(1))
+            self.assertEqual(struct.unpack_from("=HH", self.uploads[0], 16), (0, 0))
+            self.assertTrue(self.events.empty())
+            pad.rumble(20500, 14500)
+            self.expect(1)
+            self.assertEqual(struct.unpack_from("=h", self.uploads[1], 2), (7,))
+            pad.rumble(0, 0)
+            self.expect(0)
+
+    def test_no_feedback_does_not_block_capture(self):
+        self.caps.return_value = bytes(16)
+        with L.Pad("mock") as pad:
+            self.assertFalse(pad.rumble_available)
+            self.assertFalse(pad.rumble(250, 100))
+            self.assertEqual(pad.read(), bytes(38))
+        self.open.assert_not_called()
+        self.caps.return_value = (1 << 0x50).to_bytes(16, "little")
+        self.open.side_effect = PermissionError()
+        with L.Pad("mock") as pad:
+            self.assertFalse(pad.rumble_available)
+            self.assertEqual(pad.read(), bytes(38))
+        self.open.side_effect = None
+        self.stat.side_effect = [self.node, SimpleNamespace(st_ino=112, st_dev=1)]
+        with L.Pad("mock") as pad:
+            self.assertFalse(pad.rumble_available)
+            self.assertEqual(pad.read(), bytes(38))
+        self.close.assert_called_once_with(11)
+        self.write.assert_not_called()
+
+    def test_upload_failure_disables_only_rumble(self):
+        self.ioctl.side_effect = OSError()
+        with L.Pad("mock") as pad:
+            pad.rumble(1, 2)
+            pad._rumble.thread.join(1)
+            self.assertFalse(pad.rumble_available)
+            self.assertFalse(pad.rumble(3, 4))
+            self.assertEqual(pad.read(), bytes(38))
+        self.write.assert_not_called()
+        self.close.assert_called_once_with(11)
+
+    def test_blocked_upload_never_plays_superseded_levels(self):
+        entered, resume = threading.Event(), threading.Event()
+        upload = self.ioctl.side_effect
+
+        def block(*args):
+            entered.set()
+            resume.wait(1)
+            upload(*args)
+
+        self.ioctl.side_effect = block
+        with L.Pad("mock") as pad:
+            pad.rumble(10, 11)
+            self.assertTrue(entered.wait(1))
+            self.assertEqual(pad.read(), bytes(38))
+            pad.rumble(20, 21)
+            pad.rumble(30, 31)
+            resume.set()
+            self.expect(1)
+            self.assertEqual([struct.unpack_from("=HH", u, 16) for u in self.uploads],
+                             [(0, 0), (30, 31)])
+        self.expect(0)
+        self.assertTrue(self.events.empty())
+
+    def test_continuous_changes_do_not_starve_playback_and_stop_wins(self):
+        # Simulate a fresh update 13 ms into every 18 ms driver upload.
+        upload = self.ioctl.side_effect
+        now = 1.0
+
+        def changing(fd, op, data):
+            nonlocal now
+            upload(fd, op, data)
+            if op == 0x40304580 and len(self.uploads) > 1:
+                now += .013
+                pad.rumble(len(self.uploads) if len(self.uploads) < 7 else 0, 0)
+                now += .005
+
+        self.ioctl.side_effect = changing
+        with patch.object(L, "time", SimpleNamespace(monotonic=lambda: now)), L.Pad("mock") as pad:
+            pad.rumble(1, 0)
+            self.expect(1)
+            self.expect(1)
+            self.expect(0)  # Stop received during the sixth upload.
+            self.assertEqual(len(self.uploads), 7)
+        self.expect(0)
+        self.assertTrue(self.events.empty())
+
+    def test_slow_upload_cannot_restart_expired_effect(self):
+        checked = threading.Event()
+
+        def now():
+            if len(self.uploads) > 1:
+                checked.set()
+                return 1.2
+            return 1.0
+
+        with patch.object(L, "time", SimpleNamespace(monotonic=now)), L.Pad("mock") as pad:
+            pad.rumble(100, 200)
+            self.assertTrue(checked.wait(1))
+        self.expect(0)
+        self.assertTrue(self.events.empty())
+
+
 PROFILES = [
     (Profile("go", "Legion Go", "Lenovo Legion Go", True), (0x17EF, 0x6182)),
     (Profile("go2", "Legion Go 2", "Lenovo Legion Go 2", True), (0x17EF, 0x61EB)),
@@ -147,6 +500,25 @@ class GuardTests(unittest.TestCase):
         with patch.object(L.handheld, "detect", return_value=None), patch.object(L, "_bus") as bus:
             self.assertEqual(L.devices(), [])
             bus.assert_not_called()
+
+    def test_bazzite_saved_gamepad_target_is_restored_exactly(self):
+        profile, source = PROFILES[1]
+        for saved in (["ds5-edge","mouse","keyboard"], ["ds5"], ["hori-steam"],
+                      ["keyboard","mouse","ds5-bt"], ["ds5","deck"], ["unknown"]):
+            with self.subTest(targets=saved), \
+                    patch.object(L, "_bus", side_effect=['{"data":[true]}','{"data":[":1.5"]}',OBJ]), \
+                    patch.object(L, "_props", side_effect=[(profile.composite,[HID],0),(profile.composite,[HID])]), \
+                    patch.object(L, "_targets", side_effect=[saved,["xbox-elite","touchpad"]]), \
+                    patch.object(L, "_source_id", return_value=source), \
+                    patch.object(L, "_set_targets") as change, patch.object(L, "_wait_targets"):
+                if saved in (["ds5","deck"], ["unknown"]):
+                    with self.assertRaises(RuntimeError):
+                        L._snapshot(profile)
+                    change.assert_not_called()
+                else:
+                    with L._temporary_targets(profile, L._snapshot(profile)):
+                        pass
+                    change.assert_called_with(":1.5", OBJ, saved)
 
     def test_external_controller_and_wrong_source(self):
         profile, _ = PROFILES[1]

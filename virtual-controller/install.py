@@ -40,8 +40,11 @@ class Session:
 
 @contextmanager
 def session(host):
+    # Preserve the SteamOS default. A Bazzite receiver can use a different
+    # login, which is only ever passed as part of the SSH target.
+    login, name = _target(host)
     with tempfile.TemporaryDirectory(prefix="cvc-", dir="/tmp") as private:
-        box = Session("deck@" + host, str(Path(private) / "ssh"))
+        box = Session(login + "@" + name, str(Path(private) / "ssh"))
         print("Connecting to", box.target, flush=True)
         print("On first connection, verify the Steam Machine's host key fingerprint before accepting.",
               flush=True)
@@ -89,20 +92,31 @@ def fingerprint(path):
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
 
 sender = sys.argv[1] == "sender"
-require(pwd.getpwuid(os.getuid()).pw_name == "deck", "Run as the SteamOS deck user.")
+user = pwd.getpwuid(os.getuid())
+require(account_supported(user),
+        "Run as the signed-in SteamOS or Bazzite user, without sudo.")
+home = Path(user.pw_dir)
+require(home.is_absolute() and not home.is_symlink() and
+        home.resolve(strict=True) == Path.cwd() == Path.home().resolve(strict=True)
+        and home.stat().st_uid == user.pw_uid, "Run from the signed-in user's own home directory.")
+for folder in (".local", ".local/opt", ".local/opt/couchside", ".local/opt/couchside/wifi-pad",
+               ".config", ".config/couchside", ".config/couchside/wifi-pad"):
+    require(not Path(folder).is_symlink(), "Unexpected link in the controller installation.")
 require(sys.version_info >= (3, 11) and ssl.OPENSSL_VERSION_INFO[0] >= 3,
         "Python 3.11+ with OpenSSL 3 is required.")
 require(Path(".local/opt/couchside/couchsided.py").is_file(), "Install Couchside first.")
-for command in ("tar", "openssl", "ip") + (
-        ("steamos-add-to-steam", "busctl", "pgrep") if sender else
-        ("systemctl", "sudo", "udevadm", "dd")):
+for command in ("tar", "openssl", "ip", "systemctl") + (
+        ("busctl", "pgrep") if sender else
+        ("sudo", "udevadm", "dd")):
     require(shutil.which(command), "Missing command: " + command)
 require(subprocess.check_output(["openssl", "version"]).startswith(b"OpenSSL 3."),
         "OpenSSL 3 is required.")
 model = ""
 if sender:
+    require(shutil.which("steamos-add-to-steam") or shutil.which("steam"),
+            "Install the native Steam client on the handheld for shortcut setup.")
     profile = detect()
-    require(profile, "Unsupported handheld. Check the sender and its SteamOS hardware ID.")
+    require(profile, "Unsupported handheld. Check the sender's hardware ID.")
     model = profile.name
     try:
         import gi
@@ -111,13 +125,17 @@ if sender:
         gi.require_foreign("cairo")
         from gi.repository import Gtk
     except (ImportError, ValueError):
-        raise SystemExit("Install SteamOS GTK 3, PyGObject and Cairo first.")
+        raise SystemExit("Install GTK 3, PyGObject and Cairo first.")
     require(subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "steam"],
                            stdout=subprocess.DEVNULL).returncode == 0, "Start Steam on the handheld.")
     if profile.key != "deck":
+        hint = ("This handheld needs InputPlumber. Use Bazzite Deck 44 or later with InputPlumber running."
+                if system_id() == "bazzite" else "Start InputPlumber on the handheld.")
         require(subprocess.run(["systemctl", "is-active", "--quiet", "inputplumber.service"]
-                               ).returncode == 0, "Start InputPlumber on the handheld.")
+                               ).returncode == 0, hint)
 else:
+    if system_id() == "bazzite":
+        require(shutil.which("systemd-run"), "Missing systemd-run to check Bazzite receiver permissions.")
     require(Path("/dev/uhid").is_char_device(), "The Steam Machine needs /dev/uhid.")
     require(subprocess.run(["systemctl", "--user", "show-environment"],
                            stdout=subprocess.DEVNULL).returncode == 0,
@@ -132,13 +150,13 @@ key = config / "private.key"
 require(cert.is_file() == key.is_file(), "Incomplete controller identity. Restore the original pair.")
 if cert.is_file():
     ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_cert_chain(cert, key, password="")
-print(json.dumps(dict(model=model, identity=fingerprint(cert), pin=fingerprint(config/"peer.pem"),
+print(json.dumps(dict(model=model, system=system_id(), identity=fingerprint(cert), pin=fingerprint(config/"peer.pem"),
                       boot=fingerprint(Path("/proc/sys/kernel/random/boot_id")))))
 """
 
 
 def preflight(host, sender):
-    source = (HERE/"py_modules/handheld.py").read_bytes() if sender else b""
+    source = (HERE/"py_modules/handheld.py").read_bytes()
     role = "sender" if sender else "receiver"
     return json.loads(remote(host, "/usr/bin/python3 -IB - " + role, source + _CHECK.encode()))
 
@@ -148,7 +166,9 @@ def bundle():
     with tarfile.open(fileobj=content, mode="w", format=tarfile.GNU_FORMAT) as tar:
         for name in ("pad.py", "probe.py", "Wi-Fi Pad", SERVICE, "enable-receiver.sh",
                      "phone_setup.py", "py_modules/standard.py", "tests/test_standard.py",
-                     "tests/test_phone_setup.py",
+                     "tests/test_phone_setup.py", "py_modules/artwork.py", "tests/test_artwork.py",
+                     "controller-portrait.png", "controller-landscape.png", "controller-hero.png",
+                     "controller-logo.png", "controller-icon.png",
                      "disable-receiver.sh", "install.py", "LICENSE", "NOTICE", "README.md",
                      "tests/test_launcher.py", "tests/test_receiver_setup.py", "py_modules/sc2.py",
                      "py_modules/handheld.py", "py_modules/deck.py",
@@ -227,6 +247,9 @@ def endpoints(sender, receiver, radio_path):
 
 def setup(sender, receiver, hostname, sender_info):
     box = preflight(receiver, False)
+    platforms = {"steamos": "SteamOS", "bazzite": "Bazzite"}
+    print("Handheld", platforms.get(sender_info.get("system"), "Linux"),
+          "→ Receiver", platforms.get(box.get("system"), "Linux"))
     if sender_info["boot"] and sender_info["boot"] == box["boot"]:
         raise RuntimeError("Choose a separate Steam Machine.")
     if sender_info["pin"] and sender_info["pin"] != box["identity"]:
@@ -243,21 +266,7 @@ def setup(sender, receiver, hostname, sender_info):
     for device in (sender, receiver):
         remote(device, f'cd {CONF}; test ! -d output; tmp=$(mktemp .output.XXXXXX); cat > "$tmp"; mv "$tmp" output', b"steam")
     remote(sender, f"cd {CONF}; cat > host.new; mv host.new host", (hostname + "\n").encode())
-    remote(sender, f"""mkdir -p .local/share/applications
-cat > .local/share/applications/couchside-virtual-controller.desktop <<EOF
-[Desktop Entry]
-Type=Application
-Name=Couchside Virtual Controller
-Comment=Use this handheld as a Steam Controller over Wi-Fi or Bluetooth (Beta)
-Exec="$HOME/{BASE}/Wi-Fi Pad"
-Terminal=false
-Categories=Game;Utility;
-EOF
-if ! grep -aFq 'wifi-pad/Wi-Fi Pad' .steam/steam/userdata/*/config/shortcuts.vdf 2>/dev/null &&
-   ! grep -aFq 'couchside-virtual-controller.desktop' .steam/steam/userdata/*/config/shortcuts.vdf 2>/dev/null &&
-   ! grep -aFq 'Couchside Virtual Controller' .steam/steam/userdata/*/config/shortcuts.vdf 2>/dev/null; then
-    steamos-add-to-steam "$HOME/.local/share/applications/couchside-virtual-controller.desktop"
-fi""")
+    remote(sender, f"/usr/bin/python3 -IB {BASE}/phone_setup.py --shortcut")
     active = remote(receiver, f"systemctl --user is-active {SERVICE} || true").strip() == b"active"
     script = f"~/{BASE}/enable-receiver.sh" + (" --restart" if active else "")
     if not isinstance(receiver, Session):
@@ -269,8 +278,8 @@ fi""")
         print("The receiver is running. Restarting it disconnects any current controller.")
         prompt = "Restart the receiver now to use the updated files? [y/N] "
     else:
-        print("The Steam Machine may ask for sudo to grant persistent /dev/uhid access to deck.")
-        print("Any program running as deck could create virtual input devices. The receiver starts at login.")
+        print("The receiver may ask for sudo to grant persistent /dev/uhid access to its signed-in user.")
+        print("Any program running as that user could create virtual input devices. The receiver starts at login.")
         prompt = "Grant access and enable the receiver now? [y/N] "
     try:
         agree = input(prompt).strip().lower() in ("y", "yes")
@@ -296,21 +305,35 @@ def _hostname(value):
                     for label in value.split(".")))
 
 
+def _target(value):
+    user, sep, host = value.rpartition("@")
+    if not sep:
+        user = "deck"
+    if (not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,31}", user)
+            or user.lower() == "root" or not _hostname(host)):
+        raise ValueError("Use [USER@]HOST with a normal account and a LAN hostname or IPv4 address.")
+    return user, host
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("sender", nargs="?", help="SSH alias for the SteamOS handheld")
+    p.add_argument("sender", nargs="?", help="SSH alias for the SteamOS or Bazzite handheld")
     p.add_argument("receiver", nargs="?", help="SSH alias for Steam Machine")
     p.add_argument("--host", help="receiver DNS name or IPv4 address on LAN")
-    p.add_argument("--local-handheld", metavar="HOST",
-                   help="run on the handheld and connect to deck@HOST over verified OpenSSH")
+    p.add_argument("--local-handheld", metavar="[USER@]HOST",
+                   help="connect over verified OpenSSH using the receiver's login (default deck)")
     args = p.parse_args(argv)
     if args.local_handheld is not None:
-        if args.sender or args.receiver or args.host or not _hostname(args.local_handheld):
-            p.error("Use --local-handheld with just the Steam Machine hostname or IPv4 address")
+        if args.sender or args.receiver or args.host:
+            p.error("Use --local-handheld [USER@]HOST on its own")
+        try:
+            _, hostname = _target(args.local_handheld)
+        except ValueError as exc:
+            p.error(str(exc))
         info = preflight(LOCAL, True)
         print("Detected", info["model"])
         with session(args.local_handheld) as receiver:
-            setup(LOCAL, receiver, args.local_handheld, info)
+            setup(LOCAL, receiver, hostname, info)
         return
     if not all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9.@_-]*", name or "")
                for name in (args.sender, args.receiver)):

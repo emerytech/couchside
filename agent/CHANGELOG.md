@@ -18,6 +18,14 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.145
+
+- **Virtual Controller (Beta)** now detects SteamOS and Bazzite separately. Use a handheld to play on your living-room PC, even when the two devices run different systems. Bazzite support is experimental.
+- **Set up in Game Mode.** Update both agents and use Couchside 2.9.88 or later on your phone. Pair both devices securely and open **Actions → Virtual Controller**. Select both devices. If you already use the beta, disconnect and close the handheld launcher. Tap **Check both devices → Disable receiver** to stop the old version and keep your pairings. Then tap **Check both devices → Enable controller**.
+- On supported Bazzite PCs, Couchside loads the driver for Steam Controller 2 and checks access automatically. If that mode is unavailable, the app offers a standard gamepad when supported. Keyboard and shortcut access is optional and can be revoked separately.
+- The handheld now has two corner touchpads, adjustable wireless rumble, a screen sleep option and updated Steam library artwork. Available controls depend on your hardware and controller mode. Tap the sleeping screen to wake it.
+- Local network connections prefer Ethernet where available and can fall back to Wi-Fi. Setup verifies the paired connection before you start playing.
+
 ## 2.9.144
 
 - **Virtual Controller (Beta)** can now be set up from a compatible Couchside phone app. Update Couchside on both SteamOS devices, pair them securely with your phone, then open **Actions → Virtual Controller**. Select your handheld and Steam Machine and check the suggested controller type before enabling it. No Desktop Mode, terminal or SSH is needed for this setup.

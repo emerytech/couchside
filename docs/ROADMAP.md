@@ -16,7 +16,8 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 
 ## 🔨 In Progress
 
-### SteamOS Virtual Controller (Beta)
+### SteamOS and Bazzite Virtual Controller (Beta)
+- App 2.9.88 and agent 2.9.145 add Bazzite detection, automatic UHID driver setup on compatible receivers, connection verification and per-handheld keyboard access. A SteamOS Legion Go 2 and Bazzite Deck 44 PC passed a temporary neutral-input test with Steam’s Triton controller profile. Bazzite handheld capture and cold-boot behavior still need hardware checks.
 - P2, medium risk. Phone setup targets the next app build and Linux agent 2.9.144 on both devices. Actions and Setup use secure Couchside pairings to install the signed add-on, exchange public certificates, manage the receiver and open the handheld's non-Steam shortcut. Existing user-session access selects Steam Controller 2 or a standard gamepad. The 2.9.143 command remains available.
 - Before publishing, check a fresh pair from Game Mode, first shortcut launch, receiver restart and disable, and controller recognition and recovery on both output types. Demo taps and simulated Steam/systemd checks do not cover physical input.
 - Legion Go 2 capture and Steam Machine recognition have been exercised. Repeat the full setup, recovery and removal flow on hardware before promoting to stable. Original Go, Go S, Ally, Ally X and both Steam Deck models still need physical checks.

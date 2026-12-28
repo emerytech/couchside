@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Opt-in gamepad-only output using the existing Couchside uinput permission."""
+"""Separate gamepad and opt-in keyboard outputs using Couchside's uinput permission."""
 from contextlib import suppress
 import errno
 import fcntl
@@ -97,3 +97,91 @@ class Controller:
         finally:
             os.close(self._fd)
             self._fd = None
+
+
+def _tap_keys():
+    """Wire characters to Linux keycodes. Only US shifted characters use Shift."""
+    taps = {
+        8: (14,), 9: (15,), 13: (28,), 27: (1,),  # Backspace, Tab, Enter, Esc
+        28: (105,), 29: (106,), 30: (103,), 31: (108,),  # Left, right, up, down
+        32: (57,),  # Space
+    }
+    for start, plain, shifted in (
+        (2, "1234567890-=", "!@#$%^&*()_+"),
+        (16, "qwertyuiop[]", "QWERTYUIOP{}"),
+        (30, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
+        (43, "\\zxcvbnm,./", "|ZXCVBNM<>?"),
+    ):
+        for key, (lower, upper) in enumerate(zip(plain, shifted, strict=True), start):
+            taps[ord(lower)] = (key,)
+            taps[ord(upper)] = (42, key)
+    return taps
+
+
+_TAP_KEYS = _tap_keys()
+# SteamOS udev requires the complete 1..31 range to classify a keyboard.
+# Advertise Left Ctrl (29) only for enumeration. It has no wire mapping.
+_KEYBOARD_CODES = sorted({key for keys in _TAP_KEYS.values() for key in keys} | {29})
+
+
+class Keyboard:
+    """A separate, session-scoped keyboard accepting only complete key taps."""
+
+    def __init__(self, allowed=None):
+        self._allowed = allowed
+        self._fd = None
+
+    def _write(self, data):
+        if os.write(self._fd, data) != len(data):
+            raise OSError(errno.EIO, "Incomplete uinput keyboard write")
+
+    def __enter__(self):
+        if self._fd is not None:
+            raise RuntimeError("Keyboard already open")
+        self._fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            fcntl.ioctl(self._fd, _SET_EVBIT, _KEY)
+            for key in _KEYBOARD_CODES:
+                fcntl.ioctl(self._fd, _SET_KEYBIT, key)
+            self._write(struct.pack("=80sHHHHI1024x", b"Couchside Controller Keyboard",
+                                    3, 0x045E, 0x028A, 0x0111, 0))
+            fcntl.ioctl(self._fd, _CREATE)
+        except BaseException:
+            os.close(self._fd)
+            self._fd = None
+            raise
+        return self
+
+    def tap(self, code: int):
+        if type(code) is not int or code not in _TAP_KEYS:
+            raise ValueError("Unsupported keyboard tap")
+        if self._fd is None:
+            raise RuntimeError("Keyboard closed")
+        if self._allowed is not None and not self._allowed():
+            self._close()
+            raise RuntimeError("Keyboard permission revoked")
+        keys = _TAP_KEYS[code]
+        sync = _EVENT.pack(0, 0, 0, 0, 0)
+        down = b"".join(_EVENT.pack(0, 0, _KEY, k, 1) for k in keys) + sync
+        up = b"".join(_EVENT.pack(0, 0, _KEY, k, 0) for k in reversed(keys)) + sync
+        try:
+            # Submit the entire tap together, with distinct press and release frames.
+            self._write(down + up)
+        except BaseException:
+            # A short write may already have asserted Shift or the base key.
+            # Retry only releases, retiring the device if they cannot be sent.
+            try:
+                self._write(up)
+            except OSError:
+                self._close()
+            raise
+
+    def _close(self):
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            with suppress(OSError):
+                fcntl.ioctl(fd, _DESTROY)
+            os.close(fd)
+
+    def __exit__(self, *exc):
+        self._close()

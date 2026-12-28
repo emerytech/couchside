@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 APP_NAME = "couchside-agent"
-VERSION = "2.9.144"
+VERSION = "2.9.145"
 UID = os.getuid()
 XDG_RUNTIME_DIR = "/run/user/%d" % UID
 
@@ -12192,6 +12192,8 @@ _VC_UNIT = "couchside-wifi-pad.service"
 _VC_LOCK = threading.Lock()
 _VC_FILES = ("pad.py", "phone_setup.py", "Wi-Fi Pad", _VC_UNIT,
              "LICENSE", "NOTICE", "README.md", "enable-receiver.sh", "disable-receiver.sh",
+             "controller-portrait.png", "controller-landscape.png", "controller-hero.png",
+             "controller-logo.png", "controller-icon.png", "py_modules/artwork.py",
              "py_modules/bluetooth_link.py", "py_modules/deck.py", "py_modules/handheld.py",
              "py_modules/launcher.py", "py_modules/legion.py", "py_modules/link.py",
              "py_modules/routes.py", "py_modules/sc2.py", "py_modules/standard.py")
@@ -12202,6 +12204,55 @@ _VC_KEYS = ("MCowBQYDK2VwAyEA+9aBnheHC7N3J9JNfkP2PoBf89SCkBxmqlZ/2lrcwGA=",
 
 class _ControllerError(Exception):
     """Only user-facing, non-sensitive text can be returned to the phone."""
+
+
+def _vc_os():
+    # The optional package is not installed yet. Keep these checks aligned
+    # with virtual-controller/py_modules/handheld.py.
+    import platform
+    try:
+        name = platform.freedesktop_os_release().get("ID", "").lower()
+    except (OSError, ValueError, AttributeError):
+        return "linux"
+    return name if name in ("bazzite", "steamos") else "linux"
+
+
+def _vc_setup_issues(model, system):
+    """Report role-specific blockers before staging anything. No input capture."""
+    issues = {}
+    def missing(*names):
+        return [name for name in names if not shutil.which(name, path="/usr/bin:/bin")]
+    common = missing("ip", "openssl", "systemctl")
+    if common:
+        hint = "Update the system and check for " + ", ".join(common) + "."
+        return {"receiver": hint, "sender": hint}
+    if missing("systemd-run"):
+        issues["receiver"] = "The receiver needs systemd-run. Update the system and retry."
+    if not model:
+        return issues
+    if len(missing("steam", "steamos-add-to-steam")) == 2:
+        issues["sender"] = "Install native Steam and sign in on the handheld."
+    elif missing("pgrep", "busctl"):
+        issues["sender"] = "The handheld needs pgrep and busctl. Update the system and retry."
+    else:
+        def ready(*args):
+            try:
+                return subprocess.run(args, timeout=3, env=_vc_env(), stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                return False
+        if not ready("/usr/bin/pgrep", "-u", str(UID), "-x", "steam"):
+            issues["sender"] = "Start Steam on the handheld and check again."
+        elif not model.startswith("Steam Deck") and not ready(
+                "/usr/bin/systemctl", "is-active", "--quiet", "inputplumber.service"):
+            issues["sender"] = ("Use an updated Bazzite-Deck image with InputPlumber active. "
+                                "Older HHD-only setups cannot send controls." if system == "bazzite"
+                                else "Start InputPlumber on the handheld and check again.")
+        elif not ready("/usr/bin/python3", "-IB", "-c",
+                       "import gi,cairo;gi.require_version('Gtk','3.0');gi.require_foreign('cairo');"
+                       "from gi.repository import Gtk"):
+            issues["sender"] = "The handheld needs GTK 3, PyGObject and Cairo. Check the system image."
+    return issues
 
 
 def _vc_model(dmi="/sys/class/dmi/id"):
@@ -12240,9 +12291,10 @@ def can(path, flags):
         return stat.S_ISCHR(os.lstat(path).st_mode) and os.access(path, flags)
     except OSError:
         return False
+keys = can('/dev/uinput', os.W_OK)
 if can('/dev/uhid', os.R_OK | os.W_OK):
-    print('steam')
-elif can('/dev/uinput', os.W_OK):
+    print('both' if keys else 'steam')
+elif keys:
     print('standard')
 """
     result = subprocess.run(
@@ -12250,9 +12302,10 @@ elif can('/dev/uinput', os.W_OK):
          "/usr/bin/python3", "-IB", "-c", probe], env=_vc_env(), timeout=5,
         stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if result.returncode:
-        raise _ControllerError("Sign in to SteamOS and check the device again.")
+        raise _ControllerError("Sign in to the gaming account and check the device again.")
     mode = result.stdout.strip()
-    return mode if mode in ("steam", "standard") else None
+    return ({"both": "steam", "steam": "steam", "standard": "standard"}.get(mode),
+            mode in ("both", "standard"))
 
 
 def _vc_active():
@@ -12260,6 +12313,118 @@ def _vc_active():
         ["/usr/bin/systemctl", "--user", "is-active", "--quiet", _VC_UNIT],
         env=_vc_env(), timeout=3, stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def _vc_saved_backend(config):
+    """Distinguish a saved standard receiver from newly available Steam output."""
+    try:
+        path = config / "output"
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_size > 9:
+            return None
+        with path.open("rb") as f:
+            mode = f.read(10)
+        if mode in (b"standard", b"standard\n"):
+            return "standard"
+        if mode in (b"steam", b"steam\n"):
+            return "steam"
+    except OSError:
+        pass
+    return None
+
+
+def _vc_can_load_uhid():
+    """Bazzite creates a static node before udev sees the real device.
+
+    Only request a missing driver when the OS already supplies active-seat
+    access. Never change an ACL, install rules, or override a loaded driver.
+    """
+    if _vc_os() != "bazzite" or os.path.lexists("/sys/class/misc/uhid"):
+        return False
+    rule = "/udev/rules.d/60-sunshine-ublue.rules"
+    if any(os.path.lexists(prefix + rule) for prefix in ("/etc", "/run", "/usr/local/lib")):
+        return False
+    # Boot is already managed, or the administrator masked the boot file.
+    # Leave that decision to systemd. This path is for agent-only upgrades.
+    if any(os.path.lexists(prefix + "/modules-load.d/couchside-uhid.conf")
+           for prefix in ("/etc", "/run", "/usr/local/lib", "/usr/lib")):
+        return False
+    try:
+        path = "/usr/lib" + rule
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            return False
+        with open(path, "rb") as f:
+            if b'KERNEL=="uhid", TAG+="uaccess"' not in f.read(16384).splitlines():
+                return False
+    except OSError:
+        return False
+    if not (os.access("/usr/bin/modprobe", os.X_OK) and os.access("/usr/bin/sudo", os.X_OK)):
+        return False
+    # An administrator can mask a module or replace it with an install hook.
+    # Require an ordinary kernel driver in the non-privileged dry run.
+    try:
+        probe = subprocess.run(
+            ["/usr/bin/modprobe", "--use-blacklist", "--dry-run", "--verbose", "uhid"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=2,
+            cwd="/", env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if probe.returncode or not re.fullmatch(
+            rb"insmod /(?:usr/)?lib/modules/[^/\s]+/kernel/drivers/hid/uhid\.ko(?:\.(?:xz|zst|gz))?",
+            probe.stdout.strip()):
+        return False
+    return _sudo_nopasswd_allows("/usr/bin/modprobe --use-blacklist uhid")
+
+
+def _vc_load_uhid():
+    # The full installer handles future boots. Older installations can enable
+    # the driver now only with an existing noninteractive grant. Ignore cached
+    # credentials, respect modprobe policy and never accept any caller arguments.
+    if not _vc_can_load_uhid():
+        raise _ControllerError("Automatic Steam Controller 2 setup is unavailable. Check the receiver again.")
+    result = subprocess.run(
+        ["/usr/bin/sudo", "-n", "-k", "/usr/bin/modprobe", "--use-blacklist", "uhid"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        cwd="/", env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=4)
+    if result.returncode != 0:
+        raise _ControllerError("Bazzite could not load the Steam Controller 2 driver.")
+
+
+def _vc_enable_steam(autostart):
+    if _vc_os() != "bazzite":
+        raise _ControllerError("Automatic driver setup is only available on Bazzite.")
+    if autostart or _vc_active():
+        raise _ControllerError("Disable the receiver before changing controller mode.")
+    if _vc_backend()[0] != "steam":
+        _vc_load_uhid()
+        # udev grants the active seat asynchronously. Check in the receiving
+        # user manager, which can have different credentials than this agent.
+        for delay in (.10, .25, .55, 1.0):
+            time.sleep(delay)
+            if _vc_backend()[0] == "steam":
+                break
+        else:
+            raise _ControllerError("Bazzite did not grant Steam Controller 2 access to the gaming session.")
+    return {"ok": True}
+
+
+def _vc_restore_steam():
+    """Cover older agent-only updates that lack the installer's boot file."""
+    try:
+        if _vc_os() != "bazzite" or os.path.lexists("/sys/class/misc/uhid"):
+            return
+        home = _vc_home()
+        config = home / ".config/couchside/wifi-pad"
+        unit = home / ".config/systemd/user" / _VC_UNIT
+        enabled = unit.parent / "default.target.wants" / _VC_UNIT
+        if (enabled.is_symlink() and not unit.is_symlink() and enabled.samefile(unit)
+                and not config.is_symlink() and _vc_saved_backend(config) == "steam"
+                and (config / "peer.pem").is_file()):
+            _vc_load_uhid()
+    except (_ControllerError, OSError, subprocess.SubprocessError):
+        # Login may precede a user session. The app rechecks before pairing.
+        return
 
 
 def _vc_fetch(folder, name, limit):
@@ -12376,20 +12541,31 @@ def _vc_card(card):
 def _vc_valid(req):
     if not isinstance(req, dict):
         return False
-    if req.get("action") in ("open", "stop"):
+    if req.get("action") in ("open", "stop", "verify", "disable-keyboard", "enable-steam"):
         return set(req) == {"action"}
     if req.get("role") not in ("receiver", "handheld"):
         return False
     if req.get("action") == "prepare":
         return set(req) == {"action", "role"}
-    return (req.get("action") == "pair" and set(req) == {"action", "role", "backend", "peer"}
+    fields = {"action", "role", "backend", "peer"}
+    if req["role"] == "receiver" and req.get("keyboard") is True:
+        fields.add("keyboard")
+    return (req.get("action") == "pair" and set(req) == fields
             and req["backend"] in ("steam", "standard") and _vc_card(req["peer"]))
 
 
 def _vc_shortcut(home):
     # A renamed tile is fine. Never match a display name or a partial path.
-    allowed = {str(home / ".local/opt/couchside/wifi-pad/Wi-Fi Pad"),
-               str(home / ".local/share/applications/couchside-virtual-controller.desktop")}
+    from pathlib import Path
+    roots = {home}
+    if home.parent in (Path("/home"), Path("/var/home")):
+        try:
+            if not home.is_symlink() and Path("/home").samefile("/var/home"):
+                roots.update((Path("/home") / home.name, Path("/var/home") / home.name))
+        except OSError:
+            pass
+    allowed = {str(root / target) for root in roots for target in (
+        ".local/opt/couchside/wifi-pad/Wi-Fi Pad", ".local/share/applications/couchside-virtual-controller.desktop")}
     for path in (home / ".steam/steam/userdata").glob("*/config/shortcuts.vdf"):
         try:
             if path.is_symlink() or not path.is_file():
@@ -12415,6 +12591,17 @@ def _vc_open(home):
     if not appid:
         raise _ControllerError("Finish adding Virtual Controller in Steam, then tap Open again. "
                                "If it's still missing after 30 seconds, run Enable controller again with Steam open.")
+    # Steam assigns the real shortcut ID asynchronously. Refresh missing art
+    # on first open, after a confirmed registration and before launching it.
+    # Only run the installed helper, never a command from the shortcut itself.
+    art = home / ".local/opt/couchside/wifi-pad/py_modules/artwork.py"
+    if art.is_file() and not art.is_symlink():
+        try:
+            subprocess.run(["/usr/bin/python3", "-IB", str(art)], env=_vc_env(),
+                           timeout=3, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            pass  # Artwork is optional, especially on older installations.
     # As with the screensaver, the first launch can land on the Steam page.
     stamp = home / ".config/couchside/wifi-pad/shortcut-requested"
     _ss_fire(_ss_gameid(appid))
@@ -12441,6 +12628,8 @@ def _vc_setup(base, req):
         if isinstance(error, str) and 0 < len(error) <= 300 and error.isprintable() and "-----" not in error:
             raise _ControllerError(error)
     if isinstance(reply, dict) and reply.get("ok") is True:
+        if req["action"] == "verify":
+            return {"ok": True}
         if req["action"] == "prepare" and _vc_card(reply.get("card")):
             if req["role"] == "receiver" and not reply["card"]["routes"]:
                 raise _ControllerError("No private LAN address found. Check the Steam Machine's connection.")
@@ -12450,6 +12639,10 @@ def _vc_setup(base, req):
                 raise _ControllerError("Could not add the shortcut. Start Steam on the handheld and retry setup.")
             return {"ok": True}
         if req["action"] in ("stop", "pair") and reply.get("active") is (req["action"] == "pair"):
+            if req.get("keyboard") is True:
+                if reply.get("keyboard") is not True:
+                    raise _ControllerError("Keyboard access was not confirmed. Check both devices.")
+                return {"ok": True, "active": True, "keyboard": True}
             return {"ok": True, "active": reply["active"]}
     raise _ControllerError("Unexpected controller setup response. Check both devices and retry.")
 
@@ -12457,11 +12650,45 @@ def _vc_setup(base, req):
 def _vc_home():
     from pathlib import Path
     import pwd
-    if not sys.platform.startswith("linux") or not UID or os.geteuid() != UID or _agent_user() != "deck":
-        raise _ControllerError("Use Couchside under the signed-in SteamOS deck account.")
+    if not sys.platform.startswith("linux") or not UID or os.geteuid() != UID or os.getuid() != UID:
+        raise _ControllerError("Run Couchside as the signed-in gaming account.")
+    try:
+        account = pwd.getpwuid(UID)
+    except KeyError:
+        raise _ControllerError("Could not identify the signed-in account.") from None
+    name = account.pw_name
+    if name != "deck" and not (
+            _vc_os() == "bazzite" and UID >= 1000 and UID != 65534 and name != "root"
+            and re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,31}", name)
+            and account.pw_dir in ("/home/" + name, "/var/home/" + name)):
+        raise _ControllerError("Use the SteamOS deck account or your signed-in Bazzite gaming account.")
     if sys.version_info < (3, 11) or ssl.OPENSSL_VERSION_INFO[0] < 3:
-        raise _ControllerError("Update SteamOS on this device before enabling Virtual Controller.")
-    return Path(pwd.getpwuid(UID).pw_dir)
+        raise _ControllerError("Virtual Controller needs Python 3.11 and OpenSSL 3. Update this device.")
+    home = Path(account.pw_dir)
+    if not home.is_absolute() or home.is_symlink() or not home.is_dir() or home.stat().st_uid != UID:
+        raise _ControllerError("Check the gaming account’s home folder and ownership.")
+    return home.resolve(strict=True)
+
+
+def _vc_revoke_keyboard(config):
+    # A legacy receiver may have a grant from the CLI but no phone helper.
+    # Use the helper's directory lock and remove only the grant, even offline.
+    try:
+        fd = os.open(config, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            info = os.stat("keyboard-peer", dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_uid != os.geteuid() or info.st_size > 65):
+            raise _ControllerError("Check the keyboard permission file on the receiver.")
+        os.unlink("keyboard-peer", dir_fd=fd)
+    finally:
+        os.close(fd)
 
 
 def _vc_action(req):
@@ -12471,24 +12698,53 @@ def _vc_action(req):
     if any(p.is_symlink() for p in (base, base.parent, base.parent.parent, home / ".local",
                                     base / "py_modules", home / ".config", config.parent, config)):
         raise _ControllerError("Unexpected link in the controller folders.")
+    autostart = (home / ".config/systemd/user/default.target.wants" / _VC_UNIT).is_symlink()
     if req is None:
-        return {"ok": True, "model": _vc_model(), "backend": _vc_backend(),
-                "autostart": (home / ".config/systemd/user/default.target.wants" / _VC_UNIT).is_symlink(),
-                "active": _vc_active(), "installed": (base / "phone_setup.py").is_file(),
+        model, system = _vc_model(), _vc_os()
+        issues = _vc_setup_issues(model, system)
+        backend, keys = None, False
+        if "receiver" not in issues:
+            try:
+                backend, keys = _vc_backend()
+            except (_ControllerError, OSError, subprocess.SubprocessError):
+                issues["receiver"] = "Sign in to the receiver’s gaming account and check again."
+        try:
+            active = _vc_active()
+        except (OSError, subprocess.SubprocessError):
+            active = False
+            issues.setdefault("receiver", "Sign in to the receiver’s gaming account and check again.")
+        grant = config / "keyboard-peer"
+        return {"ok": True, "model": model, "os": system, "backend": backend,
+                "savedBackend": _vc_saved_backend(config),
+                "canEnableSteam": ("receiver" not in issues and backend != "steam" and _vc_can_load_uhid()),
+                "setupIssues": issues, "canVerify": True,
+                "canKeyboard": True, "keyboardAccess": keys,
+                "keyboardEnabled": not grant.is_symlink() and grant.is_file(),
+                "autostart": autostart,
+                "active": active, "installed": (base / "phone_setup.py").is_file(),
                 "paired": (config / "peer.pem").is_file()}
+    if req["action"] == "enable-steam":
+        return _vc_enable_steam(autostart)
+    if req["action"] == "disable-keyboard":
+        _vc_revoke_keyboard(config)
+        return {"ok": True, "keyboard": False}
     if req["action"] == "stop":
         return _vc_setup(base, req)
     if req.get("role") == "receiver":
-        backend = _vc_backend()
+        backend, keys = _vc_backend()
+        if req.get("keyboard") and not keys:
+            raise _ControllerError("Keyboard access changed. Check both devices again.")
         if not backend or req.get("backend", backend) != backend:
             raise _ControllerError("Available controller mode changed. Check both devices again.")
         if req["action"] == "prepare":
             req = dict(req, backend=backend)
     elif not _vc_model():
-        raise _ControllerError("Choose a supported SteamOS handheld.")
-    if req["action"] == "open":
+        raise _ControllerError("Choose a supported SteamOS or Bazzite handheld.")
+    if req["action"] in ("open", "verify"):
         if not (config / "peer.pem").is_file() or not (config / "host").is_file():
-            raise _ControllerError("Enable Virtual Controller before opening the handheld launcher.")
+            raise _ControllerError("Enable Virtual Controller before connecting the handheld.")
+        if req["action"] == "verify":
+            return _vc_setup(base, req)
         return _vc_open(home)
     if req["action"] == "prepare":
         _vc_stage(base)
@@ -12505,7 +12761,7 @@ def _vc_request(req):
     except _ControllerError as exc:
         return {"ok": False, "error": str(exc)}
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
-        return {"ok": False, "error": "Check the SteamOS session and controller installation, then retry."}
+        return {"ok": False, "error": "Check the gaming session and controller installation, then retry."}
     finally:
         if req is not None:
             _VC_LOCK.release()
@@ -30381,7 +30637,7 @@ class Handler(BaseHTTPRequestHandler):
                 send(400, {"ok": False, "error": "Invalid controller request."})
                 return
         if self.mock:
-            send(200, {"ok": False, "error": "Controller setup needs SteamOS."})
+            send(200, {"ok": False, "error": "Controller setup needs SteamOS or Bazzite."})
             return
         send(200, _vc_request(req))
 
@@ -35009,6 +35265,8 @@ def main():
     # comes back the way the user left it instead of the firmware default. Real
     # hardware only; waits for the OS/Steam to finish its own LED init first.
     if not args.mock:
+        threading.Thread(target=_vc_restore_steam,
+                         daemon=True, name="vc-restore").start()
         threading.Thread(target=_led_restore_worker,
                          daemon=True, name="led-restore").start()
         # Same for OpenRGB devices, when an OpenRGB server is present.

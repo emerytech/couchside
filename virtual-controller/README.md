@@ -1,10 +1,12 @@
-# Couchside Virtual Controller (Beta) for SteamOS
+# Couchside Virtual Controller (Beta) for SteamOS and Bazzite
 
-Use a SteamOS handheld as a Steam Controller 2 or standard gamepad on a Steam Machine over the LAN or a direct Bluetooth connection. This optional SteamOS add-on runs alongside Couchside. Couchside discovers the handheld shortcut on its existing Launch tab. There is no Decky dependency or video stream.
+Use a handheld as a Steam Controller 2 or standard gamepad on a Steam Machine or living-room PC over your home network or Bluetooth. The Couchside add-on checks each device independently, so you can mix SteamOS and Bazzite. Launch the handheld shortcut from Steam or Couchside’s Launch tab. No Decky installation or video stream is required.
+
+Bazzite support is experimental. A SteamOS Legion Go 2 has sent neutral reports over the LAN to a Bazzite Deck 44 PC with both standard gamepad and Steam Controller 2 virtual devices. Bazzite handheld capture, gameplay, Bluetooth and keyboard input still need hardware tests.
 
 ## Handheld detection
 
-The same package runs on every listed handheld. At launch it reads the system vendor and model or board ID from Linux DMI, then matches the built-in controller. It does not rely on the hostname or select the first gamepad plugged in. Unknown machines cannot start capture. This is a SteamOS build. Windows needs a different sender.
+The same package runs on every listed handheld. At launch it reads the system vendor and model or board ID from Linux DMI, then matches the built-in controller. It does not rely on the hostname or select the first gamepad plugged in. Unknown machines cannot start capture. On Bazzite, managed capture needs InputPlumber. HHD alone cannot capture controls for this add-on. Windows needs a different sender.
 
 | Detected model | Hardware ID | Capture path |
 |---|---|---|
@@ -20,12 +22,16 @@ Hardware checks so far cover the Legion Go 2. Treat the other profiles as experi
 
 ## Enable from Couchside
 
-Use a phone build with **Actions → Virtual Controller (Beta)** and Couchside Linux agent **2.9.144 or newer** installed under the `deck` account on both devices. Once Couchside is installed you can stay in Game Mode. No Desktop Mode, SSH, terminal or administrator password is needed for phone setup.
+Open **Actions → Virtual Controller (Beta)** in Couchside. For mixed systems use the app, Linux agent and signed add-on with Bazzite support. The original 2.9.144 phone setup only supports the SteamOS `deck` account. Run the agent as `deck` on SteamOS or as the signed-in gaming user on Bazzite. Once Couchside is installed and the necessary device permissions are present, you can stay in Game Mode. Phone setup needs no SSH or administrator password.
 
 1. Wake both devices, sign in to Steam and connect them to the same trusted home network. In Couchside **Setup**, securely pair your phone with each device. If you paired before secure connections were available, pair again.
-2. On your phone, open **Actions → Virtual Controller**. Select the handheld first and the Steam Machine second. Tap **Check both devices**. This checks the handheld model and the receiver's existing permissions without installing anything.
-3. Review the controller type. Tap **Enable controller** and confirm. Each device downloads and verifies the signed add-on the first time, so both need internet access during setup. Your phone exchanges public certificates and local connection details between the two devices. Private keys stay on the device that created them. The Steam Machine starts the receiver now and at login.
+2. On your phone, open **Actions → Virtual Controller**. Select the handheld first and the living-room PC second. Tap **Check both devices**. This checks each operating system, the handheld model, required software and the receiver’s existing permissions without installing anything.
+3. Review the controller type. Tap **Enable controller** and confirm. Each device downloads and verifies the signed add-on the first time, so both need internet access during setup. Your phone exchanges public certificates and local connection details between the two devices. Private keys stay on the device that created them. The PC starts the receiver now and at login. Updated devices verify the paired connection before play, without capturing controls or sending gameplay input.
 4. Tap **Open on handheld**. If Steam asks to add the shortcut, confirm on the handheld and retry Open. Tap **Connect** on the handheld to send controls. For later sessions you can start the shortcut directly from Steam without the phone.
+
+If the connection check fails, close any active controller session, make sure your home network allows the handheld to reach the PC on TCP port 48762, then tap **Retry connection check**. Keep this port off the public internet. No firewall rules change during phone setup.
+
+Once Steam saves the shortcut, Couchside fills empty artwork slots at setup or launch. It also updates the original Couchside covers, banner and icon to match the Steam Controller design. Your custom artwork and existing shortcut stay in place. If the old artwork still appears, reopen the Steam library. Steam may cache it until its next restart.
 
 | Receiver access | What Steam sees |
 |---|---|
@@ -33,7 +39,17 @@ Use a phone build with **Actions → Virtual Controller (Beta)** and Couchside L
 | Only `/dev/uinput` is writable | Standard Xbox-style gamepad with buttons, D-pad, sticks and triggers. Steam touchpads, motion, Quick Access, paddles and haptics are unavailable in this mode. |
 | Neither | No controller is enabled. After installing or updating Couchside, restart the Steam Machine once and check again. |
 
-The phone grants no new Linux permissions. To change output or update a running receiver, disconnect and close the handheld launcher, tap **Disable receiver**, then repeat setup. This stops the receiver for all paired handhelds, turns off automatic startup and keeps pairings. If your receiver was set up by command line, run **Enable controller** once to add phone management. A receiver can be checked and disabled while its handheld is asleep.
+The phone grants no new Linux permissions. To change output or update a running receiver, disconnect and close the handheld launcher, select both devices and tap **Check both devices → Disable receiver**, then repeat setup. This stops the receiver for all paired handhelds, turns off automatic startup and keeps pairings. If your receiver was set up by command line, run **Enable controller** once to add phone management. A receiver can be checked and disabled while its handheld is asleep.
+
+### Steam Controller 2 on Bazzite
+
+Sign in to Game Mode on the receiving PC. **Check both devices** only checks compatibility. If the app offers automatic setup, tap **Enable controller** and confirm. Couchside tries to load the UHID driver, then checks access from the account running the receiver. Bazzite’s existing device rule gives the active local user access. The app never asks for your Linux password.
+
+If a standard receiver is already running, disconnect first. Tap **Check both devices → Disable receiver**, then **Check both devices → Enable controller** to switch modes. Your pairings stay saved. Keyboard and shortcut access remains a separate choice.
+
+- Full Couchside installations on Bazzite with the stock Sunshine UHID rule load the driver and save `/etc/modules-load.d/couchside-uhid.conf` for future boots. Uninstall removes the unmodified Couchside file and leaves the shared driver loaded until reboot.
+- On an older install, the updated agent can load the missing driver on demand if the system already authorizes that operation without a password. It also retries at startup for a paired Steam Controller 2 receiver set to start at login.
+- Custom device rules, a disabled driver or missing authorization can prevent automatic setup. When standard gamepad access is available, the phone offers it as a fallback. Couchside does not replace local access rules or add an administrator grant for this feature.
 
 ## Play
 
@@ -42,11 +58,30 @@ The phone grants no new Linux permissions. To change output or update a running 
 3. Select **Wi-Fi** (default) or **Bluetooth**, then tap **Connect**. The screen switches to **Controller mode** with a live control diagram. Test the D-pad on the Steam Machine. In the Steam Machine's controller settings, look for an Xbox-style gamepad in standard mode or Steam Controller in Steam Controller 2 mode. The latter uses the Bluetooth Triton identity (28de:1303) to avoid Steam's USB pairing prompts. Wi-Fi mode works without Bluetooth pairing. Neither mode requires a physical puck. If Steam asks to pair a puck or update firmware, cancel the prompt and disconnect. The virtual controller never needs either step.
 4. Tap **Disconnect** on the handheld to restore handheld controls. You can also press View (the Select button) three times within 0.9 seconds or hold both stick buttons for two seconds. The first two View presses can reach the game. Use the touchscreen when this matters. Close exits the launcher.
 
-Only gamepad and controller touchpad input are captured. The touchscreen and system controls such as volume and power stay local. Triggers, sticks, face buttons, D-pad, menu, View and exposed paddles are mapped. InputPlumber capture simulates right pad pressure when available and omits motion, dedicated Quick Access and the second trackpad. Grip sensors, wake, rumble, physical puck pairing and firmware updates are outside this build. Touchpad, paddle and special button behavior depend on InputPlumber's mappings. No hardware firmware is flashed. In Steam Controller 2 mode the virtual device reads the TRITON_FW_TS version from Steam’s local bin/hardwareupdater/hardwareupdater.cfg on each connection, falling back to 6B19C043 when unavailable. It has no physical firmware to update. This leaves Steam’s updater and physical controller settings unchanged.
+### Screen, trackpads and rumble
+
+- **Sleep now** fades the controller window to black. The handheld stays awake and continues sending gamepad input. The **Auto** button cycles between 1 minute (default), 5 minutes, off and 30 seconds since the last screen interaction. Playing with physical controls won't reset the timer. Tap once anywhere to wake. That tap is consumed. Disconnecting also wakes the screen.
+- In **Steam Controller 2** mode, use the two large trackpads in the bottom corners. Drag to move and tap briefly to click. The smaller pads on the controller illustration send the same inputs. **Disconnect** stays in the middle. A drag stays on the pad where it began, even if your thumb slides over a button. Steam Input decides what each pad does in the game. Map the pads in your Steam controller layout if necessary. A physical pad takes priority on its side. Two fingers can operate separate pads when the display supplies independent touch events. Mouse emulation supports one contact.
+- On a Legion Go 2 with the supported built-in panel, Couchside follows each thumb independently even if Steam's mouse stops responding. It reads current contact IDs and positions only while the launcher is focused on the internal display, including to detect a wake tap. It releases the panel on loss of focus. Steam’s touch settings stay unchanged. If panel access or Gamescope focus detection is unavailable, the app uses the touch or mouse events Steam provides.
+- **Rumble** appears with a compatible InputPlumber gamepad and updated Steam Controller 2 receiver. Tap to cycle through **100%, 75%, 50%, 25%, Off** and back to full. This scales both motors for Couchside only. If the Legion Go 2 grips stay silent, check the device's vibration intensity. Its hardware **Off** setting silences both motors. Touchpad haptics, direct Steam Deck HID capture and standard gamepad mode do not supply rumble. Older builds can connect without rumble. Sleep and rumble preferences reset when you close the launcher.
+
+Volume and power stay local. Triggers, sticks, face buttons, D-pad, menu, View and exposed paddles are mapped. InputPlumber capture simulates right pad pressure when available and omits motion and dedicated Quick Access. Grip sensors, waking the Steam Machine, physical puck pairing and firmware updates are outside this build. Touchpad, paddle and special button behavior depend on InputPlumber's mappings. No hardware firmware is flashed. In Steam Controller 2 mode the virtual device reads the TRITON_FW_TS version from Steam’s local bin/hardwareupdater/hardwareupdater.cfg on each connection, falling back to 6B19C043 when unavailable. It has no physical firmware to update. This leaves Steam’s updater and physical controller settings unchanged.
+
+### Second screen keyboard and shortcuts (experimental)
+
+When both devices support it and the Steam Machine has authorized this handheld, **Keyboard** and **Shortcuts** appear during play. Physical controller input continues while either page is open. Tap **Controller** to return to the pads.
+
+- **Keyboard** sends taps immediately to the focused window on the Steam Machine. Select a text field there first. The layout assumes US English. **Shift** changes the next character only. No typed text or physical keyboard input is recorded. Avoid using this beta for passwords.
+- **Shortcuts** has Adventure, Shooter and Hotbar presets. Each tile sends the key shown. Match the shortcuts to your game's bindings using **Edit keys** → a tile → a key → **Done**. Edits last until the launcher closes. Games that switch between gamepad and keyboard input may change their on-screen hints.
+- Taps are separate from the Steam Controller HID reports. They require a negotiated, authenticated connection, are rate-limited, and expire after 80 ms. Switching pages, losing focus, screen sleep and reconnecting cancel pending taps. There are no held keys, macros or arbitrary keycodes.
+
+Typing is off by default. To authorize a handheld, check both devices and switch on **Grant keyboard and shortcut access** before you tap **Enable controller**. Confirm only if you trust that handheld to type into any focused window on the PC during controller sessions. The receiver needs write access to `/dev/uinput`. A new grant replaces the previous one. Leaving the switch off preserves existing access. Use **Revoke keyboard access** to stop typing without removing controller pairing.
 
 ## Connection options
 
-- **Wi-Fi** targets 500 reports per second. The sender prioritizes the Steam Machine's Ethernet address on the local subnet. If that connection fails it tries the other known addresses, including Wi-Fi. Each authenticated connection refreshes the saved address list. The screen shows the receiver address's interface. The handheld can remain on Wi-Fi when the destination says Ethernet. Changing networks during play requires reconnecting. No operating system routing settings are changed.
+- **Wi-Fi** targets 500 reports per second over your home network. Couchside tries the Steam Machine's local Ethernet address first and uses Wi-Fi if Ethernet is unavailable. It can discover a newly plugged-in cable before capturing controls. A docked handheld also prefers its own Ethernet connection when the receiver is on that network.
+- **Receiver link** shows the Steam Machine's connection. Couchside asks Linux to use that interface for incoming reports and outgoing replies on the controller socket. The handheld can stay on Wi-Fi while this says **Ethernet**. **LAN** means Couchside could not verify the interface. System network settings stay unchanged.
+- If Ethernet drops during play, Couchside tries Wi-Fi once. When the handheld loses its dock, Couchside can still reach a wired Steam Machine over the handheld's Wi-Fi. When the Steam Machine loses its cable, Couchside tries its known local Wi-Fi address. The controller may briefly disconnect in Steam. The handheld discards inputs during the switch and keeps the exit gestures active. If the switch fails, controls return to the handheld. Tap **Try again** to reconnect. Reconnect after plugging a cable back in to switch from Wi-Fi to Ethernet.
 - **Bluetooth** targets 125 reports per second. Pair the handheld and Steam Machine to each other using SteamOS Bluetooth settings, then reopen the launcher. Only confirm requests from the intended device. This mode uses Bluetooth Classic RFCOMM channel 23 and the same pinned TLS session, with no Wi-Fi dependency during play. It needs BlueZ, bluetoothctl, two paired Classic adapters and kernel RFCOMM support. The installer saves the default adapters' addresses. Re-run setup if either adapter changes. Bluetooth latency can be substantially higher than local Wi-Fi.
 - **Rate** shows actual sender cadence. The hardware may produce fresh samples less frequently. Round trip measures the sender-to-receiver exchange including processing and acknowledgements. It excludes button scanning, game logic and display latency.
 
@@ -54,11 +89,11 @@ Only gamepad and controller touchpad input are captured. The touchscreen and sys
 
 This optional route enables Steam Controller 2 on machines that need a new UHID permission. It also works with older phone apps. Skip it if you used phone setup.
 
-Install the current Couchside Linux service on both devices under the `deck` account. Use a trusted home network. Disconnect any active controller and close the launcher before updating. Normal agent updates leave the add-on alone.
+Install the current Couchside Linux service on both devices under the gaming account. Use a trusted home network. Disconnect any active controller and close the launcher before updating. Normal agent updates leave the add-on alone.
 
 1. In Desktop Mode on the Steam Machine, make sure SSH is available to the handheld. If you need SSH just for setup, start it with `sudo systemctl start sshd` and stop it afterwards with `sudo systemctl stop sshd`. Only stop a service you started for this purpose. You can see the Steam Machine's IP in its network settings. Check its SSH host key fingerprint locally with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` for an Ed25519 key.
-2. On the handheld, leave Steam running and open Konsole in Desktop Mode. Run `couchside virtual-controller steam-machine.local`, replacing `steam-machine.local` with the Steam Machine's hostname or LAN IPv4 address. Use the same command to update the add-on or pair an additional handheld.
-3. On the first connection, compare the SSH key type and fingerprint with the Steam Machine before accepting. Authenticate as the Steam Machine's `deck` user. The installer checks both devices, copies the signed source distribution, exchanges public certificates and registers a non-Steam shortcut. Private keys stay on their own device.
+2. On the handheld, leave Steam running and open Konsole in Desktop Mode. Run `couchside virtual-controller steam-machine.local`, replacing `steam-machine.local` with the Steam Machine's hostname or LAN IPv4 address. The receiver account defaults to `deck`. For Bazzite, specify the actual login, for example `couchside virtual-controller alex@living-room.local`. Use the same command to update the add-on or pair an additional handheld.
+3. On the first connection, compare the SSH key type and fingerprint with the Steam Machine before accepting. Authenticate as the receiver's gaming user. The installer checks both devices, copies the signed source distribution, exchanges public certificates and registers a non-Steam shortcut. Private keys stay on their own device.
 4. Review the receiver permission prompt. Accept to enable it, then enter the **Steam Machine's** sudo password when prompted. If already running, setup offers to restart the receiver. Declining leaves the files and pairing in place and prints how to finish later.
 5. Return to Gaming Mode. Start the shortcut on the handheld, choose Wi-Fi and tap **Connect**. After the test, tap **Disconnect** and check that the handheld responds locally again.
 
@@ -72,9 +107,9 @@ You can also run `python3 install.py --local-handheld steam-machine.local` from 
 
 ### Permissions and requirements
 
-The command-line admin step grants the Steam Machine's **deck** user control of `/dev/uhid` through a udev rule. **Other programs running as deck can also create virtual input devices.** The receiver runs as deck and starts at login. It listens on IPv4 TCP 48762 using mutually authenticated TLS 1.3 with pinned certificates. Keep this port off the public internet. Setup leaves firewall settings, phone tokens, base services and persistent InputPlumber profiles unchanged. If a SteamOS update removes the device permission, repeat setup.
+The command-line admin step can grant the receiver's gaming user control of `/dev/uhid` through a udev rule. **Other programs running as this user can also create virtual input devices.** The receiver runs as the gaming user and starts at login. It listens on IPv4 TCP 48762 using mutually authenticated TLS 1.3 with pinned certificates. Keep this port off the public internet. Setup leaves firewall settings, phone tokens, base services and persistent InputPlumber profiles unchanged. If an OS update removes the device permission, repeat setup.
 
-Use current SteamOS with Python 3.11+, OpenSSL 3 and user systemd. Only the command-line setup needs OpenSSH. The handheld needs PyGObject, GTK 3, Cairo and Steam. InputPlumber capture requires the stock device profile, permission to switch targets and access to input devices. Native Steam Deck capture needs read/write permission on the 28de:1205 USB device. Steam Controller 2 mode needs UHID and Steam hidraw access on the Steam Machine. Setup stops if it detects a conflicting receiver unit or permission rule.
+Use SteamOS or Bazzite with Python 3.11+, OpenSSL 3 and user systemd. Only the command-line setup needs OpenSSH. The handheld needs PyGObject, GTK 3, Cairo and Steam. InputPlumber capture requires the stock device profile, permission to switch targets and access to input devices. Native Steam Deck capture needs read/write permission on the 28de:1205 USB device. Steam Controller 2 mode needs UHID and Steam hidraw access on the Steam Machine. Setup stops if it detects a conflicting receiver unit or permission rule.
 
 ### Pairing and revocation
 
@@ -86,7 +121,7 @@ On the Steam Machine, run `systemctl --user stop couchside-wifi-pad` before revo
 
 Run `python3 ~/.local/opt/couchside/wifi-pad/pad.py devices` on the handheld to inspect detection without taking over input. For managed devices the sender temporarily selects InputPlumber gamepad and supported touchpad outputs. On a Steam Deck without a managed controller, it claims the built-in controller’s USB HID interfaces and reconnects the drivers on exit. Exclusive Linux input grabs keep those events out of local Steam. A guard process restores the previous targets on exit, lost heartbeat or sender crash. If external software kills both processes together, reconnect the controllers or reboot the handheld to restore the stock profile.
 
-The sender transmits a 38-byte ReversePuck state every 2 ms on the LAN or 8 ms over Bluetooth. The receiver translates the state to Steam Controller reports or standard gamepad events locally. After streaming begins, a gap over 120 ms releases all controls and ends the session so delayed presses cannot replay. The sender also drops a session after 500 ms without acknowledgements. The receiver creates a virtual device only during a session. After a disconnect tap Connect again. Round trip includes processing and return over the network. HID queries indicate host traffic. Check Steam's own controller log to verify its selected layout.
+The sender transmits a 38-byte ReversePuck state every 2 ms on the LAN or 8 ms over Bluetooth. The receiver translates the state to Steam Controller reports or standard gamepad events locally. A gap over 120 ms releases all controls. On the LAN, updated devices can recover from a short Wi-Fi scan without removing the controller from Steam. Couchside discards queued input until the handheld confirms it received a new acknowledgement after the gap and sends a fresh sample. Without fresh input or acknowledgements within 500 ms, the connection ends. Bluetooth and older versions disconnect at the original 120 ms cutoff. Wi-Fi fallback starts a new authenticated session with a fresh sequence while the original input capture is still active. After returning controls to the handheld, Couchside waits for you to tap **Connect** or **Try again**. The receiver creates a virtual device only during a session. Check Steam's own controller log to verify its selected layout.
 
 On the Steam Machine, check service status and recent events with
 
@@ -111,7 +146,7 @@ Steam may register the virtual controller and synchronize its own configuration 
 
 To pause the beta, use **Disable receiver** in the phone app. This leaves any permissions previously granted through the CLI unchanged.
 
-For complete removal, disconnect and close the launcher. Remove Couchside Virtual Controller via Steam's Manage menu. On the Steam Machine, run the following as `deck`.
+For complete removal, disconnect and close the launcher. Remove Couchside Virtual Controller via Steam's Manage menu. On the receiving PC, run the following as the gaming account that enabled the receiver.
 
 ```sh
 ~/.local/opt/couchside/wifi-pad/disable-receiver.sh

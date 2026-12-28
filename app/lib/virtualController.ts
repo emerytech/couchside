@@ -6,14 +6,25 @@ import type { Box } from './settings';
 
 export type Backend = 'steam' | 'standard';
 type Role = 'handheld' | 'receiver';
+type System = 'steamos' | 'bazzite' | 'linux';
+export const roleName = { handheld: 'Handheld', receiver: 'Receiver' };
 type Route = { address: string; route: 'Ethernet' | 'Wi-Fi' | 'LAN' };
 type Card = { cert: string; bluetooth: string; routes: Route[] };
 export type ControllerCommand =
   | { action: 'prepare'; role: Role }
-  | { action: 'pair'; role: Role; backend: Backend; peer: Card }
-  | { action: 'open' | 'stop' };
+  | { action: 'pair'; role: 'handheld'; backend: Backend; peer: Card }
+  | { action: 'pair'; role: 'receiver'; backend: Backend; peer: Card; keyboard?: true }
+  | { action: 'open' | 'stop' | 'verify' | 'disable-keyboard' | 'enable-steam' };
 
 type Status = {
+  os?: System;
+  setupIssue?: string;
+  canVerify?: boolean;
+  canKeyboard?: boolean;
+  canEnableSteam?: boolean;
+  savedBackend?: Backend;
+  keyboardAccess?: boolean;
+  keyboardEnabled?: boolean;
   model: string | null;
   backend: Backend | null;
   active: boolean;
@@ -22,6 +33,8 @@ type Status = {
   paired: boolean;
 };
 export type Check = { handheld: Status | null; receiver: Status | null; issues: string[] };
+export class ControllerVerificationError extends Error {}
+class SteamActivationDeclined extends Error {}
 export type ControllerRequest = (
   connection: ConnSettings, body: ControllerCommand | undefined, current: () => boolean,
 ) => Promise<unknown>;
@@ -42,26 +55,67 @@ export function backendLabel(backend: Backend) {
   return backend === 'steam' ? 'Steam Controller 2' : 'Standard gamepad (Xbox style)';
 }
 
+export function systemLabel(os?: System) {
+  if (os === 'steamos') return 'SteamOS';
+  if (os === 'bazzite') return 'Bazzite (experimental)';
+  return os === 'linux' ? 'Linux' : '';
+}
+
 export function runningReceiver(check: Check | null) {
   if (!check?.receiver?.active && !check?.receiver?.autostart) return null;
   return check.receiver.installed ? 'managed' : 'legacy';
 }
 
-const missingAccess = 'Restart the Steam Machine once after installing or updating Couchside, then check both devices again. Couchside needs permission to create a controller.';
+export function canEnableSteam(check: Check | null): boolean {
+  const r = check?.receiver;
+  return r?.os === 'bazzite' && r.canEnableSteam === true && r.backend !== 'steam' && !runningReceiver(check);
+}
+
+export function steamSetupMessage(check: Check | null): string {
+  if (!canEnableSteam(check)) return '';
+  return 'Couchside will try to load Bazzite’s UHID driver for Steam Controller 2 without asking for a password. ' +
+    (check?.receiver?.backend === 'standard' ? 'If unavailable, Couchside will use a standard gamepad.' : 'If unavailable, setup will stop.');
+}
+
+export function canGrantKeyboard(check: Check | null): boolean {
+  return check?.handheld?.canKeyboard === true && check.receiver?.canKeyboard === true &&
+    check.receiver.keyboardAccess === true;
+}
+
+const missingAccess = 'Restart the receiver once after installing or updating Couchside, then check both devices again. Couchside needs permission to create a controller.';
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-function status(r: Record<string, unknown>): Status {
-  const { model, backend, active, autostart = false, installed, paired } = r;
+function status(r: Record<string, unknown>, role: Role): Status {
+  const { os, setupIssues, model, backend, active, autostart = false, installed, paired } = r;
   if ((model !== null && (typeof model !== 'string' || !model.trim())) ||
       (backend !== null && backend !== 'steam' && backend !== 'standard') ||
       typeof active !== 'boolean' || typeof autostart !== 'boolean' ||
       typeof installed !== 'boolean' || typeof paired !== 'boolean') {
     throw new Error('Unexpected controller status. Update Couchside on both devices and check again.');
   }
-  return { model, backend, active, autostart, installed, paired };
+  const result: Status = { model, backend, active, autostart, installed, paired };
+  if (os === 'steamos' || os === 'bazzite' || os === 'linux') result.os = os;
+  if (role === 'handheld' && r.canVerify === true) result.canVerify = true;
+  if (r.canKeyboard === true) result.canKeyboard = true;
+  if (role === 'receiver') {
+    if (os === 'bazzite' && backend !== 'steam' && r.canEnableSteam === true) result.canEnableSteam = true;
+    if (r.savedBackend === 'steam' || r.savedBackend === 'standard') result.savedBackend = r.savedBackend;
+    if (r.keyboardAccess === true) result.keyboardAccess = true;
+    if (typeof r.keyboardEnabled === 'boolean') result.keyboardEnabled = r.keyboardEnabled;
+  }
+  // A TV PC doesn't need handheld capture tools. Older agents omit these checks.
+  if (setupIssues !== undefined) {
+    const issue = object(setupIssues) ? setupIssues[role === 'handheld' ? 'sender' : 'receiver'] : null;
+    if (issue !== undefined && typeof issue !== 'string') {
+      result.setupIssue = 'Unexpected setup response. Update Couchside on this device and check again.';
+    } else if (issue?.trim()) {
+      result.setupIssue = issue.trim().slice(0, 300);
+    }
+  }
+  return result;
 }
 
 function publicCard(card: unknown): Card {
@@ -112,7 +166,7 @@ export function controllerClient(
     const conn = devices[role];
     if (!conn) throw new Error('Select a handheld before continuing.');
     let reply: unknown;
-    const label = role === 'receiver' ? 'Steam Machine' : 'Handheld';
+    const label = roleName[role];
     try {
       reply = await request(conn, body, current);
     } catch (e) {
@@ -122,6 +176,15 @@ export function controllerClient(
     if (!object(reply) || reply.ok !== true) {
       const reason = object(reply) && typeof reply.error === 'string' && reply.error.trim()
         ? reply.error.slice(0, 300) : 'Check this device and try again.';
+      // A confirmed refusal permits the approved fallback. Transport errors
+      // and malformed replies leave driver state unknown, so they must stop.
+      if (role === 'receiver' && body?.action === 'enable-steam' && object(reply) && reply.ok === false &&
+          typeof reply.error === 'string' && reply.error.trim()) {
+        throw new SteamActivationDeclined(label + ' · ' + reason);
+      }
+      if (/signed-in SteamOS deck account\.?$/i.test(reason)) {
+        throw new Error(label + ' · Update Couchside on this device and retry from your signed-in account.');
+      }
       if (role === 'receiver' && /virtual input device|check (?:controller |its )?permissions/i.test(reason)) {
         throw new Error(missingAccess);
       }
@@ -133,7 +196,7 @@ export function controllerClient(
     // Keep a reachable receiver manageable even when its handheld is asleep.
     const issues: string[] = [];
     const read = async (role: Role) => {
-      try { return status(await send(role)); }
+      try { return status(await send(role), role); }
       catch (e) {
         issues.push((e as Error).message);
         return null;
@@ -141,20 +204,68 @@ export function controllerClient(
     };
     const [h, r] = await Promise.all([handheld ? read('handheld') : null, read('receiver')]);
     guard();
-    if (h && !h.model) issues.push('Choose a supported SteamOS handheld for the first device.');
-    if (handheld && r && !r.backend) issues.push(missingAccess);
-    return { handheld: h, receiver: r, issues };
+    if (h?.setupIssue) issues.push(roleName.handheld + ' · ' + h.setupIssue);
+    else if (h && !h.model) issues.push('Choose a supported handheld for the first device.');
+    const result = { handheld: h, receiver: r, issues };
+    const running = runningReceiver(result);
+    if (r?.setupIssue) issues.push(roleName.receiver + ' · ' + r.setupIssue);
+    else if (r && running && ((r.savedBackend && r.savedBackend !== r.backend) || (!r.backend && r.canEnableSteam))) {
+      const where = running === 'managed' ? 'Tap Disable receiver' : 'Stop the receiver where you set it up';
+      const mode = r.savedBackend ? 'The receiver is set to ' + backendLabel(r.savedBackend) + '. ' : '';
+      const change = r.backend ? 'switching to ' + backendLabel(r.backend) : 'changing controller modes';
+      issues.push(mode + where + ' before ' + change + ', then check both devices again.');
+    } else if (handheld && r && !r.backend && !canEnableSteam(result)) issues.push(missingAccess);
+    return result;
   }
-  async function enable(approved: Check, progress: (text: string) => void) {
-    const backend = approved.receiver?.backend;
-    if (!handheld || !backend || !approved.handheld?.model || approved.issues.length) {
+  async function verify() {
+    try {
+      // Only the handheld knows the receiver it pinned during pairing.
+      await send('handheld', { action: 'verify' });
+    } catch (e) {
+      guard();
+      const message = (e as Error).message;
+      throw new ControllerVerificationError(message.includes('Pairing saved.') ? message : 'Pairing saved. ' + message);
+    }
+  }
+  async function enable(approved: Check, progress: (text: string) => void, grantKeyboard = false,
+    onPaired?: (resolved: Check) => void): Promise<'verified' | 'enabled'> {
+    const activate = canEnableSteam(approved);
+    if (!handheld || !approved.receiver || (!approved.receiver.backend && !activate) ||
+        !approved.handheld?.model || approved.issues.length) {
       throw new Error('Check both devices first.');
     }
-    const fresh = await check();
-    if (fresh.issues.length) throw new Error(fresh.issues.join('\n'));
-    if (fresh.receiver?.backend !== backend || fresh.handheld?.model !== approved.handheld.model) {
-      throw new Error('The available controller changed. Check both devices again.');
+    const keyboard = grantKeyboard === true;
+    const changed = 'The available controller changed. Check both devices again.';
+    const recheck = async (expected: Backend | null) => {
+      const result = await check();
+      if (result.issues.length) throw new Error(result.issues.join('\n'));
+      if (result.handheld?.os !== approved.handheld?.os || result.receiver?.os !== approved.receiver?.os) {
+        throw new Error('A device’s operating system changed. Check both devices again.');
+      }
+      if (result.receiver?.backend !== expected || result.handheld?.model !== approved.handheld?.model ||
+          (activate && runningReceiver(result))) throw new Error(changed);
+      if (keyboard && (!canGrantKeyboard(approved) || !canGrantKeyboard(result) ||
+          approved.receiver?.keyboardEnabled !== result.receiver.keyboardEnabled)) {
+        throw new Error('Keyboard access changed. Check both devices again.');
+      }
+      return result;
+    };
+    let fresh = await recheck(approved.receiver.backend);
+    if (activate) {
+      if (!canEnableSteam(fresh)) throw new Error(changed);
+      progress('Enabling Steam Controller 2 on Bazzite…');
+      let expected: Backend = 'steam';
+      try {
+        await send('receiver', { action: 'enable-steam' });
+      } catch (e) {
+        if (!(e instanceof SteamActivationDeclined) || approved.receiver.backend !== 'standard') throw e;
+        expected = 'standard';
+        progress('Checking standard gamepad access…');
+      }
+      fresh = await recheck(expected);
     }
+    const backend = fresh.receiver?.backend;
+    if (!backend || !fresh.handheld) throw new Error(changed);
     progress('Preparing both devices…');
     const prepare = async (role: Role) => publicCard((await send(role, { action: 'prepare', role })).card);
     // Wait out both downloads even if one fails, so Retry can't start a
@@ -171,11 +282,24 @@ export function controllerClient(
     progress('Pairing the handheld…');
     await send('handheld', { action: 'pair', role: 'handheld', peer: right, backend });
     progress('Enabling the receiver…');
-    const r = await send('receiver', { action: 'pair', role: 'receiver', peer: left, backend });
+    const r = await send('receiver', { action: 'pair', role: 'receiver', peer: left, backend,
+      ...(keyboard ? { keyboard: true as const } : {}) });
     if (r.active !== true) throw new Error('The receiver didn’t start. Check both devices again.');
+    if (keyboard && r.keyboard !== true) {
+      throw new Error('Pairing saved. The receiver did not confirm keyboard access. Check both devices again.');
+    }
+    onPaired?.(fresh);
+    if (!fresh.handheld.canVerify) return 'enabled';
+    progress('Checking the connection from the handheld…');
+    await verify();
+    return 'verified';
   }
   return {
-    check, enable,
+    check, enable, verify,
+    disableKeyboard: async () => {
+      const result = await send('receiver', { action: 'disable-keyboard' });
+      if (result.keyboard !== false) throw new Error('The receiver did not confirm revocation. Check the receiver again.');
+    },
     open: async () => { await send('handheld', { action: 'open' }); },
     stop: async () => {
       const result = await send('receiver', { action: 'stop' });

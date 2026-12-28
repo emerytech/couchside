@@ -21,9 +21,10 @@ from pathlib import Path
 
 # linux/uhid.h uses packed structs and native endianness for events. HID
 # reports themselves are little-endian. Short UHID writes are zero extended.
-DESTROY, START, STOP, OUTPUT = 1, 2, 3, 6
+DESTROY, START, STOP, CLOSE, OUTPUT = 1, 2, 3, 5, 6
 GET_REPORT, GET_REPLY, CREATE2, INPUT2, SET_REPORT, SET_REPLY = range(9, 15)
 FEATURE_REPORT, OUTPUT_REPORT = 0, 1
+UHID_DATA_MAX = 4096
 BUS_BLUETOOTH = 5
 VID, PID = 0x28DE, 0x1303
 
@@ -42,6 +43,9 @@ _DESKTOP = bytes.fromhex("""
 _INPUT_IDS = {0x42: 53, 0x44: 5, 0x79: 1, 0x43: 14, 0x7B: 12, 0x45: 45}
 _OUTPUT_IDS = {0x80: 9, 0x81: 7, 0x82: 3, 0x83: 9, 0x84: 8,
                0x85: 3, 0x86: 3, 0x87: 63, 0x89: 63, 0x88: 63}
+# SDL steam/controller_structs.h, MsgHapticRumble with numbered report ID.
+_RUMBLE = struct.Struct("<BBHHbHb")
+_RUMBLE_TIMEOUT = .120  # Three 40 ms resends in SDL_hidapi_steam_triton.c.
 
 
 def _descriptor():
@@ -109,6 +113,8 @@ class Controller:
         self._fd = None
         self._seq = 0
         self._pending = None
+        self._motors = (0, 0)
+        self._rumble_until = 0.
         self._responses = {rid: bytes([rid]) + bytes(63) for rid in (1, 2)}
 
     def _write(self, event):
@@ -143,6 +149,7 @@ class Controller:
             self._fd = None
             self.started = False
             self._pending = None
+            self._rumble_until = 0.
 
     def send(self, payload: bytes):
         if not self.started:
@@ -186,6 +193,25 @@ class Controller:
         self._responses[rid] = struct.pack("BBB61s", rid, cmd, len(result), result)
         return 0
 
+    def _output(self, report):
+        # Report 0x80 in feature space configures mappings. Only consume
+        # the separately numbered Triton OUTPUT report, never a feature.
+        if len(report) != _RUMBLE.size or report[0] != 0x80:
+            return
+        _, kind, _, strong, _, weak, _ = _RUMBLE.unpack(report)
+        # SDL's RumbleJoystick sends type and intensity zero even while
+        # running. OpenPuck/haptics.cpp sets type 4. Both use the two
+        # speeds to encode low/high motor strength. Never relay raw reports.
+        if kind in (0, 4):
+            self._motors = (strong, weak)
+            self._rumble_until = time.monotonic() + _RUMBLE_TIMEOUT if strong or weak else 0.
+
+    def rumble_state(self):
+        """Latest pair of uint16 motor levels, expiring if the host goes quiet."""
+        if self._rumble_until and time.monotonic() < self._rumble_until:
+            return self._motors
+        return (0, 0)
+
     def _event(self, data):
         kind, = struct.unpack_from("=I", data)
         if kind == START:
@@ -193,9 +219,18 @@ class Controller:
             if self._pending is not None:
                 self.send(self._pending)
                 self._pending = None
-        elif kind == STOP:
-            self.started = False
-            raise OSError(errno.ENODEV, "Kernel stopped the virtual Steam Controller")
+        elif kind in (CLOSE, STOP):
+            self._rumble_until = 0.
+            if kind == STOP:
+                self.started = False
+                raise OSError(errno.ENODEV, "Kernel stopped the virtual Steam Controller")
+        elif kind == OUTPUT:
+            # linux/uhid.h places size and rtype *after* the fixed array.
+            offset = 4 + UHID_DATA_MAX
+            if len(data) >= offset + 3:
+                size, rtype = struct.unpack_from("=HB", data, offset)
+                if rtype == OUTPUT_REPORT and size == _RUMBLE.size:
+                    self._output(data[4:4+size])
         elif kind == GET_REPORT:
             token, rid, rtype = struct.unpack_from("=IBB", data, 4)
             response = self._responses.get(rid, b"") if rtype == FEATURE_REPORT else b""
@@ -208,12 +243,12 @@ class Controller:
             if rtype == FEATURE_REPORT and rid in self._responses:
                 error = self._feature(rid, data[12:12+size])
             elif rtype == OUTPUT_REPORT and rid in _OUTPUT_IDS:
+                if rid == 0x80 and size == _RUMBLE.size:
+                    self._output(data[12:12+size])
                 error = 0
             else:
                 error = errno.EOPNOTSUPP
             self._write(struct.pack("=IIH", SET_REPLY, token, error))
-        # OUTPUT (rumble) needs no reply. Nothing from the host is passed
-        # through to the sender or to another physical controller.
 
     def pump(self):
         if not self.started and time.monotonic() >= self._deadline:

@@ -1,7 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Redirect, router, useFocusEffect } from 'expo-router';
 import { useCallback, useLayoutEffect, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useConfirm } from '@/components/ConfirmDialog';
@@ -14,15 +14,15 @@ import { useBoxes } from '@/lib/SettingsContext';
 import type { Box } from '@/lib/settings';
 import { useTheme, useThemedStyles, type Palette } from '@/lib/theme';
 import {
-  backendLabel, controllerClient, controllerGate, runningReceiver, sameDevice, secureControllerBox,
-  type Check, type ControllerRequest,
+  backendLabel, canGrantKeyboard, controllerClient, controllerGate, roleName, runningReceiver, sameDevice, secureControllerBox, steamSetupMessage, systemLabel,
+  ControllerVerificationError, type Check, type ControllerRequest,
 } from '@/lib/virtualController';
 
 type Role = 'handheld' | 'receiver';
-type Task = 'check' | 'enable' | 'stop' | 'open';
-const roleName = { handheld: 'Handheld', receiver: 'Steam Machine' };
+type Task = 'check' | 'enable' | 'stop' | 'open' | 'verify' | 'revoke';
 const steps = ['handheld', 'receiver'] as const;
-const taskName = { check: 'Check both devices', enable: 'Enable controller', stop: 'Disable receiver', open: 'Open on handheld' };
+const taskName = { check: 'Check both devices', enable: 'Enable controller', stop: 'Disable receiver',
+  open: 'Open on handheld', verify: 'Retry connection check', revoke: 'Revoke keyboard access' };
 
 // No network or saved credentials in the explicit web-only design review.
 const demo = Platform.OS === 'web' && process.env.EXPO_PUBLIC_DEMO === '1';
@@ -32,18 +32,32 @@ function demoSession() {
     port: 8787, secure: true, tlsPort: 8788, pinModulus: String(i + 1).repeat(64), token: 'demo',
   }));
   let active = false;
+  let keyboard = false;
+  let loaded = false;
   const request: ControllerRequest = async (conn, body) => {
     const handheld = conn.host === boxes[0].host;
-    const standard = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('standard');
-    if (!body) return { ok: true, model: handheld ? boxes[0].name : null,
-      backend: handheld ? null : standard ? 'standard' : 'steam', active, installed: active, paired: active };
+    const query = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const driver = !handheld && query?.has('driver') && !loaded;
+    const standard = driver || query?.has('standard');
+    if (!body) return { ok: true, model: handheld ? boxes[0].name : null, os: handheld ? 'steamos' : 'bazzite', canVerify: handheld,
+      canKeyboard: true, keyboardAccess: !handheld, keyboardEnabled: !handheld && keyboard,
+      canEnableSteam: driver, backend: handheld ? null : standard ? 'standard' : 'steam', active, installed: active, paired: active };
+    if (body.action === 'enable-steam' && driver) {
+      if (query?.has('standard')) return { ok: false, error: 'Driver unavailable.' };
+      loaded = true;
+      return { ok: true };
+    }
     if (body.action === 'prepare') return { ok: true, card: {
       cert: ['-----BEGIN CERTIFICATE-----', handheld ? 'QUFB' : 'QkJC', '-----END CERTIFICATE-----'].join('\n'),
       bluetooth: '', routes: [],
     } };
-    if (body.action === 'pair' && !handheld) active = true;
+    if (body.action === 'pair' && body.role === 'receiver' && !handheld) {
+      active = true;
+      if (body.keyboard) keyboard = true;
+    }
+    if (body.action === 'disable-keyboard' && !handheld) keyboard = false;
     if (body.action === 'stop') active = false;
-    return { ok: true, active };
+    return { ok: true, active, keyboard };
   };
   return { boxes, request };
 }
@@ -70,7 +84,9 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
   const [chosen, setChosen] = useState<Partial<Record<Role, string>>>({});
   const [picker, setPicker] = useState<Role | null>(boxes.length === 1 ? 'receiver' : 'handheld');
   const [checked, setChecked] = useState<Check | null>(null);
-  const [enabled, setEnabled] = useState(false);
+  const [grantKeyboard, setGrantKeyboard] = useState(false);
+  const [connection, setConnection] = useState<'enabled' | 'verified' | 'unverified' | null>(null);
+  const enabled = !!connection;
   const [busy, setBusy] = useState<Task | null>(null);
   const [progress, setProgress] = useState('');
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
@@ -78,15 +94,25 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
   const handheld = boxes.find(b => b.id === chosen.handheld);
   const receiver = boxes.find(b => b.id === chosen.receiver);
   const backend = checked?.receiver?.backend;
+  const steamSetup = steamSetupMessage(checked);
   const running = runningReceiver(checked);
   const eligible = boxes.filter(secureControllerBox);
   const enough = eligible.some(b => !sameDevice(eligible[0], b));
+  const requestKeyboard = grantKeyboard && canGrantKeyboard(checked);
+
+  function markPaired(resolved: Check) {
+    if (!resolved.receiver?.backend) return;
+    setChecked({ ...resolved, receiver: { ...resolved.receiver, active: true, autostart: true, installed: true,
+      savedBackend: resolved.receiver.backend, paired: true, keyboardEnabled: requestKeyboard || resolved.receiver.keyboardEnabled } });
+    setGrantKeyboard(false);
+  }
 
   useLayoutEffect(() => () => gate.retire(), [gate]);
   useFocusEffect(useCallback(() => {
     setBusy(null);
+    setGrantKeyboard(false);
     setChecked(null);
-    setEnabled(false);
+    setConnection(null);
     setFeedback(null);
     return () => gate.retire();
   }, [gate]));
@@ -95,8 +121,9 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
     if (gate.busy()) return;
     hapticLight();
     setChosen({ ...chosen, [role]: box.id });
+    setGrantKeyboard(false);
     setChecked(null);
-    setEnabled(false);
+    setConnection(null);
     setFeedback(null);
     setPicker(role === 'handheld' && !receiver ? 'receiver' : null);
   }
@@ -105,8 +132,9 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
     if (gate.busy() || !handheld || !receiver) return;
     hapticLight();
     setChosen({ handheld: receiver.id, receiver: handheld.id });
+    setGrantKeyboard(false);
     setChecked(null);
-    setEnabled(false);
+    setConnection(null);
     setFeedback(null);
     setPicker(null);
   }
@@ -121,33 +149,59 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
     try {
       const client = controllerClient(handheld, receiver, request, current);
       if (task === 'check') {
-        setEnabled(false);
+        setGrantKeyboard(false);
+        setConnection(null);
         setChecked(null);
         const result = await client.check();
         if (!current()) return;
         setChecked(result);
-        if (!handheld && result.receiver && !result.receiver.autostart && runningReceiver(result) !== 'legacy') setFeedback({
+        if (!handheld && !result.issues.length && result.receiver && !result.receiver.autostart && runningReceiver(result) !== 'legacy') setFeedback({
           error: false, message: result.receiver.active ? 'Receiver is running.' : 'Receiver is off.',
         });
-      } else if (task === 'enable' && checked?.receiver && backend && handheld) {
+      } else if (task === 'enable' && checked?.receiver && (backend || steamSetup) && handheld) {
         setProgress('Waiting for approval…');
         const approved = await confirm({
           title: 'Enable Virtual Controller?',
-          message: 'Set up ' + handheld.name + ' to control ' + receiver.name + ' as a ' +
-            backendLabel(backend) + '. Couchside will install software on both devices and exchange public pairing details. The receiver starts now and at login.',
+          message: 'Set up ' + handheld.name + ' to control ' + receiver.name +
+            (steamSetup ? '. ' + steamSetup : backend ? ' as a ' + backendLabel(backend) + '.' : '.') +
+            ' Couchside will install software on both devices and exchange public pairing details. The receiver starts now and at login.' +
+            (requestKeyboard ? '\n\nAllow ' + handheld.name + ' to type and send shortcuts to the focused app on ' + receiver.name +
+              ' during controller sessions. This replaces any previous keyboard grant.' : ''),
           confirmText: 'Enable',
         });
         if (!current() || !approved) return;
         setProgress('Checking both devices…');
-        await client.enable(checked, step => { if (current()) setProgress(step); });
+        const result = await client.enable(checked, step => { if (current()) setProgress(step); }, requestKeyboard, markPaired);
         if (!current()) return;
-        setChecked({ ...checked, receiver: { ...checked.receiver, active: true, autostart: true, installed: true } });
-        setEnabled(true);
+        setConnection(result);
+        hapticSuccess();
+      } else if (task === 'verify' && connection === 'unverified' && handheld) {
+        setProgress('Checking the connection from the handheld…');
+        await client.verify();
+        if (!current()) return;
+        setConnection('verified');
         hapticSuccess();
       } else if (task === 'open' && enabled && handheld) {
         setProgress('Opening on your handheld…');
         await client.open();
-        if (current()) setFeedback({ error: false, message: 'On ' + handheld.name + ', tap Connect to start playing.' });
+        if (current()) setFeedback({ error: false, message: 'On ' + handheld.name +
+          (connection === 'unverified' ? ', select Bluetooth if the devices are paired, then tap Connect.' : ', tap Connect to start playing.') });
+      } else if (task === 'revoke' && checked?.receiver?.keyboardEnabled) {
+        setProgress('Waiting for approval…');
+        const approved = await confirm({
+          title: 'Revoke keyboard access?',
+          message: 'Stop keyboard and shortcut input from the authorized handheld on ' + receiver.name +
+            '. Controller pairing and gamepad input stay available.',
+          confirmText: 'Revoke', destructive: true,
+        });
+        if (!current() || !approved) return;
+        setProgress('Revoking keyboard access…');
+        await client.disableKeyboard();
+        if (!current()) return;
+        setGrantKeyboard(false);
+        setChecked({ ...checked, receiver: { ...checked.receiver, keyboardEnabled: false } });
+        setFeedback({ error: false, message: 'Keyboard access revoked. Pairings saved.' });
+        hapticSuccess();
       } else if (task === 'stop' && running === 'managed') {
         setProgress('Waiting for approval…');
         const approved = await confirm({
@@ -159,20 +213,26 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
         setProgress('Disabling the receiver…');
         await client.stop();
         if (!current()) return;
-        setEnabled(false);
+        setConnection(null);
         setChecked(null);
         setFeedback({ error: false, message: 'Receiver disabled. Pairings saved.' });
       }
     } catch (e) {
       if (!current()) return;
       hapticWarning();
+      if (e instanceof ControllerVerificationError && checked?.receiver) {
+        // Pairing succeeded. Keep Disable and Bluetooth launch available.
+        setConnection('unverified');
+        setFeedback({ error: true, message: e.message });
+        return;
+      }
       // Keep an active receiver stoppable when an older running version
       // refuses a pairing. A fresh check is required before another setup.
-      if (task !== 'open') {
+      if (task !== 'open' && task !== 'revoke') {
         const previous = checked?.receiver;
         setChecked((previous?.active || previous?.autostart) && previous.installed
           ? { handheld: null, receiver: previous, issues: [] } : null);
-        setEnabled(false);
+        setConnection(null);
       }
       const detail = e instanceof Error ? e.message : 'Check both devices again.';
       // Preparing a legacy receiver can install its management tools even
@@ -188,11 +248,11 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
   }
 
   function action(task: Task, secondary = false) {
-    const disabled = !!busy || !receiver || ((task === 'enable' || task === 'open') && !handheld);
+    const disabled = !!busy || !receiver || ((task === 'enable' || task === 'open' || task === 'verify') && !handheld);
     return <Pressable testID={'vc-' + task} disabled={disabled} accessibilityRole="button"
       accessibilityState={{ disabled, busy: task === busy }} onPress={() => void run(task)}
       style={({ pressed }) => [s.button, secondary && s.secondary, (pressed || disabled) && s.inactive]}>
-      <Text style={[s.buttonText, secondary && { color: task === 'stop' ? t.red : t.accent }]}>{task === 'check' && !handheld && receiver ? 'Check receiver' : taskName[task]}</Text>
+      <Text style={[s.buttonText, secondary && { color: task === 'stop' || task === 'revoke' ? t.red : t.accent }]}>{task === 'check' && !handheld && receiver ? 'Check receiver' : taskName[task]}</Text>
     </Pressable>;
   }
 
@@ -201,14 +261,16 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
     const box = isHand ? handheld : receiver;
     const other = isHand ? receiver : handheld;
     const expanded = picker === role;
+    const system = systemLabel(checked?.[role]?.os);
+    const label = system ? roleName[role] + ' · ' + system : roleName[role];
     return <View key={role} style={s.section}>
-      <Pressable accessibilityRole="button" accessibilityLabel={roleName[role] + ', ' + (box?.name ?? 'Choose a device')}
+      <Pressable accessibilityRole="button" accessibilityLabel={label + ', ' + (box?.name ?? 'Choose a device')}
         accessibilityState={{ expanded, disabled: !!busy }} testID={'vc-select-' + role} disabled={!!busy}
         onPress={() => setPicker(expanded ? null : role)}
         style={({ pressed }) => [s.row, pressed && s.inactive]}>
         <View style={s.icon}><Ionicons name={isHand ? 'game-controller-outline' : 'tv-outline'} size={23} color={t.accent} /></View>
         <View style={s.grow}>
-          <Text style={s.eyebrow}>{roleName[role]}</Text>
+          <Text style={s.eyebrow}>{label}</Text>
           <Text style={s.name}>{box?.name || 'Choose a device'}</Text>
           {box && <Text style={s.small}>{box.host}</Text>}
         </View>
@@ -234,7 +296,7 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
   }
 
   const message = feedback?.message ?? checked?.issues.join('\n');
-  const canEnable = !!backend && !!checked?.handheld?.model && checked.issues.length === 0;
+  const canEnable = !!(backend || steamSetup) && !!checked?.handheld?.model && checked.issues.length === 0;
   return <View style={[s.screen, { paddingTop: insets.top }]}>
     <View style={s.header}>
       <Pressable accessibilityLabel="Back" accessibilityRole="button" style={s.back}
@@ -245,11 +307,11 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
       <Text style={s.badge}>Beta</Text>
     </View>
     <ScrollView contentContainerStyle={[s.body, { paddingBottom: insets.bottom + 32 }]}>
-      <Text style={s.lede}>Use your handheld to play on the Steam Machine over Wi-Fi or Bluetooth.</Text>
+      <Text style={s.lede}>Control your Steam Machine or living-room PC over Wi-Fi or Bluetooth. Couchside detects SteamOS and Bazzite on each device. Bazzite support is experimental.</Text>
       {demo && <Text style={s.small}>Demo devices · No changes are made</Text>}
       {!enough && <View style={s.section}>
         <Text style={s.name}>Pair two devices first</Text>
-        <Text style={s.detail}>Add your handheld and Steam Machine in Setup. Both need a secure pairing and Couchside agent 2.9.144 or newer.</Text>
+        <Text style={s.detail}>Pair your handheld and receiving PC securely in Setup. Update Couchside on both devices before checking compatibility.</Text>
         <Pressable accessibilityRole="button" testID="vc-setup" onPress={() => router.navigate('/(tabs)/setup')}
           style={s.button}><Text style={s.buttonText}>Open Setup</Text></Pressable>
       </View>}
@@ -261,7 +323,7 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
           <Text style={s.swapText}>Swap devices</Text>
         </Pressable>}
         {!busy && message ? <Text accessibilityLiveRegion="polite" style={feedback?.error || checked?.issues.length ? s.warning : s.detail}>{message}</Text> : null}
-        {!busy && running === 'legacy' && <Text style={s.detail}>This receiver was set up separately. Select both devices and tap Enable controller once to manage it here.</Text>}
+        {!busy && running === 'legacy' && !checked?.issues.length && <Text style={s.detail}>This receiver was set up separately. Select both devices and tap Enable controller once to manage it here.</Text>}
         {!busy && running === 'managed' && checked?.receiver?.autostart && !enabled && <Text style={s.detail}>
           {checked.receiver.active ? 'Receiver is running and starts at login.' : 'Receiver is stopped but still set to start at login. Disable it to turn off automatic startup.'}
         </Text>}
@@ -269,18 +331,40 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
           <ActivityIndicator color={t.accent} />
           <Text style={[s.detail, s.grow]}>{progress}</Text>
         </View> : null}
-        {canEnable && backend && <View style={s.section} testID="vc-result" accessibilityLiveRegion="polite">
+        {canEnable && <View style={s.section} testID="vc-result" accessibilityLiveRegion="polite">
           <View style={s.notice}>
-            <Ionicons name={enabled ? 'checkmark-circle' : 'shield-checkmark-outline'} size={22} color={t.green} />
-            <Text style={[s.name, s.grow]}>{enabled ? 'Receiver enabled' : checked.receiver?.active ? 'Receiver is running' : 'Ready to set up'}</Text>
+            <Ionicons name={connection === 'unverified' ? 'alert-circle-outline' : enabled ? 'checkmark-circle' : 'shield-checkmark-outline'}
+              size={22} color={connection === 'unverified' ? t.text : t.green} />
+            <Text style={[s.name, s.grow]}>{connection === 'verified' ? 'Connection verified' : connection === 'unverified' ? 'Connection unverified'
+              : enabled ? 'Receiver enabled' : checked.receiver?.active ? 'Receiver is running' : 'Ready to set up'}</Text>
           </View>
-          <Text style={s.detail}>{checked.handheld?.model} → {backendLabel(backend)}</Text>
-          {backend === 'standard' && <Text style={s.small}>Steam Controller 2 mode is unavailable here. This receiver supports standard gamepad controls.</Text>}
-          {enabled && <Text style={s.small}>{!feedback ? 'Open the controller on your handheld and tap Connect. ' : ''}Triple-click View to disconnect.</Text>}
+          <Text style={s.detail}>{checked.handheld?.model} → {steamSetup ? 'Steam Controller 2 (automatic setup)' : backend && backendLabel(backend)}</Text>
+          {steamSetup ? <Text style={s.small}>{steamSetup}</Text> : backend === 'standard' && <Text style={s.small}>
+            {!enabled && running === 'managed' && checked.receiver?.canEnableSteam
+              ? 'To switch to Steam Controller 2, tap Disable receiver, then check both devices again.'
+              : 'Steam Controller 2 is unavailable. This receiver supports standard gamepad controls.'}
+          </Text>}
+          {!enabled && canGrantKeyboard(checked) && <View style={s.choice}>
+            <View style={s.grow}>
+              <Text style={s.option}>Grant keyboard and shortcut access</Text>
+              <Text style={s.small}>Let this handheld type in the focused app on the receiver during controller sessions.</Text>
+              {checked.receiver?.keyboardEnabled && <Text style={s.small}>A new grant replaces the current one. Leave off to keep existing access.</Text>}
+            </View>
+            <Switch testID="vc-keyboard" accessibilityLabel="Grant keyboard and shortcut access"
+              accessibilityHint="This handheld can type in the focused app on the receiver during controller sessions."
+              disabled={!!busy} value={requestKeyboard} onValueChange={value => { if (!gate.busy()) setGrantKeyboard(value); }} />
+          </View>}
+          {connection === 'unverified' ? <Text style={s.small}>Retry the network check or open the controller to use paired Bluetooth devices.</Text>
+            : enabled && <Text style={s.small}>{!feedback ? 'Open the controller on your handheld and tap Connect. ' : ''}Triple-click View to disconnect.</Text>}
         </View>}
         {!enabled && (!canEnable ? action('check') : <>{action('enable')}{action('check', true)}</>)}
-        {enabled && action('open')}
-        {enabled && feedback?.error && action('check', true)}
+        {connection === 'unverified' && action('verify')}
+        {enabled && action('open', connection === 'unverified')}
+        {enabled && connection !== 'unverified' && feedback?.error && action('check', true)}
+        {checked?.receiver?.keyboardEnabled && <View style={s.section}>
+          <Text style={s.detail}>One handheld has keyboard and shortcut access on this receiver.</Text>
+          {action('revoke', true)}
+        </View>}
         {running === 'managed' && action('stop', true)}
       </>}
     </ScrollView>

@@ -30,7 +30,9 @@ def package(output):
             entry.mode = 0o755 if name in ("Wi-Fi Pad", "enable-receiver.sh", "disable-receiver.sh") else 0o644
             archive.addfile(entry, files.extractfile(member))
         if not {"LICENSE", "NOTICE", "README.md", "install.py", "pad.py", "Wi-Fi Pad",
-                "phone_setup.py", "py_modules/standard.py",
+                "phone_setup.py", "py_modules/standard.py", "py_modules/artwork.py",
+                "controller-portrait.png", "controller-landscape.png", "controller-hero.png",
+                "controller-logo.png", "controller-icon.png",
                 "enable-receiver.sh", "disable-receiver.sh"}.issubset(seen):
             raise ValueError("The controller source distribution is incomplete")
 

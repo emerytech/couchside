@@ -144,6 +144,64 @@ class KernelTests(unittest.TestCase):
             self.assertEqual(self.feature(device, "83 00")[2:7], bytes.fromhex("01 02 13 00 00"))
             self.assertEqual(struct.unpack_from("=HHII", self.sent[0], 260)[1:], (5, 0x28DE, 0x1303))
 
+    @staticmethod
+    def output(report, rtype=1):
+        return struct.pack("=I4096sHB", 6, report, len(report), rtype)
+
+    def test_sdl_rumble_refresh_timeout_and_stop(self):
+        # SDL's type and intensity are both zero, including on nonzero rumble.
+        play = self.output(bytes.fromhex("80 00 0000 3412 00 ffff 00"))
+        stop = self.output(b"\x80" + bytes(9))
+        with sc2.Controller(self.serial) as device, patch.object(sc2.time, "monotonic") as clock:
+            clock.return_value = 1.
+            self.assertEqual(device.rumble_state(), (0, 0))
+            self.events += [struct.pack("=I", 2), play]
+            device.pump()
+            self.assertEqual(device.rumble_state(), (0x1234, 0xffff))
+            clock.return_value = 1.040
+            self.events.append(play)
+            device.pump()
+            clock.return_value = 1.130
+            self.assertEqual(device.rumble_state(), (0x1234, 0xffff))
+            clock.return_value = 1.161
+            self.assertEqual(device.rumble_state(), (0, 0))
+            self.events += [play, stop]
+            device.pump()
+            self.assertEqual(device.rumble_state(), (0, 0))
+            self.assertEqual(len(self.sent), 1)  # No reply needed to UHID_OUTPUT.
+
+    def test_set_output_rumble_coalesces_and_clears_on_close(self):
+        with sc2.Controller(self.serial) as device, patch.object(sc2.time, "monotonic", return_value=1.):
+            # OpenPuck sets type 4, max intensity, and per-motor speeds.
+            left = bytes.fromhex("80 04 0040 0040 00 0000 00")
+            right = bytes.fromhex("80 04 00c0 0000 00 00c0 00")
+            request = struct.pack("=IIBBH", 13, 32, 0x80, 1, 10) + right
+            self.events += [struct.pack("=I", 2), self.output(left), request]
+            device.pump()
+            self.assertEqual(device.rumble_state(), (0, 0xc000))
+            self.assertEqual(self.sent[-1], struct.pack("=IIH", 14, 32, 0))
+            self.events.append(struct.pack("=I", 5))
+            device.pump()
+            self.assertTrue(device.started)
+            self.assertEqual(device.rumble_state(), (0, 0))
+            self.events.append(self.output(left))
+            device.pump()
+            self.assertEqual(device.rumble_state(), (0x4000, 0))
+        self.assertEqual(device.rumble_state(), (0, 0))
+
+    def test_rumble_ignores_invalid_output_and_unrelated_features(self):
+        with sc2.Controller(self.serial) as device:
+            play = bytes.fromhex("80 04 ffff 1234 00 ffff 00")
+            self.events += [
+                self.output(play, rtype=0), self.output(play[:-1]), self.output(play+b"X"),
+                self.output(b"\x83" + play[1:]), self.output(b"\x80\xff" + play[2:]),
+                struct.pack("=IIBBH", 13, 1, 0x83, 1, 10) + play,
+                struct.pack("=IIBBH", 13, 2, 0x80, 1, 10) + b"\x83" + play[1:],
+            ]
+            device.pump()
+            self.feature(device, "80 09 04 ffff 1234 00 ffff 00")
+            self.assertEqual(device.rumble_state(), (0, 0))
+
     def test_unsupported_kernel_requests_receive_errors(self):
         with sc2.Controller(self.serial) as device:
             self.events += [

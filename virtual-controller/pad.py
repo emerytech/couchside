@@ -9,6 +9,7 @@ from pathlib import Path
 import signal
 import socket
 import sys
+import tempfile
 import threading
 import time
 
@@ -29,16 +30,76 @@ def _output(root):
     raise SystemExit("Invalid controller output. Choose steam or standard.")
 
 
-def _receiver(root):
+def _receiver(root, *, wait_for_seat=False):
     if _output(root) == "standard":
         if not os.access("/dev/uinput", os.W_OK):
             raise SystemExit("Standard gamepad needs write access to /dev/uinput on this Steam Machine.")
         from py_modules.standard import Controller
     else:
-        if not os.access("/dev/uhid", os.R_OK | os.W_OK):
-            raise SystemExit("Wi-Fi Pad needs read/write access to /dev/uhid on this Steam Machine.")
+        # At Bazzite login the user manager may start before udev assigns
+        # the active seat. Wait briefly without opening a network listener.
+        retries = 120 if wait_for_seat and handheld.system_id() == "bazzite" else 0
+        while not os.access("/dev/uhid", os.R_OK | os.W_OK):
+            if not retries:
+                raise SystemExit("Wi-Fi Pad needs read/write access to /dev/uhid on this Steam Machine.")
+            retries -= 1
+            time.sleep(.25)
         from py_modules.sc2 import Controller
     return Controller
+
+
+def _keyboard(root, serial):
+    """Gamepad pairing by itself never grants permission to type."""
+    permission = root / "keyboard-peer"
+    def allowed():
+        try:
+            return (permission.is_file() and not permission.is_symlink()
+                    and permission.read_bytes() == (serial + "\n").encode("ascii"))
+        except OSError:
+            return False
+
+    if not allowed():
+        return None
+    from py_modules.standard import Keyboard
+    return Keyboard(allowed)
+
+
+def _allow_keyboard(root, fingerprint):
+    allowed = {serial for serial, _ in link._peers(root, True).values()}
+    if fingerprint not in allowed:
+        raise SystemExit("Choose a paired handheld's certificate fingerprint.")
+    with tempfile.NamedTemporaryFile(dir=root, delete=False) as out:
+        out.write((fingerprint + "\n").encode("ascii"))
+    os.replace(out.name, root / "keyboard-peer")
+
+
+class InteractivePad:
+    """Merge local touchscreen gestures with the selected controller only."""
+
+    def __init__(self, pad, surface):
+        self.pad, self.surface = pad, surface
+
+    def read(self):
+        return self.surface.apply(self.pad.read())
+
+    def take_key(self):
+        return self.surface.take_key()
+
+    def discard_keys(self):
+        self.surface.keys.clear()
+
+    @property
+    def rumble_available(self):
+        return getattr(self.pad, "rumble_available", False)
+
+    @property
+    def rumble_percent(self):
+        if not getattr(self.surface, "rumble_enabled", True):
+            return 0
+        return getattr(self.surface, "rumble_percent", 100)
+
+    def rumble(self, strong, weak):
+        self.pad.rumble(strong, weak)
 
 
 class CheckDevice:
@@ -71,7 +132,9 @@ class CheckDevice:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["identity", "receive", "check-server",
-                                           "neutral", "launch", "devices", "endpoints"])
+                                           "neutral", "launch", "devices", "endpoints",
+                                           "allow-keyboard", "disable-keyboard"])
+    parser.add_argument("--peer", help="SHA-256 of the paired handheld's local.pem")
     parser.add_argument("--config", type=Path, default=link.CONFIG)
     parser.add_argument("--host")
     parser.add_argument("--transport", choices=("wifi", "bluetooth"), default="wifi")
@@ -79,6 +142,12 @@ def main():
     parser.add_argument("--seconds", type=int, choices=range(1,61), default=12)
     args = parser.parse_args()
     root = args.config
+    if args.action == "allow-keyboard":
+        _allow_keyboard(root, args.peer)
+        return
+    if args.action == "disable-keyboard":
+        (root / "keyboard-peer").unlink(missing_ok=True)
+        return
     if args.action == "endpoints":
         print(json.dumps(dict(routes=routes.addresses(), bluetooth=bluetooth_link.local_address())))
         return
@@ -93,7 +162,7 @@ def main():
         return
     stop = threading.Event()
     if args.action in ("receive", "check-server"):
-        factory = _receiver(root) if args.action == "receive" else CheckDevice
+        factory = _receiver(root, wait_for_seat=not args.once) if args.action == "receive" else CheckDevice
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: stop.set())
         with ExitStack() as stack:
@@ -106,7 +175,8 @@ def main():
                     print("Listening on Bluetooth RFCOMM", bluetooth_link.CHANNEL, flush=True)
                 except OSError as exc:
                     print("Bluetooth unavailable:", exc, flush=True)
-            link.serve(listener, root, stop, factory, once=args.once, radio=radio)
+            keys = (lambda serial: _keyboard(root, serial)) if args.action == "receive" else None
+            link.serve(listener, root, stop, factory, once=args.once, radio=radio, keyboard_factory=keys)
         return
     host = args.host or (root / "host").read_text().strip()
     if args.action == "neutral":
@@ -130,7 +200,7 @@ def main():
     from py_modules import launcher, legion
     profile = handheld.detect()
 
-    def start(cancel, update, transport):
+    def start(cancel, update, transport, surface):
         if profile is None or handheld.detect() != profile:
             raise RuntimeError("Unrecognized handheld. No controls have been captured.")
 
@@ -143,7 +213,7 @@ def main():
                 raise RuntimeError("Multiple built-in controllers detected. Disconnect extra controllers first.")
             update(dict(device=profile.name))
             with legion.Pad(pads[0]["path"]) as pad:
-                yield pad
+                yield InteractivePad(pad, surface)
 
         try:
             link.send(host, root, cancel, update, source, transport=transport)

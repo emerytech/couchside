@@ -15,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import call, patch
 
@@ -66,7 +67,10 @@ class Api(unittest.TestCase):
         self.enterContext(patch.object(agent, "_vc_home", return_value=self.home))
         self.enterContext(patch.object(agent, "_vc_env", return_value={}))
         self.model = self.enterContext(patch.object(agent, "_vc_model", return_value=None))
-        self.backend = self.enterContext(patch.object(agent, "_vc_backend", return_value="standard"))
+        self.backend = self.enterContext(patch.object(agent, "_vc_backend", return_value=("standard", True)))
+        self.can_load = self.enterContext(patch.object(agent, "_vc_can_load_uhid", return_value=False))
+        self.enterContext(patch.object(agent, "_vc_os", return_value="bazzite"))
+        self.issues = self.enterContext(patch.object(agent, "_vc_setup_issues", return_value={}))
         self.active = self.enterContext(patch.object(agent, "_vc_active", return_value=False))
         self.stage = self.enterContext(patch.object(agent, "_vc_stage"))
         self.run = self.enterContext(patch.object(subprocess, "run"))
@@ -89,7 +93,7 @@ class Api(unittest.TestCase):
             conn.close()
 
     def test_tls_and_auth_are_both_required(self):
-        for body in (None, PREPARE):
+        for body in (None, PREPARE, {"action": "enable-steam"}):
             self.request(body, token="wrong", code=401)
             self.request(body, secure=False, code=403)
         self.backend.assert_not_called()
@@ -98,6 +102,9 @@ class Api(unittest.TestCase):
 
     def test_unknown_actions_fields_routes_and_large_bodies_have_no_effect(self):
         for body in ([], {}, b"{", {"action": "shell"}, {"action": "open", "appid": 1},
+                     {"action": "enable-steam", "module": "uhid"},
+                     {"action": "enable-steam", "role": "receiver"},
+                     {"action": "enable-steam", "password": "ignored"},
                      {"action": "stop", "unit": UNIT}, dict(PREPARE, role="other"),
                      dict(PREPARE, url="https://example.com"), dict(PAIR, backend="auto"),
                      dict(PAIR, peer=dict(CARD, private="unexpected")),
@@ -115,6 +122,9 @@ class Api(unittest.TestCase):
     def test_status_never_installs_and_mock_never_runs(self):
         self.model.return_value = "Legion Go 2"
         self.assertEqual(self.request(), dict(ok=True, model="Legion Go 2", backend="standard",
+                                              os="bazzite", setupIssues={}, canVerify=True,
+                                              canEnableSteam=False, savedBackend=None,
+                                              canKeyboard=True, keyboardAccess=True, keyboardEnabled=False,
                                               active=False, autostart=False, installed=False, paired=False))
         wants = self.home / ".config/systemd/user/default.target.wants"
         wants.mkdir(parents=True)
@@ -125,6 +135,82 @@ class Api(unittest.TestCase):
             self.assertFalse(self.request(PREPARE)["ok"])
         self.stage.assert_not_called()
         self.run.assert_not_called()
+
+    def test_confirmed_driver_activation_is_fixed_and_rechecks_receiver_access(self):
+        self.can_load.return_value = True
+        self.assertTrue(self.request()["canEnableSteam"])
+        self.run.assert_not_called()
+        self.run.return_value = subprocess.CompletedProcess([], 0)
+        self.backend.side_effect = [("standard", True), ("standard", True), ("steam", True)]
+        with patch.object(agent.time, "sleep"):
+            self.assertEqual(self.request({"action": "enable-steam"}), {"ok": True})
+        self.run.assert_called_once_with(
+            ["/usr/bin/sudo", "-n", "-k", "/usr/bin/modprobe", "--use-blacklist", "uhid"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd="/", env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=4)
+        self.stage.assert_not_called()
+        self.assertFalse(self.config.exists())
+        self.backend.side_effect = None
+        self.backend.return_value = ("steam", True)
+        self.assertFalse(self.request()["canEnableSteam"])
+        self.assertTrue(self.request({"action": "enable-steam"})["ok"])
+        self.run.assert_called_once()
+
+    def test_cannot_force_activation_on_active_unapproved_or_other_os_receiver(self):
+        action = {"action": "enable-steam"}
+        self.assertFalse(self.request(action)["ok"])
+        self.can_load.return_value = True
+        with patch.object(agent, "_vc_os", return_value="steamos"):
+            self.assertFalse(self.request(action)["ok"])
+        with patch.object(Handler, "mock", True):
+            self.assertFalse(self.request(action)["ok"])
+        self.active.return_value = True
+        self.assertFalse(self.request(action)["ok"])
+        self.active.return_value = False
+        enabled = self.home / ".config/systemd/user/default.target.wants" / UNIT
+        enabled.parent.mkdir(parents=True)
+        enabled.symlink_to(enabled.parent.parent / UNIT)
+        self.assertFalse(self.request(action)["ok"])
+        self.run.assert_not_called()
+
+    def test_failure_or_missing_seat_access_preserves_standard_pair(self):
+        self.config.mkdir(parents=True)
+        (self.config/"output").write_bytes(b"standard\n")
+        (self.config/"peer.pem").write_bytes(b"unchanged")
+        self.can_load.return_value = True
+        with patch.object(agent.time, "sleep"):
+            for code in (1, 0):
+                self.run.return_value = subprocess.CompletedProcess([], code)
+                self.assertFalse(self.request({"action": "enable-steam"})["ok"])
+                self.assertEqual(self.request()["savedBackend"], "standard")
+                self.assertEqual((self.config/"peer.pem").read_bytes(), b"unchanged")
+        self.stage.assert_not_called()
+
+    def test_restore_driver_only_for_enabled_paired_steam_output(self):
+        self.config.mkdir(parents=True)
+        mode = self.config/"output"
+        unit = self.home/".config/systemd/user"/UNIT
+        link = unit.parent/"default.target.wants"/UNIT
+        link.parent.mkdir(parents=True)
+        unit.touch()
+        with patch.object(agent, "_vc_load_uhid") as load, patch.object(os.path, "lexists", return_value=False):
+            mode.write_bytes(b"steam")
+            agent._vc_restore_steam()
+            link.symlink_to(unit)
+            agent._vc_restore_steam()
+            (self.config/"peer.pem").touch()
+            for body in (b"standard", b"steam ", b"unknown"):
+                mode.write_bytes(body)
+                agent._vc_restore_steam()
+            mode.unlink()
+            mode.symlink_to(unit)
+            agent._vc_restore_steam()
+            load.assert_not_called()
+            mode.unlink()
+            mode.write_bytes(b"steam\n")
+            self.assertEqual(self.request()["savedBackend"], "steam")
+            agent._vc_restore_steam()
+            load.assert_called_once_with()
 
     def test_setup_actions_use_fixed_argv_and_only_return_public_data(self):
         self.base.mkdir(parents=True)
@@ -144,13 +230,75 @@ class Api(unittest.TestCase):
         self.launch.assert_not_called()
 
     def test_fail_closed_on_permission_changes_unsupported_models_and_busy_setup(self):
-        self.backend.return_value = "steam"
+        self.backend.return_value = ("steam", True)
         self.assertFalse(self.request(PAIR)["ok"])
-        self.backend.return_value = None
+        self.backend.return_value = (None, False)
         self.assertFalse(self.request(PREPARE)["ok"])
         self.assertFalse(self.request(dict(PREPARE, role="handheld"))["ok"])
         with agent._VC_LOCK:
             self.assertFalse(self.request({"action": "stop"})["ok"])
+        self.stage.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_receiver_limits_do_not_block_a_supported_handheld(self):
+        self.model.return_value = "Legion Go 2"
+        self.backend.side_effect = agent._ControllerError("local")
+        result = self.request()
+        self.assertEqual(result["os"], "bazzite")
+        self.assertIsNone(result["backend"])
+        self.assertEqual(set(result["setupIssues"]), {"receiver"})
+        self.assertFalse(result["keyboardAccess"])
+        self.stage.assert_not_called()
+
+    def test_authorize_revoke_and_verify_use_fixed_paired_actions(self):
+        self.base.mkdir(parents=True)
+        (self.base/"phone_setup.py").touch()
+        self.config.mkdir(parents=True)
+        self.model.return_value = "Legion Go 2"
+        self.assertFalse(self.request({"action": "verify"})["ok"])
+        for name in ("host", "peer.pem", "keyboard-peer"):
+            (self.config/name).touch()
+        self.assertTrue(self.request()["keyboardEnabled"])
+        for invalid in ({"action": "verify", "host": "10.0.0.1"}, dict(PAIR, keyboard=1),
+                        dict(PAIR, keyboard=True, role="handheld"), dict(PREPARE, keyboard=True),
+                        {"action":"disable-keyboard", "user":"other"}):
+            self.request(invalid, code=400)
+        self.backend.return_value = ("steam", False)
+        self.assertFalse(self.request(dict(PAIR, backend="steam", keyboard=True))["ok"])
+        self.run.assert_not_called()
+        self.backend.return_value = ("standard", True)
+        for req, reply in ((dict(PAIR, keyboard=True), dict(ok=True, active=True, keyboard=True)),
+                           ({"action":"verify"}, dict(ok=True))):
+            self.run.return_value = subprocess.CompletedProcess([], 0, json.dumps(reply).encode(), b"")
+            self.assertEqual(self.request(req), reply)
+            self.assertEqual(json.loads(self.run.call_args.kwargs["input"]), req)
+        self.stage.assert_not_called()
+
+    def test_revoke_without_helper_preserves_pair_and_rejects_foreign_files(self):
+        revoke = {"action": "disable-keyboard"}
+        self.assertEqual(self.request(revoke), dict(ok=True, keyboard=False))
+        self.assertFalse(self.config.exists())
+        self.config.mkdir(parents=True)
+        peer = self.config / "peer.pem"
+        peer.write_text("pinned")
+        grant = self.config / "keyboard-peer"
+        for method in (grant.symlink_to, grant.hardlink_to):
+            method(peer)
+            self.assertFalse(self.request(revoke)["ok"])
+            self.assertTrue(grant.samefile(peer))
+            grant.unlink()
+        grant.write_text("a" * 64 + "\n")
+        fd = os.open(self.config, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            agent.fcntl.flock(fd, agent.fcntl.LOCK_EX)
+            self.assertFalse(self.request(revoke)["ok"])
+            self.assertTrue(grant.exists())
+        finally:
+            os.close(fd)
+        for _ in range(2):
+            self.assertEqual(self.request(revoke), dict(ok=True, keyboard=False))
+            self.assertFalse(grant.exists())
+        self.assertEqual(peer.read_text(), "pinned")
         self.stage.assert_not_called()
         self.run.assert_not_called()
 
@@ -177,17 +325,110 @@ class Api(unittest.TestCase):
                     + b'\x01Exe\x00"' + str(exe).encode() + b'"\x00\x08')
         vdf = folder / "shortcuts.vdf"
         wrong = entry(46, self.base / "Wi-Fi Pad Extra")
+        helper = self.base / "py_modules/artwork.py"
+        helper.parent.mkdir(parents=True)
+        helper.touch()
         vdf.write_bytes(wrong)
         self.assertFalse(self.request({"action": "open"})["ok"])
         self.launch.assert_not_called()
+        self.run.assert_not_called()
         vdf.write_bytes(wrong * (agent.MAX_SHORTCUTS + 1) + entry(47, self.base / "Wi-Fi%20Pad"))
         with patch.object(agent, "SS_FIRST_LAUNCH_GAP_S", 0):
+            self.run.side_effect = subprocess.TimeoutExpired("artwork", 3)
             self.assertTrue(self.request({"action": "open"})["ok"])
+            self.assertEqual(self.run.call_args.args[0], ["/usr/bin/python3", "-IB", str(helper)])
+            helper.unlink()  # Older packages still open.
             self.assertTrue(self.request({"action": "open"})["ok"])
+        self.run.assert_called_once()
         self.assertEqual(self.launch.call_count, 3)
         for item in self.launch.call_args_list:
             self.assertEqual(item.args[0], ["steam", "steam://rungameid/%d" % agent._ss_gameid(47)])
         self.stage.assert_not_called()
+
+
+class SystemSelection(unittest.TestCase):
+    def test_account_policy_matches_signed_module_on_both_distros(self):
+        import platform
+        import runpy
+        module = runpy.run_path(str(ROOT/"virtual-controller/py_modules/handheld.py"))
+        for system, name, uid, path, accepted in (
+                ("bazzite","player",1000,"/var/home/player",True),
+                ("bazzite","player",1000,"/home/player",True),
+                ("steamos","deck",1000,"/home/deck",True),
+                ("steamos","player",1000,"/home/player",False),
+                ("bazzite","root",0,"/root",False),
+                ("bazzite","player",80,"/home/player",False),
+                ("bazzite","player",1000,"/home/other",False),
+                ("bazzite","player",1000,"/var/home/player/../other",False),
+                ("fedora","player",1000,"/home/player",False)):
+            user = SimpleNamespace(pw_uid=uid, pw_dir=path, pw_name=name)
+            with self.subTest(system=system,name=name,home=path,uid=uid), \
+                    patch.object(platform,"freedesktop_os_release",return_value={"ID":system}), \
+                    patch.object(agent.sys,"platform","linux"), patch.object(agent,"UID",uid), \
+                    patch.object(os,"getuid",return_value=uid),patch.object(os,"geteuid",return_value=uid), \
+                    patch("pwd.getpwuid",return_value=user), patch.object(Path,"is_symlink",return_value=False), \
+                    patch.object(Path,"is_dir",return_value=True),patch.object(Path,"stat",return_value=SimpleNamespace(st_uid=uid)), \
+                    patch.object(Path,"resolve",return_value=Path(path)):
+                self.assertEqual(module["system_id"]() or "linux", agent._vc_os())
+                self.assertEqual(module["account_supported"](user), accepted)
+                if accepted:
+                    self.assertEqual(agent._vc_home(), Path(path))
+                    with patch.object(os,"geteuid",return_value=0):
+                        self.assertFalse(module["account_supported"](user))
+                        with self.assertRaises(agent._ControllerError):
+                            agent._vc_home()
+                else:
+                    with self.assertRaises(agent._ControllerError):
+                        agent._vc_home()
+
+    def test_receiver_does_not_require_handheld_stack_and_deck_can_use_native_input(self):
+        with patch.object(agent, "_vc_env", return_value={}), patch.object(shutil, "which", return_value="ok"), \
+                patch.object(subprocess, "run") as run:
+            self.assertEqual(agent._vc_setup_issues(None, "bazzite"), {})
+            run.assert_not_called()
+            run.side_effect = lambda args, **kw: SimpleNamespace(returncode=int("inputplumber.service" in args))
+            self.assertEqual(agent._vc_setup_issues("Steam Deck LCD", "bazzite"), {})
+            result = agent._vc_setup_issues("Legion Go 2", "bazzite")
+            self.assertIn("InputPlumber", result["sender"])
+            self.assertNotIn("receiver", result)
+
+
+class DriverPolicy(unittest.TestCase):
+    def test_bazzite_needs_unmodified_stock_rule_missing_driver_and_existing_grant(self):
+        policy = b'KERNEL=="uhid", TAG+="uaccess"\n'
+        with patch.object(agent, "_vc_os", return_value="bazzite") as system, \
+                patch.object(os.path, "lexists", return_value=False) as exists, \
+                patch.object(os, "lstat", return_value=SimpleNamespace(st_mode=0o100644, st_uid=0)) as info, \
+                patch("builtins.open", side_effect=lambda *_: io.BytesIO(policy)), \
+                patch.object(os, "access", return_value=True), \
+                patch.object(subprocess, "run") as probe, \
+                patch.object(agent, "_sudo_nopasswd_allows", return_value=True) as granted:
+            driver = b"insmod /lib/modules/6.18/kernel/drivers/hid/uhid.ko.zst \n"
+            probe.return_value = subprocess.CompletedProcess([], 0, driver)
+            self.assertTrue(agent._vc_can_load_uhid())
+            granted.assert_called_once_with("/usr/bin/modprobe --use-blacklist uhid")
+            self.assertIn("--dry-run", probe.call_args.args[0])
+            for result in (b"", b"install /bin/false", b"insmod /tmp/uhid.ko", driver * 2):
+                probe.return_value.stdout = result
+                self.assertFalse(agent._vc_can_load_uhid())
+            probe.return_value.stdout = driver
+            granted.return_value = False
+            self.assertFalse(agent._vc_can_load_uhid())
+            granted.return_value = True
+            for path in ("/sys/class/misc/uhid", "/etc/udev/rules.d/60-sunshine-ublue.rules",
+                         "/run/udev/rules.d/60-sunshine-ublue.rules",
+                         "/etc/modules-load.d/couchside-uhid.conf",
+                         "/run/modules-load.d/couchside-uhid.conf"):
+                exists.side_effect = lambda name: name == path
+                self.assertFalse(agent._vc_can_load_uhid())
+            exists.side_effect = None
+            info.return_value.st_uid = 1000
+            self.assertFalse(agent._vc_can_load_uhid())
+            info.return_value.st_uid = 0
+            policy = b'# ' + policy
+            self.assertFalse(agent._vc_can_load_uhid())
+            system.return_value = "steamos"
+            self.assertFalse(agent._vc_can_load_uhid())
 
 
 class Packaging(unittest.TestCase):
@@ -266,13 +507,15 @@ class Packaging(unittest.TestCase):
 
     def test_user_manager_probe_prefers_steam_then_standard_then_neither(self):
         with patch.object(agent, "_vc_env", return_value={}), patch.object(subprocess, "run") as run:
-            for stdout, expected in (("steam\n", "steam"), ("standard\n", "standard"), ("", None)):
+            for stdout, expected in (("steam\n", ("steam",False)), ("both\n", ("steam",True)),
+                                     ("standard\n", ("standard",True)), ("", (None,False))):
                 run.return_value = subprocess.CompletedProcess([], 0, stdout)
                 self.assertEqual(agent._vc_backend(), expected)
             argv = run.call_args.args[0]
             self.assertEqual(argv[:2], ["/usr/bin/systemd-run", "--user"])
             probe = argv[-1]
-        for uhid, uinput, expected in ((True, True, "steam"), (False, True, "standard"), (False, False, None)):
+        for uhid, uinput, expected in ((True, True, "both"), (True, False, "steam"),
+                                       (False, True, "standard"), (False, False, None)):
             with patch.object(os, "lstat", return_value=os.stat("/dev/null")), \
                     patch.object(os, "access", side_effect=lambda p, _: uhid if p == "/dev/uhid" else uinput), \
                     patch("builtins.print") as output:

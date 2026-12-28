@@ -1,12 +1,15 @@
 """Exercise the real SSH payloads in a private local directory."""
 import hashlib
+import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import install
 
@@ -42,6 +45,51 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual((self.root/"peer.pem").read_bytes(), b"existing")
 
 
+class DependencyTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        agent = self.home/".local/opt/couchside/couchsided.py"
+        agent.parent.mkdir(parents=True)
+        agent.touch()
+        self.enterContext(patch.dict(os.environ, HOME=str(self.home)))
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.home)
+        self.account = SimpleNamespace(pw_uid=os.getuid(), pw_dir=str(self.home), pw_name="player")
+        self.enterContext(patch("pwd.getpwuid", return_value=self.account))
+        self.enterContext(patch("sys.argv", ["-", "sender"]))
+        self.enterContext(patch("subprocess.check_output", return_value=b"OpenSSL 3.5.0"))
+        self.run = self.enterContext(patch("subprocess.run", return_value=SimpleNamespace(returncode=0)))
+        self.printed = self.enterContext(patch("builtins.print"))
+        self.namespace = dict(system_id=lambda: "bazzite", account_supported=lambda user: user is self.account,
+                              detect=lambda: SimpleNamespace(key="go2", name="Legion Go 2"))
+        self.which = self.enterContext(patch("shutil.which", side_effect=lambda name:
+                                             name if name != "steamos-add-to-steam" else None))
+
+    def test_native_steam_allows_bazzite_preflight_without_steamos_helper(self):
+        self.enterContext(patch.dict(sys.modules, {"gi": Mock(), "gi.repository": Mock(), "cairo": Mock()}))
+        exec(install._CHECK, self.namespace)
+        result = json.loads(self.printed.call_args.args[0])
+        self.assertEqual((result["model"], result["system"]), ("Legion Go 2", "bazzite"))
+        self.assertTrue(any(c.args[0] == "steam" for c in self.which.call_args_list))
+        self.run.side_effect = lambda command, **kwargs: SimpleNamespace(
+            returncode=int(command[-1] == "inputplumber.service"))
+        with self.assertRaisesRegex(SystemExit, "Bazzite Deck 44"):
+            exec(install._CHECK, self.namespace)
+        self.which.side_effect = lambda name: None if name in ("steam", "steamos-add-to-steam") else name
+        with self.assertRaisesRegex(SystemExit, "native Steam client"):
+            exec(install._CHECK, self.namespace)
+
+    def test_wrong_user_cwd_and_symlinked_directories_fail_before_commands(self):
+        with patch.dict(self.namespace, account_supported=lambda user: False), self.assertRaises(SystemExit):
+            exec(install._CHECK, self.namespace)
+        with patch.object(Path, "cwd", return_value=self.home.parent), self.assertRaises(SystemExit):
+            exec(install._CHECK, self.namespace)
+        (self.home/".config").symlink_to(self.home)
+        with self.assertRaisesRegex(SystemExit, "Unexpected link"):
+            exec(install._CHECK, self.namespace)
+        self.run.assert_not_called()
+
+
 class PairedInstallTests(unittest.TestCase):
     def test_setup_and_update_in_two_isolated_homes(self):
         # Run the shipped shell payloads, key generation, exchange, and actual
@@ -49,7 +97,7 @@ class PairedInstallTests(unittest.TestCase):
         import socket
         import threading
         from py_modules import link
-        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         homes = {name: base/name for name in ("handheld", "machine")}
         for home in homes.values():
             agent = home/".local/opt/couchside/couchsided.py"
@@ -80,6 +128,14 @@ class PairedInstallTests(unittest.TestCase):
                 patch.object(install, "preflight", return_value=machine), patch("builtins.print"):
             install.setup("handheld", "machine", "box.local", info)
             original = (receiver/"local.pem").read_bytes()
+            desktop = homes["handheld"]/".local/share/applications/couchside-virtual-controller.desktop"
+            self.assertIn(f"Icon={homes['handheld']/install.BASE}/controller-icon.png", desktop.read_text())
+            cfg = homes["handheld"]/".steam/steam/userdata/1/config"
+            appid = 0x92000801
+            vdf = (b"\0shortcuts\0\x000\0\x02appid\0" + struct.pack("<I", appid)
+                   + b'\x01Exe\0"' + os.fsencode(desktop) + b'"\0\x08\x08')
+            (cfg/"shortcuts.vdf").write_bytes(vdf)
+            (sender/"shortcut-requested").unlink()
             for conf in (sender, receiver):
                 (conf/"output").write_text("standard")
             info["pin"] = machine["identity"] = hashlib.sha256(original).hexdigest()
@@ -87,6 +143,9 @@ class PairedInstallTests(unittest.TestCase):
             for conf in (sender, receiver):
                 self.assertEqual((conf/"output").read_text(), "steam")
         self.assertEqual((homes["handheld"]/"calls").read_text(), "registered\n")
+        self.assertEqual((cfg/"shortcuts.vdf").read_bytes(), vdf)
+        self.assertEqual((cfg/f"grid/{appid}p.png").read_bytes(),
+                         (install.HERE/"controller-portrait.png").read_bytes())
         self.assertEqual((sender/"peer.pem").read_bytes(), original)
         self.assertEqual((receiver/"peer.pem").read_bytes(), (sender/"local.pem").read_bytes())
         self.assertNotEqual((sender/"private.key").read_bytes(), (receiver/"private.key").read_bytes())
@@ -121,6 +180,7 @@ class LocalHandheldTests(unittest.TestCase):
         self.pin = ""
         self.slot = b"primary"
         self.commands = []
+        self.target = "deck@steam-machine.local"
         self.info = {"model": "Legion Go 2", "identity": "", "boot": "handheld"}
 
     def command(self, argv, *, input=None, cwd=None):
@@ -130,19 +190,21 @@ class LocalHandheldTests(unittest.TestCase):
             self.assertEqual(cwd, Path.home())
         else:
             self.assertEqual(argv[0], "/usr/bin/ssh")
-            self.assertEqual(argv[-2], "deck@steam-machine.local")
+            self.assertEqual(argv[-2], self.target)
             self.assertIn("ProxyCommand=false", argv)
             self.assertIn("StrictHostKeyChecking=yes", argv)
         script = argv[-1]
         self.commands.append((local, script, input))
         if "/usr/bin/python3 -IB -" in script:
             compile(input, "<preflight>", "exec")
+            self.assertIn(b"def system_id(", input)
+            self.assertIn(b"def account_supported(", input)
             if local:
                 self.assertIn(b"def detect(", input)
                 return install.json.dumps(dict(self.info, pin=self.pin)).encode()
             if self.fail_receiver:
                 raise subprocess.CalledProcessError(1, argv)
-            return b'{"boot":"receiver","identity":"","pin":""}'
+            return b'{"boot":"receiver","identity":"","pin":"","system":"bazzite"}'
         if "pad.py identity" in script:
             self.assertIn(b"py_modules/handheld.py", input)
             self.assertIn("chmod 700 'Wi-Fi Pad' enable-receiver.sh disable-receiver.sh", script)
@@ -183,6 +245,17 @@ class LocalHandheldTests(unittest.TestCase):
         self.assertFalse(any("$(touch" in cmd for cmd in scripts))
         self.assertTrue(any(local and data == b"steam-machine.local\n"
                             for local, _, data in self.commands))
+
+    def test_mixed_systems_keep_login_out_of_the_controller_host(self):
+        self.info["system"] = "steamos"
+        self.target = "player-two@steam-machine.local"
+        install.main(["--local-handheld", self.target])
+        for call in self.run.call_args_list:
+            self.assertIn(self.target, call.args[0])
+        self.assertTrue(any(data == b"steam-machine.local\n" for _, _, data in self.commands))
+        self.assertFalse(any(data == (self.target + "\n").encode() for _, _, data in self.commands))
+        self.assertIn("SteamOS", str(self.output.call_args_list))
+        self.assertIn("Bazzite", str(self.output.call_args_list))
 
     def test_active_receiver_offers_restart(self):
         self.active = True
@@ -227,7 +300,9 @@ class LocalHandheldTests(unittest.TestCase):
 
     def test_reject_ambiguous_or_unsafe_arguments(self):
         with patch("sys.stderr"):
-            for args in (["deck@foo"], ["host;id"], ["-V"], ["127.0.0.1"], ["1.2.3.456"],
+            for args in (["deck@@foo"], ["root@foo"], ["@foo"], ["-oProxyCommand=bad@host"],
+                         ["u@127.0.0.1"], ["u;id@host"], ["u@host;id"], ["a" * 33 + "@host"],
+                         ["host;id"], ["-V"], ["127.0.0.1"], ["1.2.3.456"],
                          ["foo", "other"], ["host", "--host", "other"]):
                 with self.subTest(args=args), self.assertRaises(SystemExit):
                     install.main(["--local-handheld", *args])
