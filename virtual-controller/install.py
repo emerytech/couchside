@@ -175,6 +175,9 @@ def bundle():
                      "tests/test_handheld.py", "tests/test_deck.py", "tests/test_install.py",
                      "py_modules/legion.py", "py_modules/link.py", "py_modules/launcher.py",
                      "tests/preview.py", "tests/test_sc2.py", "tests/test_legion.py",
+                     "py_modules/receivers.py", "tests/test_receivers.py",
+                     "py_modules/discovery.py", "tests/test_discovery.py", "py_modules/pairing_ui.py",
+                     "py_modules/pairing.py", "tests/test_pairing.py",
                      "py_modules/routes.py", "py_modules/bluetooth_link.py",
                      "tests/test_routes.py", "tests/test_bluetooth_link.py", "tests/test_link.py"):
             if (HERE/name).is_symlink() or not (HERE/name).is_file():

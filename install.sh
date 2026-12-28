@@ -325,6 +325,7 @@ NO_DECKY=0
 DECKY_OPTIN=0   # --decky: undo a persisted panel opt-out (see DECKY_PANEL_OFF)
 DECKY_PANEL=1   # resolved once per run by decky_panel_resolve
 NO_OPEN=0
+OFFER_CONTROLLER=0
 SHOW_TOKEN=0
 FRESH_TOKEN=0   # flipped to 1 only on a truly fresh token mint (see below)
 
@@ -354,14 +355,18 @@ Usage: install.sh [--no-sudoers] [--no-decky|--decky] [--screensaver] [--no-scre
   --virtual-controller=[USER@]HOST
                     set up the SteamOS or Bazzite beta over SSH from the
                     handheld. Run separately after installing Couchside.
-  --no-open         don't auto-open the on-screen pairing tutorial on a fresh
-                    install (it only ever opens on a first install anyway)
+  --offer-controller  offer the Steam shortcut even on an existing handheld install
+  --no-open         skip opening the pairing tutorial or controller on first install
   --show-token      print the bearer token and pairing link as plain text in
                     the closing banner (KI-022: by default only the QR is
                     shown, so the secret doesn't persist in scrollback,
                     screenshots, or screen shares)
   --uninstall       remove the agent (asks before deleting the token/sudoers)
   --help            this text
+
+On supported handhelds the first interactive install offers a Virtual
+Controller (Beta) Steam shortcut. To add it later, run
+couchside virtual-controller --handheld
 
 The Couchside Player add-on (EXPERIMENTAL: streaming services on the TV, driven
 from your phone) is asked about on a terminal and, when it cannot ask, is left
@@ -375,7 +380,8 @@ USAGE
 }
 
 # This path is also installed alongside the CLI, with the same pinned keys.
-# A normal agent install or update never fetches or activates the controller.
+# Only explicit opt-in fetches the controller. Keep this SSH path separate
+# from the local Steam shortcut, which doesn't need receiver login details.
 virtual_controller_setup() (
     set -euo pipefail
     umask 077
@@ -428,6 +434,7 @@ for arg in "$@"; do
         --player)         COUCHSIDE_PLAYER=1 ;;
         --no-player)      COUCHSIDE_PLAYER=0 ;;
         --no-open)        NO_OPEN=1 ;;
+        --offer-controller) OFFER_CONTROLLER=1 ;;
         --show-token)     SHOW_TOKEN=1 ;;
         --uninstall)      UNINSTALL=1 ;;
         --help|-h)        usage; exit 0 ;;
@@ -2603,6 +2610,9 @@ confirm_tty() {
 case "${1:-help}" in
   virtual-controller)
     shift
+    if [ "$#" = 1 ] && [ "$1" = --handheld ]; then
+        exec python3 -IB "$DAEMON" --handheld-launcher open
+    fi
     exec bash "$DIR/virtual-controller-setup.sh" "$@"
     ;;
   update|upgrade)
@@ -3110,7 +3120,8 @@ else:
 couchside — manage the Couchside agent on this box
   couchside update          show the release notes, then update on confirm
   couchside update -y       update without the prompt
-  couchside virtual-controller [USER@]HOST   set up the SteamOS or Bazzite beta from the handheld
+  couchside virtual-controller --handheld   add the Steam tile and find a PC without a phone
+  couchside virtual-controller [USER@]HOST   set up the controller using SSH from the handheld
   couchside allow-updates on|off   let (or stop) the phone app trigger updates
   couchside allow-system-updates on|off   let the app run system package updates (root, via fixed wrappers)
   couchside allow-decky on|off|status     let the app install/manage Decky Loader + plugins (root; shows what it grants first)
@@ -3678,6 +3689,27 @@ for entry in "${OLD_INSTALLS[@]}"; do
 done
 
 # ---------------------------------------------------------------------------
+# On a fresh interactive handheld installation offer a Steam tile before
+# opening the phone tutorial. Defer launch until all terminal questions finish.
+# Never launch, download or replace controller files on an unattended update.
+HANDHELD_LAUNCHER=""
+offer_handheld_launcher() {
+    [ "$FRESH_TOKEN" = 1 ] || [ "${OFFER_CONTROLLER:-0}" = 1 ] || return 0
+    { true </dev/tty; } 2>/dev/null || return 0
+    python3 -IB "$DAEMON_PATH" --handheld-launcher check 2>/dev/null || return 0
+    say "Optional Couchside Virtual Controller (Beta)"
+    note "Use this handheld to play on another Couchside PC over your home network."
+    note "You can pair from the handheld without a phone. Start Steam and sign in first."
+    if ask_yn "Add Couchside Virtual Controller to Steam?"; then
+        if [ "$NO_OPEN" = 1 ]; then HANDHELD_LAUNCHER=install; else HANDHELD_LAUNCHER=open; fi
+        NO_OPEN=1  # Leave the terminal QR available without launching two windows.
+    else
+        note "To add it later, run couchside virtual-controller --handheld"
+    fi
+}
+offer_handheld_launcher
+
+# ---------------------------------------------------------------------------
 # (j) Verify + pairing info
 # ---------------------------------------------------------------------------
 say "Checking the local Couchside service before showing a pairing code"
@@ -3780,7 +3812,11 @@ if [ -n "$PAIR_URL" ]; then
     pair_host="${PAIR_URL#*#host=}"
     pair_port="${PAIR_URL#*&port=}"
     echo " Couchside agent is running on ${pair_host%%&*}:${pair_port%%&*}"
-    echo " Pair Couchside by scanning the QR below with your phone camera."
+    if [ -n "${HANDHELD_LAUNCHER:-}" ]; then
+        echo " Phone pairing is optional. You can skip the QR to use Virtual Controller."
+    else
+        echo " Pair Couchside by scanning the QR below with your phone camera."
+    fi
     echo " The code contains your pairing token. Keep it private."
 else
     note "Pairing QR unavailable. Check 'couchside tls status' and the service log."
@@ -3811,8 +3847,13 @@ print(qr["render_terminal"](qr["build_qr"](sys.stdin.read())))' "$INSTALL_DIR/qr
 fi
 
 echo
-echo "On your phone, open Couchside and choose Scan for boxes in Setup."
-echo "Enter the six-digit PIN shown on your computer to pair."
+if [ -n "${HANDHELD_LAUNCHER:-}" ]; then
+    echo "To pair a controller, open Virtual Controller in Steam on the handheld."
+    echo "Select a PC and enter the six-digit PIN shown on its screen."
+else
+    echo "On your phone, open Couchside and choose Scan for boxes in Setup."
+    echo "Enter the six-digit PIN shown on your computer to pair."
+fi
 echo
 echo "To re-show this later without a terminal: launch the 'Couchside — Pair"
 echo "Phone' tile from your Steam library (Game Mode included, it opens in Steam's"
@@ -3948,5 +3989,10 @@ PYTHEMES
     fi
 }
 offer_steam_themes
+
+if [ -n "$HANDHELD_LAUNCHER" ]; then
+    python3 -IB "$DAEMON_PATH" --handheld-launcher "$HANDHELD_LAUNCHER" ||
+        note "Couchside is installed. To retry with Steam running, run couchside virtual-controller --handheld"
+fi
 
 } # end partial-download guard — see the matching `{` near the top

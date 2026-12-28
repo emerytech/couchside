@@ -92,6 +92,186 @@ class Api(unittest.TestCase):
         finally:
             conn.close()
 
+    def controller_setup(self):
+        # The real HTTP/TLS servers run only on loopback. Simulate a LAN peer,
+        # a receiver session, and a deterministic on-screen code for these tests.
+        self.enterContext(patch.object(agent, "_CONTROLLER_PIN", None))
+        self.enterContext(patch.object(agent, "PAIR_PIN", None))
+        self.enterContext(patch.object(agent, "CONFIG_ERROR", None))
+        self.enterContext(patch.object(Handler, "tls_info", {"port": self.https, "fp": "e" * 64}))
+        self.enterContext(patch.object(agent.secrets, "randbelow", return_value=13579))
+        self.clock = self.enterContext(patch.object(agent, "time", wraps=agent.time))
+        self.clock.monotonic.return_value = 1000
+        self.show = self.enterContext(patch.object(agent, "pair_show_on_box_url"))
+        self.lan = self.enterContext(patch.object(agent, "_controller_lan", return_value=True))
+        self.peer = dict(CARD, routes=[])
+        canonical = json.dumps(self.peer, sort_keys=True, separators=(",", ":")).encode()
+        self.start = dict(action="start", digest=hashlib.sha256(canonical).hexdigest())
+
+    def unpaired(self, body=None, *, path="/api/controller-pair", secure=True, code=200, headers=None):
+        # No Authorization header, even on requests expected to succeed.
+        conn = (http.client.HTTPSConnection("127.0.0.1", self.https, context=self.client, timeout=4)
+                if secure else http.client.HTTPConnection("127.0.0.1", self.http, timeout=4))
+        try:
+            data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
+            conn.request("GET" if body is None else "POST", path, data,
+                         {"Content-Type": "application/json", **(headers or {})})
+            response = conn.getresponse()
+            raw = response.read().decode()
+            self.assertEqual(response.status, code, raw)
+            self.assertNotIn(Handler.token, raw)
+            if path != "/api/ping" and code == 200:
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            if path == "/controller-pair" and code == 200:
+                return raw
+            return json.loads(raw)
+        finally:
+            conn.close()
+
+    def begin_controller(self):
+        reply = self.unpaired(self.start)
+        self.assertEqual(set(reply), {"ok", "session"})
+        self.assertIs(reply["ok"], True)
+        self.assertRegex(reply["session"], "^[0-9a-f]{64}$")
+        return dict(action="finish", session=reply["session"], peer=self.peer, pin="013579")
+
+    def test_controller_lan_and_discovery_capability(self):
+        for ip in ("10.2.3.4", "172.16.0.1", "172.31.255.2", "192.168.5.7"):
+            self.assertTrue(agent._controller_lan(ip))
+        for ip in ("127.0.0.1", "8.8.8.8", "172.32.0.1", "169.254.2.2", "::1", "host.local"):
+            self.assertFalse(agent._controller_lan(ip))
+        self.controller_setup()
+        def ping():
+            return self.unpaired(path="/api/ping", secure=False)
+        self.assertEqual(ping()["controller_pairing"], 1)
+        for obj, key, value in ((Handler, "mock", True), (Handler, "tls_info", None),
+                                (agent, "CONFIG_ERROR", "bad config")):
+            with patch.object(obj, key, value):
+                self.assertNotIn("controller_pairing", ping())
+                self.unpaired(self.start, code=403)
+        self.config.mkdir(parents=True)
+        (self.config/"host").write_text("saved-pc.local")
+        self.assertNotIn("controller_pairing", ping())
+        self.unpaired(self.start, code=403)
+        self.show.assert_not_called()
+        self.stage.assert_not_called()
+
+    def test_controller_pair_requires_https_private_lan_and_native_json(self):
+        self.controller_setup()
+        self.unpaired(self.start, secure=False, code=403)
+        self.lan.return_value = False
+        self.unpaired(self.start, headers={"X-Forwarded-For": "10.0.0.42"}, code=403)
+        self.lan.assert_called_once_with("127.0.0.1")
+        self.lan.return_value = True
+        for header in ({"Origin": "https://example.com"}, {"Sec-Fetch-Site": "same-origin"}):
+            self.unpaired(self.start, headers=header, code=403)
+        for header in ({"Content-Type": "text/plain"}, {"Transfer-Encoding": "chunked"}):
+            self.unpaired(self.start, headers=header, code=400)
+        for body in (b"", b"{", b"\xff", b" " * 12289):
+            self.unpaired(body, code=400)
+        self.assertEqual(self.unpaired({})["error"], "expired")
+        for body in ([], dict(self.start, digest="g" * 64), dict(self.start, digest=42),
+                     dict(self.start, keyboard=True), dict(self.start, peer=CARD)):
+            self.assertEqual(self.unpaired(body), {"ok": False, "error": "invalid"})
+        self.request(dict(action="enroll-controller", role="receiver", peer=self.peer), code=400)
+        self.assertIsNone(agent._controller_pin_state())
+        self.show.assert_not_called()
+        self.stage.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_controller_pin_local_screen_only_and_no_phone_token_or_keyboard(self):
+        self.controller_setup()
+        finish = self.begin_controller()
+        self.show.assert_called_once_with(f"http://localhost:{Handler.port}/controller-pair")
+        self.assertIsNone(agent.pair_pin_active())
+        self.assertEqual(self.unpaired(self.start), {"ok": False, "error": "busy"})
+        self.show.assert_called_once()
+        for path in ("/controller-pair", "/controller-pair/status"):
+            self.unpaired(path=path, headers={"Host": "127.0.0.1.example.com"}, code=403)
+            with patch.object(Handler, "_is_loopback", return_value=False):
+                self.unpaired(path=path, headers={"Host": "localhost"}, code=403)
+        page = self.unpaired(path="/controller-pair", secure=False)
+        self.assertIn("013 579", page)
+        self.assertNotIn(finish["session"], page)
+        self.assertEqual(self.unpaired(path="/controller-pair/status"),
+                         {"check": agent._controller_pin_state()[1]})
+        for invalid in (dict(finish, keyboard=True), dict(finish, backend="steam"), dict(finish, pin=13579),
+                        dict(finish, peer=CARD), dict(finish, peer=dict(self.peer, secret="x"))):
+            self.assertEqual(self.unpaired(invalid), {"ok": False, "error": "invalid"})
+        self.run.assert_not_called()
+        self.stage.assert_not_called()
+        self.active.return_value = True
+        self.base.mkdir(parents=True)
+        (self.base/"phone_setup.py").touch()
+        self.run.side_effect = [subprocess.CompletedProcess([], 0, json.dumps(reply).encode()) for reply in
+                                (dict(ok=True, card=CARD, token=Handler.token), dict(ok=True, active=True))]
+        self.assertEqual(self.unpaired(finish), dict(ok=True, card=CARD, backend="standard"))
+        self.assertEqual([json.loads(c.kwargs["input"]) for c in self.run.call_args_list],
+                         [dict(PREPARE, backend="standard"), dict(PAIR, peer=self.peer)])
+        self.assertEqual(self.unpaired(finish)["error"], "expired")
+        self.assertEqual(self.unpaired(path="/controller-pair/status"), {"check": None})
+        self.assertNotIn("013 579", self.unpaired(path="/controller-pair"))
+        self.stage.assert_not_called()  # Never replace a running receiver.
+        self.launch.assert_not_called()
+
+    def test_new_receiver_stages_after_pin_and_running_receiver_keeps_its_mode(self):
+        self.controller_setup()
+        self.backend.return_value = ("steam", True)
+        self.base.mkdir(parents=True)
+        (self.base/"phone_setup.py").touch()
+        self.config.mkdir(parents=True)
+        (self.config/"output").write_text("standard")
+        for active, mode in ((False, "steam"), (True, "standard")):
+            self.active.return_value = active
+            self.stage.reset_mock()
+            self.run.side_effect = [subprocess.CompletedProcess([], 0, json.dumps(reply).encode())
+                                    for reply in (dict(ok=True, card=CARD), dict(ok=True, active=True))]
+            finish = self.begin_controller()
+            self.stage.assert_not_called()
+            self.assertEqual(self.unpaired(finish), dict(ok=True, card=CARD, backend=mode))
+            self.assertEqual(self.stage.call_count, int(not active))
+            self.clock.monotonic.return_value += 16
+
+    def test_controller_session_binding_cancellation_and_cooldown(self):
+        self.controller_setup()
+        finish = self.begin_controller()
+        cancel = dict(action="cancel", session=finish["session"])
+        self.assertEqual(self.unpaired(dict(cancel, session="other"))["error"], "expired")
+        with patch.object(Handler, "tls_info", {"fp": "f" * 64}):
+            self.assertEqual(self.unpaired(finish)["error"], "expired")
+        wrong_host = agent._controller_pin(finish, "10.0.0.2", "e" * 64, Handler.port)
+        self.assertEqual(wrong_host["error"], "expired")
+        self.assertEqual(self.unpaired(cancel), {"ok": True})
+        self.assertIsNone(agent._controller_pin_state())
+        self.assertEqual(self.unpaired(finish)["error"], "expired")
+        self.assertEqual(self.unpaired(self.start)["error"], "busy")
+        self.clock.monotonic.return_value += 16
+        finish = self.begin_controller()
+        other = dict(self.peer, bluetooth="01:02:03:04:05:06")
+        self.assertEqual(self.unpaired(dict(finish, peer=other))["error"], "invalid")
+        self.assertEqual(self.unpaired(finish)["error"], "expired")
+        self.run.assert_not_called()
+        self.stage.assert_not_called()
+
+    def test_controller_attempt_limit_expiration_and_failed_setup_consume_pin(self):
+        self.controller_setup()
+        finish = self.begin_controller()
+        for expected in ["pin"] * 4 + ["expired"]:
+            self.assertEqual(self.unpaired(dict(finish, pin="123456"))["error"], expected)
+        self.assertEqual(self.unpaired(finish)["error"], "expired")
+        self.clock.monotonic.return_value += 16
+        finish = self.begin_controller()
+        self.clock.monotonic.return_value += 120
+        self.assertIsNone(agent._controller_pin_state())
+        self.assertEqual(self.unpaired(finish)["error"], "expired")
+        self.stage.assert_not_called()
+        finish = self.begin_controller()
+        self.stage.side_effect = agent._ControllerError("private installation details")
+        self.assertEqual(self.unpaired(finish), {"ok": False, "error": "setup"})
+        self.assertEqual(self.unpaired(finish)["error"], "expired")
+        self.stage.assert_called_once_with(self.base)
+        self.run.assert_not_called()
+
     def test_tls_and_auth_are_both_required(self):
         for body in (None, PREPARE, {"action": "enable-steam"}):
             self.request(body, token="wrong", code=401)
@@ -112,7 +292,9 @@ class Api(unittest.TestCase):
                      dict(PAIR, peer=dict(CARD, bluetooth=True)),
                      dict(PAIR, peer=dict(CARD, routes=[dict(address="8.8.8.8", route="LAN")]))):
             self.request(body, code=400)
-        self.request(b"a" * 16385, code=413)
+        # Refuse the declared length before reading any payload. Streaming a
+        # body after the immediate response races TLS shutdown on macOS.
+        self.request(b"", headers={"Content-Length": "16385"}, code=413)
         self.request(PREPARE, headers={"Transfer-Encoding": "chunked"}, code=400)
         self.backend.assert_not_called()
         self.stage.assert_not_called()
@@ -122,10 +304,14 @@ class Api(unittest.TestCase):
     def test_status_never_installs_and_mock_never_runs(self):
         self.model.return_value = "Legion Go 2"
         self.assertEqual(self.request(), dict(ok=True, model="Legion Go 2", backend="standard",
-                                              os="bazzite", setupIssues={}, canVerify=True,
+                                              os="bazzite", setupIssues={}, canVerify=True, canSelectPC=False,
                                               canEnableSteam=False, savedBackend=None,
                                               canKeyboard=True, keyboardAccess=True, keyboardEnabled=False,
                                               active=False, autostart=False, installed=False, paired=False))
+        modules = self.base / "py_modules"
+        modules.mkdir(parents=True)
+        (modules / "receivers.py").touch()
+        self.assertTrue(self.request()["canSelectPC"])
         wants = self.home / ".config/systemd/user/default.target.wants"
         wants.mkdir(parents=True)
         (wants / UNIT).symlink_to(wants.parent / UNIT)
@@ -464,6 +650,11 @@ class Packaging(unittest.TestCase):
         fetch.reset_mock()
         agent._vc_stage(self.base)
         fetch.assert_not_called()
+        # A same-version cache from the single-PC launcher is missing the selector.
+        selector = "py_modules/receivers.py"
+        (self.base/selector).unlink()
+        agent._vc_stage(self.base)
+        self.assertEqual((self.base/selector).read_bytes(), (ROOT/"virtual-controller"/selector).read_bytes())
         (self.base / ".app-version").unlink()
         (self.base / "pad.py").write_text("preserve")
         sig.write_bytes(bytes(64))

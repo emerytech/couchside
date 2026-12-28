@@ -626,7 +626,7 @@ class LinkTests(unittest.TestCase):
         updates, attempts = [], []
         source = Mock(return_value=self.pad)
         threads = []
-        def connect_wifi(*args):
+        def connect_wifi(*args, **kwargs):
             threads.append(threading.get_ident())
             return wifi, "Wi-Fi"
 
@@ -656,7 +656,7 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(threads[1], threads[2])
         self.assertTrue(self.pad.closed)
         source.assert_called_once_with()
-        fallback.assert_called_once_with(self.local,link.PORT,"192.0.2.22",None)
+        fallback.assert_called_once_with(self.local,link.PORT,"192.0.2.22",None, identity_root=None)
         wifi.close.assert_called_once()
 
     def test_exit_during_fallback_closes_late_socket_without_starting(self):
@@ -665,7 +665,7 @@ class LinkTests(unittest.TestCase):
         closed = threading.Event()
         wifi = Mock()
         wifi.close.side_effect = closed.set
-        def wait(*args):
+        def wait(*args, **kwargs):
             pending.set()
             release.wait(2)
             return wifi, "Wi-Fi"

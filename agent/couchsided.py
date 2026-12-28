@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 APP_NAME = "couchside-agent"
-VERSION = "2.9.145"
+VERSION = "2.9.146"
 UID = os.getuid()
 XDG_RUNTIME_DIR = "/run/user/%d" % UID
 
@@ -12196,7 +12196,9 @@ _VC_FILES = ("pad.py", "phone_setup.py", "Wi-Fi Pad", _VC_UNIT,
              "controller-logo.png", "controller-icon.png", "py_modules/artwork.py",
              "py_modules/bluetooth_link.py", "py_modules/deck.py", "py_modules/handheld.py",
              "py_modules/launcher.py", "py_modules/legion.py", "py_modules/link.py",
-             "py_modules/routes.py", "py_modules/sc2.py", "py_modules/standard.py")
+             "py_modules/discovery.py", "py_modules/pairing.py", "py_modules/pairing_ui.py",
+             "py_modules/receivers.py", "py_modules/routes.py", "py_modules/sc2.py",
+             "py_modules/standard.py")
 # The two public Ed25519 keys from install.sh. CI checks rollover parity.
 _VC_KEYS = ("MCowBQYDK2VwAyEA+9aBnheHC7N3J9JNfkP2PoBf89SCkBxmqlZ/2lrcwGA=",
             "MCowBQYDK2VwAyEAtW4oYkhFGiWZ8nM8u3ldwecPekFQHdabdTI807VoUmE=")
@@ -12718,6 +12720,7 @@ def _vc_action(req):
                 "savedBackend": _vc_saved_backend(config),
                 "canEnableSteam": ("receiver" not in issues and backend != "steam" and _vc_can_load_uhid()),
                 "setupIssues": issues, "canVerify": True,
+                "canSelectPC": bool(model and (base / "py_modules/receivers.py").is_file()),
                 "canKeyboard": True, "keyboardAccess": keys,
                 "keyboardEnabled": not grant.is_symlink() and grant.is_file(),
                 "autostart": autostart,
@@ -12736,6 +12739,20 @@ def _vc_action(req):
             raise _ControllerError("Keyboard access changed. Check both devices again.")
         if not backend or req.get("backend", backend) != backend:
             raise _ControllerError("Available controller mode changed. Check both devices again.")
+        if req["action"] == "enroll-controller":
+            if not _controller_available():
+                raise _ControllerError("This device cannot accept a controller pairing.")
+            # An already-running receiver can enroll another client using its
+            # installed helper. Don't replace code underneath a live service.
+            if not _vc_active():
+                _vc_stage(base)
+            elif keys and _vc_saved_backend(config) == "standard":
+                # Keep a running gamepad in its current mode, even if UHID
+                # became available after the receiver was initially enabled.
+                backend = "standard"
+            ready = _vc_setup(base, dict(action="prepare", role="receiver", backend=backend))
+            _vc_setup(base, dict(action="pair", role="receiver", backend=backend, peer=req["peer"]))
+            return {"ok": True, "card": ready["card"], "backend": backend}
         if req["action"] == "prepare":
             req = dict(req, backend=backend)
     elif not _vc_model():
@@ -12749,6 +12766,127 @@ def _vc_action(req):
     if req["action"] == "prepare":
         _vc_stage(base)
     return _vc_setup(base, req)
+
+
+# Controller-only enrollment. Separate from phone PINs and bearer credentials.
+# No install, change to receiver trust, or service action until TV confirmation.
+_CONTROLLER_PIN_LOCK = threading.Lock()
+_CONTROLLER_PIN = None
+_CONTROLLER_LAN = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+
+
+def _controller_available():
+    if CONFIG_ERROR or _vc_os() not in ("steamos", "bazzite"):
+        return False
+    try:
+        home = _vc_home()
+        # A sender uses the same peer.pem file. Never turn its saved receiver
+        # into a trusted handheld by silently changing the machine's role.
+        return (not _vc_model() and not (home / ".config/couchside/wifi-pad/host").exists())
+    except (OSError, _ControllerError):
+        return False
+
+
+def _controller_lan(source):
+    try:
+        return any(ipaddress.IPv4Address(source) in block for block in _CONTROLLER_LAN)
+    except ValueError:
+        return False
+
+
+def _controller_pin_state():
+    with _CONTROLLER_PIN_LOCK:
+        s = _CONTROLLER_PIN
+        if not s or time.monotonic() >= s["until"]:
+            return None
+        return s["code"], s["check"], max(0, int(s["until"] - time.monotonic()))
+
+
+def _controller_pin(req, source, fp, port):
+    """An enrollment authorizes one fixed controller identity on one PC."""
+    global _CONTROLLER_PIN
+    invalid = {"ok": False, "error": "invalid"}
+    if not isinstance(req, dict) or not isinstance(fp, str) or not re.fullmatch("[0-9a-f]{64}", fp):
+        return invalid
+    action = req.get("action")
+    with _CONTROLLER_PIN_LOCK:
+        now, s = time.monotonic(), _CONTROLLER_PIN
+        if action == "start":
+            digest = req.get("digest")
+            if set(req) != {"action", "digest"} or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+                return invalid
+            if s and now < max(s["until"], s["again"]):
+                return {"ok": False, "error": "busy"}
+            ticket = secrets.token_hex(32)
+            # The handheld independently derives this display label. The LAN
+            # advert alone is untrusted. Compare both displays before typing.
+            check = hashlib.sha256(bytes.fromhex(fp + digest + ticket)).hexdigest()[:8].upper()
+            _CONTROLLER_PIN = dict(ticket=ticket, source=source, fp=fp, digest=digest,
+                                   check=check[:4] + " " + check[4:],
+                                   code="%06d" % secrets.randbelow(1000000), attempts=0,
+                                   until=now + 120, again=now + 15)
+            pair_show_on_box_url("http://localhost:%d/controller-pair" % port)
+            return {"ok": True, "session": ticket}
+        ticket = req.get("session")
+        if (not s or now >= s["until"] or s["source"] != source or s["fp"] != fp
+                or not isinstance(ticket, str) or not ticket.isascii()
+                or not hmac.compare_digest(ticket, s["ticket"])):
+            return {"ok": False, "error": "expired"}
+        if action == "cancel" and set(req) == {"action", "session"}:
+            s["until"] = 0
+            return {"ok": True}
+        if action != "finish" or set(req) != {"action", "session", "pin", "peer"}:
+            return invalid
+        pin, peer = req["pin"], req["peer"]
+        if (not isinstance(pin, str) or not re.fullmatch(r"[0-9]{6}", pin)
+                or not _vc_card(peer) or peer["routes"]):
+            return invalid
+        body = json.dumps(peer, sort_keys=True, separators=(",", ":")).encode()
+        if hashlib.sha256(body).hexdigest() != s["digest"]:
+            s["until"] = 0
+            return invalid
+        if not hmac.compare_digest(s["code"], pin):
+            s["attempts"] += 1
+            if s["attempts"] < 5:
+                return {"ok": False, "error": "pin"}
+            s["until"] = 0
+            return {"ok": False, "error": "expired"}
+        s["until"] = 0  # Consume before releasing the lock, including setup failures.
+    # No client-selected action, backend, keyboard grant or staging URL.
+    result = _vc_request({"action": "enroll-controller", "role": "receiver", "peer": peer})
+    if result.get("ok") is not True:
+        return {"ok": False, "error": "setup"}
+    return {"ok": True, "card": result["card"], "backend": result["backend"]}
+
+
+def _controller_page():
+    state = _controller_pin_state()
+    if not state:
+        return render_pin_page("").split("<body>")[0] + (
+            '<body><div class=t>Controller pairing ended</div>'
+            '<div class=s>Check your handheld. Press B or close this window.</div></body></html>')
+    pin, check, left = state
+    return """<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Couchside Virtual Controller</title>
+<style>
+body{margin:0;height:100vh;display:grid;place-items:center;background:#0b1220;color:#e8eef9;
+font:3.3vh system-ui,sans-serif;text-align:center}main{max-width:88vw}
+h1{font-size:5vh;margin:0 0 5vh}b{color:#34d399}strong{display:block;font:700 7vh monospace;color:#93c5fd}
+output{display:block;font:700 18vh monospace;letter-spacing:.05em;margin:2vh}
+footer{color:#adbed4;font-size:2.9vh;line-height:1.6}</style></head>
+<body><main><h1><b>Couchside</b> · Pair a controller</h1>
+Only enter this PIN if the handheld shows the same check code.
+<strong>CHECK_CODE</strong><output>PIN_DIGITS</output>
+<footer>Approves gamepad input and starts the receiver at login.<br>
+No new keyboard or remote access. Ignore this request if you didn’t start it.</footer></main>
+<script>
+function end(){document.querySelector('main').innerHTML='<h1>Controller pairing ended</h1>Check your handheld. Press B or close this window.';clearInterval(timer)}
+const timer=setInterval(async()=>{try{const r=await fetch('/controller-pair/status',{cache:'no-store'});
+if((await r.json()).check!=='CHECK_CODE')end()}catch{}},1000);
+setTimeout(end,EXPIRES);
+</script></body></html>""".replace("CHECK_CODE", check).replace("PIN_DIGITS", pin[:3] + " " + pin[3:]).replace("EXPIRES", str(left * 1000))
 
 
 def _vc_request(req):
@@ -30608,6 +30746,35 @@ class Handler(BaseHTTPRequestHandler):
         started = time.monotonic()
         self._send(204, None, started)
 
+    def _controller_enroll(self, started):
+        self.close_connection = True
+
+        def send(status, data):
+            self._send(status, data, started, extra_headers={"Cache-Control": "no-store"})
+
+        source = self.client_address[0]
+        info = self.tls_info or {}
+        if (not isinstance(self.connection, ssl.SSLSocket) or not _controller_lan(source)
+                or not info.get("fp") or self.mock or not _controller_available()
+                or "Origin" in self.headers or "Sec-Fetch-Site" in self.headers):
+            send(403, {"ok": False, "error": "unavailable"})
+            return
+        lengths = self.headers.get_all("Content-Length", [])
+        if ("Transfer-Encoding" in self.headers or self.headers.get_content_type() != "application/json"
+                or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,5}", lengths[0])
+                or not 1 <= int(lengths[0]) <= 12288):
+            send(400, {"ok": False, "error": "invalid"})
+            return
+        try:
+            raw = self.rfile.read(int(lengths[0]))
+            if len(raw) != int(lengths[0]):
+                raise ValueError
+            req = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            send(400, {"ok": False, "error": "invalid"})
+            return
+        send(200, _controller_pin(req, source, info["fp"], self.port))
+
     def _virtual_controller(self, started, *, post=False):
         def send(code, data):
             self._send(code, data, started, extra_headers={"Cache-Control": "no-store"})
@@ -30678,6 +30845,17 @@ class Handler(BaseHTTPRequestHandler):
                 # self-auths (?token=), then relays opaque SDP/ICE to the portal
                 # helper's webrtcbin. Absent module / no H.264 -> degrades closed.
                 self._handle_webrtc_ws(parsed, started)
+                return
+
+            if path in ("/controller-pair", "/controller-pair/status"):
+                if not self._is_loopback() or not self._host_header_is_local():
+                    self._send(403, {"error": "forbidden"}, started)
+                elif path == "/controller-pair":
+                    self._send_html(200, _controller_page(), started)
+                else:
+                    state = _controller_pin_state()
+                    self._send(200, {"check": state[1] if state else None}, started,
+                               extra_headers={"Cache-Control": "no-store"})
                 return
 
             if path == "/air-mouse":
@@ -30775,6 +30953,8 @@ class Handler(BaseHTTPRequestHandler):
                         resp["tls_fp"] = info["fp"]
                     if info.get("spki"):
                         resp["tls_spki"] = info["spki"]
+                    if info.get("fp") and not self.mock and _controller_available():
+                        resp["controller_pairing"] = 1
                 self._send(200, resp, started)
                 return
 
@@ -31685,7 +31865,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, {"error": "not found"}, started)
                 return
 
-            # UNAUTHENTICATED PIN pairing (the only unauthenticated POSTs): a
+            if path == "/api/controller-pair":
+                self._controller_enroll(started)
+                return
+
+            # Phone PIN pairing (independent of controller enrollment): a
             # phone that discovered this box enrolls via a PIN shown on the box's
             # own screen. Bounded: /start is debounced + displays the PIN
             # locally; /finish is TTL + attempt-capped and only returns the token
@@ -35152,8 +35336,55 @@ def load_token(args):
     """Startup token load. Kept for callers; see resolve_token for the rules."""
     return resolve_token(args.token_file, args.token)[0]
 
+
+def _handheld_launcher(action):
+    """Local installer entry point. No receiver, phone, or running agent required."""
+    try:
+        home = _vc_home()
+        model, system = _vc_model(), _vc_os()
+        if not model or system not in ("steamos", "bazzite"):
+            raise _ControllerError("Run this on a supported SteamOS or Bazzite handheld.")
+        config = home / ".config/couchside/wifi-pad"
+        if (config / "peer.pem").exists() and not (config / "host").is_file():
+            raise _ControllerError("This device is already configured as a controller receiver.")
+        if action == "check":
+            return 0
+        issue = _vc_setup_issues(model, system).get("sender")
+        if issue:
+            raise _ControllerError(issue)
+        # Prepare checks the installation paths, stages the signed add-on using
+        # its version cache, and creates the local identity. No pairing yet.
+        print("Preparing Couchside Virtual Controller for %s…" % model, flush=True)
+        _vc_action({"action": "prepare", "role": "handheld"})
+        helper = home / ".local/opt/couchside/wifi-pad/phone_setup.py"
+        result = subprocess.run(
+            ["/usr/bin/python3", "-IB", str(helper), "--shortcut"],
+            env=dict(_vc_env(), HOME=str(home)), timeout=15, stdin=subprocess.DEVNULL,
+            capture_output=True)
+        if result.returncode:
+            raise _ControllerError("Could not add the shortcut. Sign in to Steam and retry.")
+        print("Confirm Add to Steam if prompted. Open Couchside Virtual Controller in "
+              "Library > Non-Steam to find your PC.", flush=True)
+        if action == "open":
+            # Steam may defer writing the shortcut until exit. Launch only an
+            # exact match and leave Steam open if registration is still pending.
+            for _ in range(12):
+                if _vc_shortcut(home):
+                    _vc_open(home)
+                    break
+                time.sleep(.25)
+        return 0
+    except _ControllerError as exc:
+        print(str(exc), file=sys.stderr)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("Check the handheld installation, Steam session and network, then retry.", file=sys.stderr)
+    return 1
+
+
 def main():
     p = argparse.ArgumentParser(description="Couchside box agent")
+    p.add_argument("--handheld-launcher", choices=("check", "install", "open"),
+                   help="check support, install the controller shortcut, or install and open it")
     p.add_argument("--port", type=int, default=None,
                    help="listen port (overrides config; default %d)" % DEFAULT_PORT)
     p.add_argument("--host", default="0.0.0.0")
@@ -35187,6 +35418,11 @@ def main():
                    help="force-enable the HTTPS listener (overrides config "
                         "tls.enabled; ephemeral cert, not persisted; dev/CI)")
     args = p.parse_args()
+
+    if args.handheld_launcher:
+        if args.mock or args.arm_boot_session:
+            p.error("Run --handheld-launcher on its own.")
+        raise SystemExit(_handheld_launcher(args.handheld_launcher))
 
     load_config(args.config)
     _steam_webapi_load()  # opt-in Steam Web API key (user-owned, degrade-closed)

@@ -423,6 +423,27 @@ class PhoneSetupTests(unittest.TestCase):
         self.assertFalse(self.pair("handheld", peer=other)["ok"])
         self.assertEqual((self.sender.config/"peer.pem").read_text(), self.receiver["cert"])
 
+    def test_second_pc_has_separate_pin_and_verification_without_replacing_default(self):
+        self.assertTrue(self.pair("handheld")["ok"])
+        root = self.sender.config
+        before = {p.name:p.read_bytes() for p in root.iterdir() if p.is_file()}
+        other = self.prepare(self.home("lounge"), "receiver")
+        other["routes"] = [{"address": "10.0.0.12", "route": "Ethernet"}]
+        for _ in range(2):
+            self.assertTrue(self.pair("handheld", peer=other, backend="standard")["ok"])
+        self.assertEqual({name:(root/name).read_bytes() for name in before}, before)
+        extra, = (root/"receivers").iterdir()
+        self.assertEqual((extra/"peer.pem").read_text(), other["cert"])
+        self.assertEqual((extra/"output").read_text(), "standard")
+        self.assertFalse((extra/"private.key").exists())
+        with patch.object(link,"verify_receiver") as verify:
+            self.assertTrue(setup.reply({"action":"verify"}, self.sender.home)["ok"])
+            verify.assert_called_once_with(extra, identity_root=root)
+            verify.reset_mock()
+            self.assertTrue(self.pair("handheld")["ok"])
+            self.assertTrue(setup.reply({"action":"verify"}, self.sender.home)["ok"])
+            verify.assert_called_once_with(root)
+
     def test_existing_steam_session_not_downgraded(self):
         self.unit.parent.mkdir(parents=True)
         self.unit.write_bytes((self.box.base/setup.UNIT).read_bytes())

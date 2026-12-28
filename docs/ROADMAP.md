@@ -17,10 +17,9 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 ## 🔨 In Progress
 
 ### SteamOS and Bazzite Virtual Controller (Beta)
-- App 2.9.88 and agent 2.9.145 add Bazzite detection, automatic UHID driver setup on compatible receivers, connection verification and per-handheld keyboard access. A SteamOS Legion Go 2 and Bazzite Deck 44 PC passed a temporary neutral-input test with Steam’s Triton controller profile. Bazzite handheld capture and cold-boot behavior still need hardware checks.
-- P2, medium risk. Phone setup targets the next app build and Linux agent 2.9.144 on both devices. Actions and Setup use secure Couchside pairings to install the signed add-on, exchange public certificates, manage the receiver and open the handheld's non-Steam shortcut. Existing user-session access selects Steam Controller 2 or a standard gamepad. The 2.9.143 command remains available.
-- Before publishing, check a fresh pair from Game Mode, first shortcut launch, receiver restart and disable, and controller recognition and recovery on both output types. Demo taps and simulated Steam/systemd checks do not cover physical input.
-- Legion Go 2 capture and Steam Machine recognition have been exercised. Repeat the full setup, recovery and removal flow on hardware before promoting to stable. Original Go, Go S, Ally, Ally X and both Steam Deck models still need physical checks.
+- **priority:** P2 · **risk:** medium · **affects:** Linux agent, installer, handheld launcher, app and Decky panel · **depends_on:** signed controller add-on, Steam, local network and compatible input permissions.
+- App 2.9.89 and agent 2.9.146 add saved PCs, automatic LAN discovery and a dedicated controller PIN for pairing from the handheld. The interactive installer can add or refresh the Steam shortcut. Phone setup remains available for keyboard grants and receiver management.
+- A Legion Go 2 paired with SteamOS and Bazzite receivers using a fresh profile. Both PCs recognized the Steam Controller, and the first PC remained selected after relaunch. Before promoting to stable, verify Bazzite handheld capture and cold boot, receiver restart and disable, and recovery on both gamepad modes. Repeat setup and removal on the original Go, Go S, Ally, Ally X and both Steam Deck models.
 
 ### Couchside-Ports — installable game-port catalog (2026-11-01)
 - **priority:** P2 · **risk:** medium (runs an installer on the box) · **affects:** agent + app + install.sh · **depends_on:** per-port GitHub release (engine AppImage + bootstrap/setup/uninstall).

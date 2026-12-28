@@ -40,7 +40,7 @@ BLUETOOTH_HZ = 125
 TICK = 1 / WIFI_HZ
 RELEASE = .120
 TIMEOUT = .500
-CONFIG = Path.home() / ".config/couchside/wifi-pad"
+CONFIG = Path.home().resolve() / ".config/couchside/wifi-pad"
 PROTOCOL = "couchside-wifi-pad/5"
 V4 = "couchside-wifi-pad/4"
 V3 = "couchside-wifi-pad/3"
@@ -89,13 +89,15 @@ def _peers(root, server):
     return result
 
 
-def context(root, server, peers=None):
+def context(root, server, peers=None, *, identity_root=None):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_REQUIRED
     ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
-    ctx.load_cert_chain(root/"local.pem", root/"private.key")
+    # A handheld shares its own identity across PCs, never a receiver pin.
+    own = identity_root or root
+    ctx.load_cert_chain(own/"local.pem", own/"private.key")
     for cert in peers if peers is not None else _peers(root, server):
         ctx.load_verify_locations(cadata=cert)
     ctx.set_alpn_protocols(list(PROTOCOLS))
@@ -496,11 +498,11 @@ def _open(raw, root, ctx, route, *, alternate=False, remember=True):
             raise
 
 
-def verify_receiver(root):
+def verify_receiver(root, *, identity_root=None):
     """Confirm both pins and the receiver's LAN listener without starting play."""
     networks = tuple(IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
     host = (root/"host").read_text().strip()
-    ctx = context(root, False)
+    ctx = context(root, False, identity_root=identity_root)
     deadline = time.monotonic() + 6
     for item in routes.candidates(host, read_hints(root)):
         ip = IPv4Address(item["address"])
@@ -527,8 +529,8 @@ def bluetooth_address(root):
         return ""
 
 
-def dial(host, root, stop, port, transport):
-    ctx = context(root, False)
+def dial(host, root, stop, port, transport, *, identity_root=None):
+    ctx = context(root, False, identity_root=identity_root)
     if transport == "bluetooth":
         from . import bluetooth_link
         raw = bluetooth_link.connect(bluetooth_address(root))
@@ -576,10 +578,10 @@ def dial(host, root, stop, port, transport):
         return sock, route
 
 
-def _wifi_peer(root, port, old_address, dock):
+def _wifi_peer(root, port, old_address, dock, *, identity_root=None):
     """Authenticate one local Wi-Fi endpoint. Only the owner can start input."""
     deadline = time.monotonic() + .85
-    ctx = context(root, False)
+    ctx = context(root, False, identity_root=identity_root)
     if dock:
         path = routes.undock_path(dock, old_address)
         if path:
@@ -609,7 +611,7 @@ def _wifi_peer(root, port, old_address, dock):
     raise ConnectionError("No paired Wi-Fi receiver available.")
 
 
-def _switch_to_wifi(root, port, address, dock, pad, stop, update):
+def _switch_to_wifi(root, port, address, dock, pad, stop, update, *, identity_root=None):
     """One bounded attempt within this capture. Never grab controls again."""
     update(dict(phase="switching", route="Wi-Fi", keyboard_available=False, **_visual_input(NEUTRAL)))
     # Handshake off the input thread. Poll and discard controls during the
@@ -621,7 +623,7 @@ def _switch_to_wifi(root, port, address, dock, pad, stop, update):
     allowed = False
 
     def reconnect():
-        sock, route = _wifi_peer(root, port, address, dock)
+        sock, route = _wifi_peer(root, port, address, dock, identity_root=identity_root)
         with closing(sock):
             ready.set()
             proceed.wait()
@@ -651,9 +653,9 @@ def _switch_to_wifi(root, port, address, dock, pad, stop, update):
     future.result()
 
 
-def send(host, root, stop, update, source, port=PORT, transport="wifi"):
+def send(host, root, stop, update, source, port=PORT, transport="wifi", *, identity_root=None):
     update(dict(phase="connecting"))
-    sock, route = dial(host, root, stop, port, transport)
+    sock, route = dial(host, root, stop, port, transport, identity_root=identity_root)
     with closing(sock):
         if stop.is_set():
             return
@@ -684,7 +686,7 @@ def send(host, root, stop, update, source, port=PORT, transport="wifi"):
                     raise
                 sock.close()
                 try:
-                    _switch_to_wifi(root, port, address, dock, pad, stop, update)
+                    _switch_to_wifi(root, port, address, dock, pad, stop, update, identity_root=identity_root)
                 except OSError as exc:
                     if not stop.is_set():
                         raise ConnectionError("Lost the connection to the Steam Machine. "

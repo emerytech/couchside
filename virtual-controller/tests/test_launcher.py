@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Exercise the real launcher callbacks with a synchronous, display-free GTK stub."""
 import math
+from pathlib import Path
 import struct
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -186,6 +188,59 @@ class KeyboardTests(unittest.TestCase):
             self.assertEqual(len(frames), 3)
 
 
+class BatteryTests(unittest.TestCase):
+    def test_system_pack_only_skipping_peripherals_empty_bays_and_bad_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def pack(name, level, *extra):
+                folder = root / name
+                folder.mkdir(exist_ok=True)
+                (folder / "uevent").write_text("\n".join(
+                    "POWER_SUPPLY_" + line for line in ("TYPE=Battery", f"CAPACITY={level}", *extra)))
+            self.assertIsNone(launcher._handheld_battery(root / "missing"))
+            pack("0mouse", 3, "SCOPE=Device")
+            pack("1bay", 0, "PRESENT=0")
+            pack("2bad", "?")
+            pack("3bad", 101)
+            self.assertIsNone(launcher._handheld_battery(root))
+            pack("BAT0", 48, "STATUS=Discharging")
+            self.assertEqual(launcher._handheld_battery(root), (48, False))
+            pack("BAT0", 0, "SCOPE=System", "STATUS=Charging")
+            self.assertEqual(launcher._handheld_battery(root), (0, True))
+            pack("BAT0", 100, "STATUS=Full")
+            self.assertEqual(launcher._handheld_battery(root), (100, False))
+
+    def test_online_adapter_shows_bolt_even_when_full_or_charge_limited(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            battery, adapter = root / "BAT0", root / "USB-C"
+            battery.mkdir()
+            adapter.mkdir()
+            for pct, status in ((100, "Full"), (80, "Not charging"), (12, "Discharging")):
+                (battery / "uevent").write_text(
+                    f"POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_STATUS={status}\nPOWER_SUPPLY_CAPACITY={pct}")
+                for kind, scope, online, bolt in (("Mains", "System", 1, True),
+                                                   ("USB_PD", "System", 1, True),
+                                                   ("USB_PD", "System", 2, True),
+                                                   ("USB", "Device", 1, False),
+                                                   ("Mains", "System", 0, False)):
+                    (adapter / "uevent").write_text(
+                        f"POWER_SUPPLY_TYPE={kind}\nPOWER_SUPPLY_SCOPE={scope}\nPOWER_SUPPLY_ONLINE={online}")
+                    self.assertEqual(launcher._handheld_battery(root), (pct, bolt))
+
+    def test_icon_and_percentage_share_color_even_when_charging(self):
+        for level, expected in ((0, launcher.RED), (15, launcher.RED), (16, "facc15"),
+                                (30, "facc15"), (31, launcher.GREEN), (100, launcher.GREEN)):
+            for charging in (False, True):
+                d = Mock()
+                launcher._battery_indicator(d, level, charging)
+                self.assertEqual(d.text.call_args.args[2:5], (f"{level}%", 21, expected))
+                self.assertEqual(d.box.call_args_list[1].args[6], expected)
+                self.assertEqual(d.path.called, charging)
+                if charging:
+                    self.assertEqual(d.path.call_args.args[1], expected)
+
+
 class DiagramTests(unittest.TestCase):
     def test_saved_mode_selects_the_same_layout_idle_and_live(self):
         for output, layout in (("steam", "_steam_controller"), ("standard", "_gamepad")):
@@ -260,6 +315,7 @@ class LauncherTests(unittest.TestCase):
         repository = SimpleNamespace(Gtk=self.gtk, Gdk=self.keys, GLib=glib)
         self.enterContext(patch.dict(sys.modules, {"gi": Mock(), "gi.repository": repository}))
         self.art = self.enterContext(patch("py_modules.artwork.refresh"))
+        self.battery = self.enterContext(patch.object(launcher, "_handheld_battery", return_value=None))
         self.draw = self.enterContext(patch.object(launcher, "_draw"))
         self.panel = self.enterContext(patch("py_modules.legion.ThumbScreen.open", return_value=None))
 
@@ -280,6 +336,249 @@ class LauncherTests(unittest.TestCase):
     def snapshot(self):
         self.handlers["draw"](self.canvas, None)
         return self.draw.call_args.args[4]
+
+    def _paired_pcs(self):
+        from py_modules.receivers import Choices, PC
+        pcs = Choices.__new__(Choices)
+        pcs.items = [PC(Path("one"),"a","steam.local","Steam Machine","steam"),
+                     PC(Path("two"),"b","living.local","Living Room","standard")]
+        pcs.selected = pcs.default = 0
+        self.enterContext(patch("py_modules.bluetooth_link.available", return_value=False))
+        return pcs
+
+    def _discovery(self, count=2):
+        import py_modules
+        from py_modules import pairing_ui as ui
+        pcs = self._paired_pcs()
+        pcs.root = Path("handheld")
+        pcs.reload = Mock()
+        discovery = Mock()
+        discovery.discover.return_value = [
+            SimpleNamespace(name=f"PC {n}", ip=f"192.168.1.{n+1}") for n in range(count)]
+        pairing = Mock()
+        pairing.RetryPin = type("RetryPin", (ValueError,), {})
+        pairing.begin.return_value = SimpleNamespace(check="ABCD 1234")
+        pairing.finish.return_value = "saved"
+        for name, module in (("discovery", discovery), ("pairing", pairing)):
+            self.enterContext(patch.object(py_modules, name, module, create=True))
+        return pcs, ui, discovery, pairing
+
+    def test_address_hint_labels_existing_pc_without_sending_input(self):
+        pcs, ui, discovery, pairing = self._discovery()
+        picker = ui.Picker(pcs, lambda fn, *args: fn(*args), Mock(), Mock())
+        with patch("py_modules.link.read_hints", return_value=[{"address": "192.168.1.2"}]):
+            picker.scan()
+        draw = Mock()
+        picker.draw(draw, Mock())
+        labels = [call.args[2] for call in draw.text.call_args_list]
+        self.assertEqual(labels.count("Pair"), 1)
+        self.assertEqual(labels.count("Pair again"), 1)
+        pairing.begin.assert_not_called()
+
+    def test_no_pairing_scans_then_requires_explicit_code_and_connect(self):
+        pcs, ui, discovery, pairing = self._discovery()
+        paired, pcs.items = pcs.items[1], []
+        def reload(_):
+            pcs.items = [paired]
+        pcs.reload.side_effect = reload
+        launch = Mock()
+        def test():
+            picker = self.snapshot()["picker"]
+            self.assertEqual(picker.page, "list")
+            discovery.discover.assert_called_once_with()
+            pairing.begin.assert_not_called()
+            self.assertNotIn(ui.BACK, picker.targets())
+            self.click(ui.ROWS[1])
+            pairing.begin.assert_called_once_with(pcs.root, discovery.discover.return_value[1])
+            self.assertEqual(picker.session.check, "ABCD 1234")
+            for digit in "0129<34":
+                self.click(next(b for b, key in ui.KEYS.items() if key == digit))
+            self.click(ui.SUBMIT)
+            pairing.finish.assert_not_called()
+            self.click(next(b for b, key in ui.KEYS.items() if key == "5"))
+            self.click(ui.SUBMIT)
+            pairing.finish.assert_called_once_with(pairing.begin.return_value, "012345")
+            pcs.reload.assert_called_once_with("saved")
+            self.assertEqual(self.snapshot()["pc_name"], paired.name)
+            self.assertEqual(self.draw.call_args.args[9], paired.output)
+            self.assertFalse(picker.page or picker.value or picker.session)
+            launch.assert_not_called()
+            self.click(launcher.ACTION)
+            launch.assert_called_once()
+        self.gtk.main.side_effect = test
+        launcher.run("", launch, handheld_name="Legion Go 2", choices=pcs)
+        pairing.cancel.assert_not_called()
+
+    def test_manual_entry_confirms_before_tv_and_pin_retry_preserves_default(self):
+        pcs, ui, discovery, pairing = self._discovery(0)
+        target = SimpleNamespace(name="Office", ip="192.168.1.55")
+        discovery.manual.side_effect = [ValueError("Use a private IP."), target]
+        pairing.finish.side_effect = [pairing.RetryPin("Incorrect PIN."), "saved"]
+        self.keys.keyval_to_unicode.side_effect = lambda key: key
+        pcs.reload.side_effect = lambda pin: setattr(pcs, "selected", 1)
+        launch = Mock()
+        def test():
+            discovery.discover.assert_not_called()
+            self.click(launcher.FIND)
+            picker = self.snapshot()["picker"]
+            self.click(ui.MANUAL)
+            self.key(ord("9"))
+            self.key(self.keys.KEY_Return)
+            self.assertEqual(picker.error, "Use a private IP.")
+            self.key(self.keys.KEY_BackSpace)
+            for digit in target.ip:
+                self.key(ord(digit))
+            self.key(self.keys.KEY_Return)
+            self.assertEqual(picker.results, [target])
+            pairing.begin.assert_not_called()
+            self.key(self.keys.KEY_Down)
+            self.key(self.keys.KEY_Return)
+            pairing.begin.assert_called_once_with(pcs.root, target)
+            for digit in "012345":
+                self.key(ord(digit))
+            self.key(self.keys.KEY_Return)
+            self.assertEqual((picker.page, picker.error, picker.value), ("pin", "Incorrect PIN.", ""))
+            pcs.reload.assert_not_called()
+            for digit in "543210":
+                self.key(ord(digit))
+            self.key(self.keys.KEY_Return)
+            pcs.reload.assert_called_once_with("saved")
+            self.assertEqual((pcs.selected, pcs.default), (1, 0))
+            self.assertEqual(self.snapshot()["pc_name"], "Living Room")
+        self.gtk.main.side_effect = test
+        launcher.run("box", launch, handheld_name="Steam Deck LCD", choices=pcs)
+        launch.assert_not_called()
+
+    def test_close_after_wrong_pin_cancels_even_if_gtk_never_delivers_reply(self):
+        pcs, ui, _, pairing = self._discovery()
+        pending = []
+        picker = ui.Picker(pcs, lambda fn, *args: pending.append((fn, args)), Mock(), Mock())
+        session = picker.session = pairing.begin.return_value
+        pairing.finish.side_effect = pairing.RetryPin("Incorrect PIN.")
+        picker._request("saving", pairing.finish, session, "012345")
+        self.assertEqual(len(pending), 1)
+        pairing.cancel.assert_not_called()
+        picker.close()
+        pairing.cancel.assert_called_once_with(session)
+        # A late callback must not cancel twice or reopen the PIN page.
+        fn, args = pending.pop()
+        self.assertFalse(fn(*args))
+        self.assertEqual(picker.page, "")
+        pairing.cancel.assert_called_once_with(session)
+        pcs.reload.assert_not_called()
+
+    def test_inflight_and_abandoned_tv_prompts_cannot_overwrite_selection(self):
+        pcs, ui, discovery, pairing = self._discovery(4)
+        launch = Mock()
+        def test():
+            self.click(launcher.FIND)
+            picker = self.snapshot()["picker"]
+            self.click(ui.MORE)
+            self.click(ui.ROWS[1])
+            pairing.begin.assert_not_called()
+            complete = []
+            immediate = self.glib.idle_add.side_effect
+            self.glib.idle_add.side_effect = lambda callback, *args: complete.append((callback, args))
+            self.click(ui.ROWS[0])
+            self.assertEqual(picker.page, "request")
+            pairing.begin.assert_called_once_with(pcs.root, discovery.discover.return_value[3])
+            self.key(self.keys.KEY_Escape)
+            self.assertEqual(picker.page, "list")
+            self.glib.idle_add.side_effect = immediate
+            for fn, args in complete:
+                fn(*args)
+            self.assertEqual(picker.page, "list")
+            pairing.cancel.assert_called_once_with(pairing.begin.return_value)
+            self.click(ui.REFRESH)
+            self.click(ui.ROWS[0])
+            self.assertEqual(picker.page, "pin")
+            self.click(launcher.CLOSE)
+            self.assertEqual(pairing.cancel.call_count, 2)
+            self.window.destroy.assert_called_once()
+        self.gtk.main.side_effect = test
+        launcher.run("box", launch, handheld_name="Legion Go 2", choices=pcs)
+        pcs.reload.assert_not_called()
+        launch.assert_not_called()
+
+    def test_discovery_unavailable_while_connecting_or_live(self):
+        pcs, ui, discovery, pairing = self._discovery()
+        def session(stop, update, transport, pads):
+            self.click(launcher.FIND)
+            self.assertNotIn("picker", self.snapshot())
+            update(dict(phase="live"))
+            self.assertNotIn("picker", self.snapshot())
+            self.click(launcher.DISCONNECT)
+        self.gtk.main.side_effect = lambda: self.click(launcher.ACTION)
+        launcher.run("box", session, handheld_name="Steam Deck LCD", choices=pcs)
+        self.assertNotIn("error", self.snapshot())
+        discovery.discover.assert_not_called()
+        pairing.begin.assert_not_called()
+
+    def test_choosing_pc_changes_mode_and_destination_only_between_sessions(self):
+        pcs = self._paired_pcs()
+        seen = []
+        def session(stop, update, transport, pads):
+            update(dict(phase="live"))
+            before = pcs.current
+            self.click(launcher.PC_ROWS[0])
+            self.assertIs(before, pcs.current)
+            self.assertNotIn("choices", self.snapshot())
+            seen.append((pcs.current.name, self.draw.call_args.args[3], self.draw.call_args.args[9]))
+            self.click(launcher.DISCONNECT if pcs.current.output == "steam" else launcher.ACTION)
+            self.assertTrue(stop.is_set())
+        def exercise():
+            self.click(launcher.PC_ROWS[1])
+            self.assertEqual(pcs.selected, 1)
+            self.assertFalse(seen)
+            self.click(launcher.ACTION)
+            self.assertIs(self.snapshot()["choices"], pcs)
+            self.click(launcher.PC_ROWS[0])
+            self.click(launcher.ACTION)
+        self.gtk.main.side_effect = exercise
+        launcher.run("box", session, handheld_name="Legion Go 2", choices=pcs)
+        self.assertEqual(seen,[("Living Room","Living Room","standard"),
+                               ("Steam Machine","Steam Machine","steam")])
+        self.assertEqual(pcs.default, 0)
+        self.assertNotIn("error", self.snapshot())
+
+    def test_legion_panel_tap_selects_without_connecting_or_changing_default(self):
+        pcs = self._paired_pcs()
+        guard, panel, poll = self._direct_screen()
+        def test():
+            poll({})
+            poll({1:(.20,380/800), 2:(.21,485/800)})
+            self.assertEqual((pcs.selected, pcs.default), (1,0))
+            poll({})
+            poll({3:(.20,284/800)})
+            self.assertEqual((pcs.selected, pcs.default), (0,0))
+        self.gtk.main.side_effect = test
+        launch = Mock()
+        launcher.run("box", launch, handheld_name="Legion Go 2", choices=pcs)
+        launch.assert_not_called()
+
+    def test_keyboard_navigation_default_button_and_additional_pc_page(self):
+        pcs = self._paired_pcs()
+        pcs.items.append(SimpleNamespace(name="Office", folder=Path("third"),
+                                         host="desk.local", output="steam"))
+        pcs.make_default = Mock()
+        def test():
+            for _ in range(3):
+                self.key(self.keys.KEY_Down)
+            self.key(self.keys.KEY_Return)
+            self.assertEqual(pcs.selected, 1)
+            pcs.make_default.assert_not_called()
+            self.click(launcher.PC_DEFAULT)
+            pcs.make_default.assert_called_once_with()
+            self.click(launcher.PC_MORE)
+            self.assertEqual(pcs.selected, 2)
+            self.click(launcher.PC_ROWS[1])
+            self.assertEqual(pcs.selected, 2)
+            self.click(launcher.PC_MORE)
+            self.assertEqual(pcs.selected, 0)
+        self.gtk.main.side_effect = test
+        launch = Mock()
+        launcher.run("box", launch, handheld_name="Legion Go 2", choices=pcs)
+        launch.assert_not_called()
 
     def test_steam_art_and_scaled_touch_controls_on_a_16_by_10_screen(self):
         self.canvas.get_allocated_width.return_value = 1920
@@ -408,6 +707,32 @@ class LauncherTests(unittest.TestCase):
         self.gtk.main.side_effect = lambda: self.click(launcher.ACTION)
         launcher.run("box", session, handheld_name="Legion Go 2", output="standard")
         self.assertEqual(self.snapshot(), {})
+
+    def test_battery_refresh_is_throttled_and_does_not_wake_oled(self):
+        observed = []
+        now = [1.]
+        self.battery.side_effect = [(31, False), (30, True), None]
+        def session(stop, update, transport, pads):
+            refresh = self.glib.timeout_add.call_args.args[1]
+            update(dict(phase="live", rumble_available=True))
+            for t in (1, 5, 6):
+                now[0] = t
+                refresh()
+                self.snapshot()
+                observed.append(self.draw.call_args.kwargs["battery"])
+            self.click(launcher.SLEEP)
+            now[0] = 60
+            refresh()
+            observed.append(self.battery.call_count)
+            self.click((150, 550))
+            refresh()
+            self.snapshot()
+            observed.append(self.draw.call_args.kwargs["battery"])
+            self.click(launcher.DISCONNECT)
+        self.gtk.main.side_effect = lambda: self.click(launcher.ACTION)
+        with patch.object(launcher.time, "monotonic", side_effect=lambda: now[0]):
+            launcher.run("box", session, handheld_name="Legion Go 2")
+        self.assertEqual(observed, [(31, False), (31, False), (30, True), 2, None])
 
     def test_auto_sleep_blacks_window_and_swallows_wake_tap(self):
         now = [100.]
