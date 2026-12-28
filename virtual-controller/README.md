@@ -4,7 +4,7 @@ Use a handheld as a Steam Controller 2 or standard gamepad on a Steam Machine or
 
 Bazzite support is experimental. A SteamOS Legion Go 2 has sent neutral reports over the LAN to a Bazzite Deck 44 PC with both standard gamepad and Steam Controller 2 virtual devices. Bazzite handheld capture, gameplay, Bluetooth and keyboard input still need hardware tests.
 
-The top bar shows the handheld’s battery percentage when the system reports it. Green changes to yellow at 30% and red at 15%. A bolt indicates charging. Battery checks pause in OLED sleep.
+The top bar shows the handheld’s battery percentage when the system reports it. Green changes to yellow at 30% and red at 15%. A bolt indicates external power, including at full charge or a charge limit when the system reports an online adapter. Battery checks pause in OLED sleep.
 
 ## Handheld detection
 

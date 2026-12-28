@@ -903,27 +903,35 @@ def _handheld_battery(root=Path("/sys/class/power_supply")):
         supplies = sorted(root.iterdir())
     except OSError:
         return None
+    level = None
+    plugged = False
     for supply in supplies:
         try:
             fields = dict(row.split("=", 1) for row in
                           (supply / "uevent").read_text(encoding="ascii", errors="replace").splitlines()
                           if "=" in row)
-            if (fields.get("POWER_SUPPLY_TYPE") != "Battery"
-                    or fields.get("POWER_SUPPLY_SCOPE", "System") != "System"
-                    or fields.get("POWER_SUPPLY_PRESENT", "1") != "1"):
+            kind = fields.get("POWER_SUPPLY_TYPE", "")
+            if fields.get("POWER_SUPPLY_SCOPE", "System") != "System":
                 continue
-            level = int(fields["POWER_SUPPLY_CAPACITY"])
-            if 0 <= level <= 100:
-                return level, fields.get("POWER_SUPPLY_STATUS") == "Charging"
+            # Keep scanning after the battery. The power adapter can sort last
+            # and remain online at full charge or a battery-care limit.
+            if kind in ("Mains", "Wireless") or kind.startswith("USB"):
+                plugged |= fields.get("POWER_SUPPLY_ONLINE") == "1"
+            elif (kind == "Battery" and level is None
+                  and fields.get("POWER_SUPPLY_PRESENT", "1") == "1"):
+                capacity = int(fields["POWER_SUPPLY_CAPACITY"])
+                if 0 <= capacity <= 100:
+                    level = capacity
+                    plugged |= fields.get("POWER_SUPPLY_STATUS") == "Charging"
         except (OSError, ValueError, KeyError):
             continue
-    return None
+    return (level, plugged) if level is not None else None
 
 
-def _battery_indicator(d, level, charging):
+def _battery_indicator(d, level, plugged):
     color = RED if level <= 15 else "facc15" if level <= 30 else GREEN
     d.box(367, 39, 2, 36, 1, BORDER)
-    if charging:
+    if plugged:
         d.path([(400, 43), (386, 59), (394, 59), (390, 71),
                 (405, 54), (397, 54)], color)
     d.box(413, 46, 38, 22, 5, None, color, 2)
@@ -1575,7 +1583,7 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
             screen(True)
         # A sysfs read can wait on firmware. Keep it off GTK and the input loop.
         if handheld_name and fading is None and now >= next_battery and not battery_busy.is_set():
-            next_battery = now + 15
+            next_battery = now + 5
             battery_busy.set()
             threading.Thread(target=read_battery, args=(), daemon=True).start()
         if changed.is_set():

@@ -20,7 +20,7 @@ deciding whether to press "Update now" on a machine across the room.
 
 ## 2.9.146
 
-- The handheld’s top bar shows its battery percentage and a bolt while charging. Green changes to yellow at 30% and red at 15%.
+- The handheld’s top bar shows its battery percentage and a bolt while plugged in. Green changes to yellow at 30% and red at 15%.
 - **Virtual Controller (Beta)** lets you save multiple PCs on a handheld. Tap **Disconnect** to switch, select a PC and tap **Connect**. **Make default** chooses the PC selected next time.
 - **Pair without a phone.** Update Couchside on both devices and open the updated Virtual Controller shortcut in Steam. Choose a nearby PC or tap **Find a PC**. Compare the check codes on both screens, then enter the TV’s six-digit PIN on the handheld only if they match. You can enter a local IP address if discovery misses a PC.
 - **Install from Desktop Mode.** Download **Install-Couchside.desktop** from this release, open it and follow the prompts. On a supported handheld, accept the offer to add the Steam shortcut. If you already have the updated command-line tools, run `couchside virtual-controller --handheld` to add or refresh it.

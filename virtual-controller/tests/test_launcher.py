@@ -210,6 +210,23 @@ class BatteryTests(unittest.TestCase):
             pack("BAT0", 100, "STATUS=Full")
             self.assertEqual(launcher._handheld_battery(root), (100, False))
 
+    def test_online_adapter_shows_bolt_even_when_full_or_charge_limited(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            battery, adapter = root / "BAT0", root / "USB-C"
+            battery.mkdir()
+            adapter.mkdir()
+            for pct, status in ((100, "Full"), (80, "Not charging"), (12, "Discharging")):
+                (battery / "uevent").write_text(
+                    f"POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_STATUS={status}\nPOWER_SUPPLY_CAPACITY={pct}")
+                for kind, scope, online, bolt in (("Mains", "System", 1, True),
+                                                   ("USB_PD", "System", 1, True),
+                                                   ("USB", "Device", 1, False),
+                                                   ("Mains", "System", 0, False)):
+                    (adapter / "uevent").write_text(
+                        f"POWER_SUPPLY_TYPE={kind}\nPOWER_SUPPLY_SCOPE={scope}\nPOWER_SUPPLY_ONLINE={online}")
+                    self.assertEqual(launcher._handheld_battery(root), (pct, bolt))
+
     def test_icon_and_percentage_share_color_even_when_charging(self):
         for level, expected in ((0, launcher.RED), (15, launcher.RED), (16, "facc15"),
                                 (30, "facc15"), (31, launcher.GREEN), (100, launcher.GREEN)):
@@ -697,7 +714,7 @@ class LauncherTests(unittest.TestCase):
         def session(stop, update, transport, pads):
             refresh = self.glib.timeout_add.call_args.args[1]
             update(dict(phase="live", rumble_available=True))
-            for t in (1, 5, 16):
+            for t in (1, 5, 6):
                 now[0] = t
                 refresh()
                 self.snapshot()
