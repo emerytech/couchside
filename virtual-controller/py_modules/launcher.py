@@ -21,7 +21,10 @@ NAVY, DEEP, CARD = "0b1220", "070d18", "141f33"
 INK, MUTED, GREEN, BLUE = "edf4ff", "a7b8d0", "34d399", "76bcff"
 BORDER, RED = "2c415c", "ff928e"
 TITLE = "Couchside Virtual Controller"
-ACTION = (64, 408, 404, 78)
+ACTION = (64, 408, 452, 78)
+PC_ROWS = ((64, 202, 452, 84), (64, 298, 452, 84))
+PC_MORE = (364, 137, 152, 52)
+PC_DEFAULT = (64, 506, 216, 56)
 DISCONNECT = (519, 526, 242, 62)
 CLOSE = (1090, 28, 130, 58)
 WIFI = (698, 28, 148, 58)
@@ -633,6 +636,14 @@ def _symbol(d, name, x, y, color):
     elif name == "close":
         stroke((-7, -7), (7, 7))
         stroke((-7, 7), (7, -7))
+    elif name == "star":
+        points = []
+        for i in range(11):
+            radius = 6 if i % 2 else 12
+            points.append((math.sin(i*math.pi/5)*radius, -math.cos(i*math.pi/5)*radius))
+        stroke(*points)
+    elif name == "next":
+        stroke((-5, -7), (2, 0), (-5, 7))
     elif name == "host":
         d.box(-11, -11, 22, 22, 4, None, color, 2)
         stroke((-6, 5), (2, 5))
@@ -855,6 +866,33 @@ def _play_surface(d, width, height, host, state, handheld_name, button):
                bold=True, center=True, limit=170)
 
 
+def _pc_selector(d, button, choices, focus):
+    """Two full-size rows fit beside the controller at every handheld resolution."""
+    d.text(63, 161, "Choose a PC", 30, bold=True, limit=288)
+    if len(choices.items) > 2:
+        page = choices.selected // 2 + 1
+        pages = (len(choices.items)+1)//2
+        button(PC_MORE, f"More {page}/{pages}", "next", CARD, BLUE, BORDER)
+    start = choices.selected // 2 * 2
+    for n, pc in enumerate(choices.items[start:start+2]):
+        x, y, w, h = PC_ROWS[n]
+        active, default = start+n == choices.selected, start+n == choices.default
+        if focus == PC_ROWS[n]:
+            d.box(x-5, y-5, w+10, h+10, 19, None, BLUE, 3)
+        d.box(x, y, w, h, 14, "11332f" if active else CARD,
+              GREEN if active else BORDER, 2 if active else 1.5)
+        d.circle(x+30, y+42, 11, None, GREEN if active else MUTED, 2)
+        if active:
+            d.circle(x+30, y+42, 6, GREEN)
+        d.text(x+57, y+28, pc.name, 22, INK, bold=True, limit=w-(177 if default else 76))
+        address = pc.host if pc.name != pc.host else (
+            "Steam Controller 2" if pc.output == "steam" else "Standard gamepad")
+        d.text(x+57, y+58, address, 16, GREEN if active else MUTED, mono=True, limit=w-80)
+        if default:
+            d.box(x+w-106, y+14, 90, 28, 8, "20443f" if active else "223651")
+            d.text(x+w-61, y+28, "Default", 15, GREEN if active else BLUE, center=True, bold=True)
+
+
 def _draw(c, width, height, host, state, focus=None, transport="wifi",
           bluetooth_available=False, handheld_name=None, output="steam"):
     """One logical canvas keeps touch targets aligned at any Gamescope scale."""
@@ -940,7 +978,7 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
         detail = state.get("error", "Check the Steam Machine and try again.")
     elif live:
         status, accent, action = "Connected", GREEN, "Disconnect"
-        detail = "Your controls go to the Steam Machine. Tap anywhere to wake the screen."
+        detail = "Your controls go to the selected PC. Tap anywhere to wake the screen."
     elif phase == "idle":
         status, accent, action = "Ready to connect", GREEN, "Connect"
         detail = ("Connect directly over Bluetooth." if bluetooth else
@@ -954,12 +992,23 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
         accent, action = BLUE, ("Please wait" if phase == "stopping" else "Cancel")
         detail = "Restoring local controls." if phase == "stopping" else "Opening a controller session."
 
-    d.circle(75, 170, 12, "16382f" if accent == GREEN else CARD)
-    d.circle(75, 170, 6, accent)
-    d.text(97, 170, status, 20, accent, bold=True)
-    d.text(61, 231, "Controller mode" if live else "Steam Machine", 48, bold=True, limit=488)
-    _symbol(d, "host", 76, 286, MUTED)
-    d.text(102, 286, host, 21, MUTED, mono=True, limit=432)
+    choices = state.get("choices") if idle else None
+    if choices:
+        _pc_selector(d, button, choices, focus)
+        if phase != "error" and not blocked:
+            detail = ""
+            if choices.selected != choices.default:
+                button(PC_DEFAULT, "Make default", "star", CARD, BLUE, BORDER)
+            else:
+                d.text(64, 526, "Select a PC, then tap Connect.", 17, MUTED)
+    else:
+        d.circle(75, 170, 12, "16382f" if accent == GREEN else CARD)
+        d.circle(75, 170, 6, accent)
+        d.text(97, 170, status, 20, accent, bold=True)
+        d.text(61, 231, "Controller mode" if live else state.get("pc_name", "Steam Machine"),
+               48, bold=True, limit=488)
+        _symbol(d, "host", 76, 286, MUTED)
+        d.text(102, 286, host, 21, MUTED, mono=True, limit=432)
     words = detail[:512].replace("\0", "").split()
     c.select_font_face("sans-serif", 0, 0)
     c.set_font_size(20)
@@ -969,7 +1018,8 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
         line = words.pop(0)
         while words and (row == 2 or c.text_extents(line + " " + words[0])[4] <= 449):
             line += " " + words.pop(0)
-        d.text(64, 337 + 25*row, line, 20, RED if phase == "error" else INK, limit=450)
+        d.text(64, (509 if choices else 337) + 25*row, line, 20,
+               RED if phase == "error" else INK, limit=450)
     button(ACTION, action, "play" if idle else "stop",
            CARD if blocked else GREEN if idle else "203650",
            MUTED if blocked else DEEP if idle else INK,
@@ -977,7 +1027,7 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
     if not idle and not (live and state.get("keyboard_available")):
         d.text(64, 519, "Press View 3 times to disconnect", 19, bold=True)
         d.text(64, 550, "Or hold L3 + R3 for 2 seconds.", 17, MUTED)
-    elif idle and phase != "error" and not blocked:
+    elif idle and not choices and phase != "error" and not blocked:
         d.text(64, 524, "Your controls stay local until you connect.", 17, MUTED, limit=462)
 
     # The diagram follows the output selected during pairing.
@@ -1016,7 +1066,7 @@ def _draw(c, width, height, host, state, focus=None, transport="wifi",
     c.restore()
 
 
-def run(host, start, bluetooth_available=False, handheld_name=None, output="steam"):
+def run(host, start, bluetooth_available=False, handheld_name=None, output="steam", *, choices=None):
     """Run one session at a time. Only the worker thread acquires input devices."""
     import gi
     gi.require_version("Gtk", "3.0")
@@ -1049,6 +1099,9 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
     closing = False
     focus = None
     transport = "wifi"
+    multiple = choices and len(choices.items) > 1
+    if choices:
+        host, output = choices.current.host, choices.current.output
     held_keys = set()
     pads = TouchPads()
     tools = _SecondScreen(pads)
@@ -1104,7 +1157,8 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
             # A second thumb in the same frame must never land on a key
             # that only appeared because the first thumb changed pages.
             def layout():
-                return tools.page, tools.assign, tools.edit, tools.bank, fading, stop, closing
+                return (tools.page, tools.assign, tools.edit, tools.bank, fading, stop, closing,
+                        choices.selected if multiple else None)
             with lock:
                 original = layout()
                 thumbs.sync(points, width, height,
@@ -1186,8 +1240,62 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
         finally:
             GLib.idle_add(finish, error)
 
+    def pc_targets():
+        if not multiple or stop is not None:
+            return ()
+        first = choices.selected // 2 * 2
+        rows = PC_ROWS[:len(choices.items)-first]
+        if len(choices.items) > 2:
+            rows += (PC_MORE,)
+        if (choices.selected != choices.default and state.get("phase") != "error"
+                and (transport != "bluetooth" or bluetooth_available)):
+            rows += (PC_DEFAULT,)
+        return rows
+
+    def select_pc(index):
+        nonlocal host, output, transport, focus, bluetooth_available
+        pads.clear()
+        choices.selected = index
+        pc = choices.current
+        host, output = pc.host, pc.output
+        state.clear()
+        transport = "wifi"
+        focus = ACTION if focus is not None else None
+        bluetooth_available = False
+        changed.set()
+
+        # Check the selected radio only. BlueZ may take seconds to answer,
+        # and a stale reply must never enable another PC's Bluetooth button.
+        def checked(result):
+            nonlocal bluetooth_available
+            if choices.current is pc:
+                bluetooth_available = result
+                changed.set()
+            return False
+
+        def check_radio():
+            from . import bluetooth_link, link
+            GLib.idle_add(checked, bluetooth_link.available(link.bluetooth_address(pc.folder)))
+        threading.Thread(target=check_radio, args=(), daemon=True).start()
+
     def activate(target):
         nonlocal closing, stop, transport, focus, sleep_delay
+        if target in PC_ROWS or target in (PC_MORE, PC_DEFAULT):
+            if target not in pc_targets():
+                return True
+            if target == PC_DEFAULT:
+                try:
+                    choices.make_default()
+                except RuntimeError as exc:
+                    state.update(phase="error", error=str(exc))
+                focus = ACTION if focus is not None else None
+                changed.set()
+            elif target == PC_MORE:
+                index = (choices.selected // 2 + 1) * 2
+                select_pc(index if index < len(choices.items) else 0)
+            else:
+                select_pc(choices.selected // 2 * 2 + PC_ROWS.index(target))
+            return True
         if not handheld_name and target != CLOSE:
             return True
         if target in (RUMBLE, AUTO_SLEEP, SLEEP):
@@ -1196,8 +1304,8 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
                     levels = _RUMBLE_LEVELS
                     pads.rumble_percent = levels[(levels.index(pads.rumble_percent)+1) % len(levels)]
                 if target == AUTO_SLEEP:
-                    choices = tuple(_DELAYS)
-                    sleep_delay = choices[(choices.index(sleep_delay)+1) % len(choices)]
+                    delays = tuple(_DELAYS)
+                    sleep_delay = delays[(delays.index(sleep_delay)+1) % len(delays)]
                 screen(target == SLEEP)
                 changed.set()
             return True
@@ -1218,7 +1326,7 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
         elif closing:
             window.destroy()
         elif transport == "wifi" or bluetooth_available:
-            if focus in TRANSPORTS:
+            if focus in TRANSPORTS or focus in pc_targets():
                 focus = ACTION
             state.clear()
             state["phase"] = "connecting"
@@ -1240,7 +1348,12 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
                 snapshot["second_screen"] = tools
         if stop and stop.is_set():
             snapshot["phase"] = "stopping"
-        _draw(c, widget.get_allocated_width(), widget.get_allocated_height(), host, snapshot,
+        if choices:
+            snapshot["pc_name"] = choices.current.name
+            if multiple and stop is None:
+                snapshot["choices"] = choices
+        label = choices.current.name if multiple and live() else host
+        _draw(c, widget.get_allocated_width(), widget.get_allocated_height(), label, snapshot,
               focus, transport, bluetooth_available, handheld_name, output)
         if fading is not None and live():
             c.set_source_rgba(0, 0, 0, min(1, (time.monotonic()-fading)/_FADE))
@@ -1259,7 +1372,7 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
                     canvas.queue_draw()
                     return True
         primary = DISCONNECT if live() and output == "steam" else ACTION
-        for target in (primary, CLOSE) + (options() if live() else (WIFI, BLUETOOTH)):
+        for target in (primary, CLOSE) + (options() if live() else (WIFI, BLUETOOTH) + pc_targets()):
             if _inside(target, x, y):
                 return activate(ACTION if target == DISCONNECT else target)
         return output != "steam" or not live() or bool(tools.page)
@@ -1327,7 +1440,7 @@ def run(host, start, bluetooth_available=False, handheld_name=None, output="stea
         if not handheld_name:
             return False
         if event.keyval in (Gdk.KEY_Tab, Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
-            targets = (ACTION, WIFI, BLUETOOTH, CLOSE) if stop is None else (ACTION, CLOSE)
+            targets = (ACTION, *pc_targets(), WIFI, BLUETOOTH, CLOSE) if stop is None else (ACTION, CLOSE)
             if live():
                 targets += options()
             step = -1 if event.keyval in (Gdk.KEY_Left, Gdk.KEY_Up) else 1

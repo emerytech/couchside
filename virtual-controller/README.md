@@ -27,7 +27,7 @@ Open **Actions → Virtual Controller (Beta)** in Couchside. For mixed systems u
 1. Wake both devices, sign in to Steam and connect them to the same trusted home network. In Couchside **Setup**, securely pair your phone with each device. If you paired before secure connections were available, pair again.
 2. On your phone, open **Actions → Virtual Controller**. Select the handheld first and the living-room PC second. Tap **Check both devices**. This checks each operating system, the handheld model, required software and the receiver’s existing permissions without installing anything.
 3. Review the controller type. Tap **Enable controller** and confirm. Each device downloads and verifies the signed add-on the first time, so both need internet access during setup. Your phone exchanges public certificates and local connection details between the two devices. Private keys stay on the device that created them. The PC starts the receiver now and at login. Updated devices verify the paired connection before play, without capturing controls or sending gameplay input.
-4. Tap **Open on handheld**. If Steam asks to add the shortcut, confirm on the handheld and retry Open. Tap **Connect** on the handheld to send controls. For later sessions you can start the shortcut directly from Steam without the phone.
+4. Tap **Open on handheld**. If Steam asks to add the shortcut, confirm on the handheld and retry Open. Under **Choose a PC**, select your receiver if you have more than one. Tap **Connect** on the handheld to send controls. For later sessions you can start the shortcut directly from Steam without the phone.
 
 If the connection check fails, close any active controller session, make sure your home network allows the handheld to reach the PC on TCP port 48762, then tap **Retry connection check**. Keep this port off the public internet. No firewall rules change during phone setup.
 
@@ -55,8 +55,14 @@ If a standard receiver is already running, disconnect first. Tap **Check both de
 
 1. Wake both devices and sign in to Steam. For Wi-Fi mode, connect them to the same trusted home network.
 2. On the handheld open **Library → Non-Steam → Couchside Virtual Controller → Play**. Alternatively select the handheld in Couchside and open **Launch → Couchside Virtual Controller**.
-3. Select **Wi-Fi** (default) or **Bluetooth**, then tap **Connect**. The screen switches to **Controller mode** with a live control diagram. Test the D-pad on the Steam Machine. In the Steam Machine's controller settings, look for an Xbox-style gamepad in standard mode or Steam Controller in Steam Controller 2 mode. The latter uses the Bluetooth Triton identity (28de:1303) to avoid Steam's USB pairing prompts. Wi-Fi mode works without Bluetooth pairing. Neither mode requires a physical puck. If Steam asks to pair a puck or update firmware, cancel the prompt and disconnect. The virtual controller never needs either step.
+3. If you have multiple paired PCs, tap your destination under **Choose a PC**. The highlighted row is the selected PC. Select **Wi-Fi** (default) or **Bluetooth**, then tap **Connect**. The screen switches to **Controller mode** with a live control diagram. Test the D-pad on the Steam Machine. In the Steam Machine's controller settings, look for an Xbox-style gamepad in standard mode or Steam Controller in Steam Controller 2 mode. The latter uses the Bluetooth Triton identity (28de:1303) to avoid Steam's USB pairing prompts. Wi-Fi mode works without Bluetooth pairing. Neither mode requires a physical puck. If Steam asks to pair a puck or update firmware, cancel the prompt and disconnect. The virtual controller never needs either step.
 4. Tap **Disconnect** on the handheld to restore handheld controls. You can also press View (the Select button) three times within 0.9 seconds or hold both stick buttons for two seconds. The first two View presses can reach the game. Use the touchscreen when this matters. Close exits the launcher.
+
+### Switching PCs
+
+To add another PC, use **Actions → Virtual Controller** on your phone. Choose the same handheld and the new PC, check both devices and enable the controller. Close and reopen the handheld launcher to refresh the list. The existing pairing stays in place. This requires the selector update on the handheld. The command-line installer still sets up a single primary PC.
+
+Tap **Disconnect** before changing PCs. Tap a PC to select it and **Connect** to start sending input. The selection lasts until you close the launcher or choose another PC. **Make default** changes which PC is selected when you next open the launcher. If there are more than two PCs, **More** cycles through pairs. You can also use the arrow keys and Enter. Check the highlighted destination before connecting, especially when the PC allows keyboard input. Each PC has its own trusted identity, controller mode, Bluetooth address and network routes.
 
 ### Screen, trackpads and rumble
 
@@ -113,7 +119,7 @@ Use SteamOS or Bazzite with Python 3.11+, OpenSSL 3 and user systemd. Only the c
 
 ### Pairing and revocation
 
-Each handheld accepts a single pinned Steam Machine. The receiver remembers multiple handhelds and accepts one active controller at a time. If the receiver's LAN address changes, run **Enable controller** again in Couchside to refresh the saved addresses.
+The handheld keeps the original PC in `~/.config/couchside/wifi-pad` and additional PCs in `receivers/<SHA256 of receiver local.pem>/` inside that directory. To forget an additional PC, close the launcher and move its folder outside the configuration directory. The original PC becomes the default if the selected default is missing. The receiver remembers multiple handhelds and accepts one active controller at a time. If the receiver's LAN address changes, run **Enable controller** again in Couchside to refresh the saved addresses.
 
 On the Steam Machine, run `systemctl --user stop couchside-wifi-pad` before revoking a pairing. In `~/.config/couchside/wifi-pad`, the first handheld uses `peer.pem` and `bluetooth`. Others use `handhelds/<SHA256 of sender local.pem>.pem` and the matching `.bluetooth` file. Identify a handheld by running `sha256sum ~/.config/couchside/wifi-pad/local.pem` on it and comparing its hash to the receiver's copies. Move the matching pair of files outside the configuration directory. If removing the first handheld, promote a remaining pair by moving its two files to `peer.pem` and `bluetooth` before restarting the service. With no remaining handhelds, disable the receiver instead. Remove Bluetooth bonds separately in SteamOS.
 

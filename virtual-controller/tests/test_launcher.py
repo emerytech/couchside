@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Exercise the real launcher callbacks with a synchronous, display-free GTK stub."""
 import math
+from pathlib import Path
 import struct
 import sys
 from types import SimpleNamespace
@@ -280,6 +281,81 @@ class LauncherTests(unittest.TestCase):
     def snapshot(self):
         self.handlers["draw"](self.canvas, None)
         return self.draw.call_args.args[4]
+
+    def _paired_pcs(self):
+        from py_modules.receivers import Choices, PC
+        pcs = Choices.__new__(Choices)
+        pcs.items = [PC(Path("one"),"a","steam.local","Steam Machine","steam"),
+                     PC(Path("two"),"b","living.local","Living Room","standard")]
+        pcs.selected = pcs.default = 0
+        self.enterContext(patch("py_modules.bluetooth_link.available", return_value=False))
+        return pcs
+
+    def test_choosing_pc_changes_mode_and_destination_only_between_sessions(self):
+        pcs = self._paired_pcs()
+        seen = []
+        def session(stop, update, transport, pads):
+            update(dict(phase="live"))
+            before = pcs.current
+            self.click(launcher.PC_ROWS[0])
+            self.assertIs(before, pcs.current)
+            self.assertNotIn("choices", self.snapshot())
+            seen.append((pcs.current.name, self.draw.call_args.args[3], self.draw.call_args.args[9]))
+            self.click(launcher.DISCONNECT if pcs.current.output == "steam" else launcher.ACTION)
+            self.assertTrue(stop.is_set())
+        def exercise():
+            self.click(launcher.PC_ROWS[1])
+            self.assertEqual(pcs.selected, 1)
+            self.assertFalse(seen)
+            self.click(launcher.ACTION)
+            self.assertIs(self.snapshot()["choices"], pcs)
+            self.click(launcher.PC_ROWS[0])
+            self.click(launcher.ACTION)
+        self.gtk.main.side_effect = exercise
+        launcher.run("box", session, handheld_name="Legion Go 2", choices=pcs)
+        self.assertEqual(seen,[("Living Room","Living Room","standard"),
+                               ("Steam Machine","Steam Machine","steam")])
+        self.assertEqual(pcs.default, 0)
+        self.assertNotIn("error", self.snapshot())
+
+    def test_legion_panel_tap_selects_without_connecting_or_changing_default(self):
+        pcs = self._paired_pcs()
+        guard, panel, poll = self._direct_screen()
+        def test():
+            poll({})
+            poll({1:(.20,380/800), 2:(.21,485/800)})
+            self.assertEqual((pcs.selected, pcs.default), (1,0))
+            poll({})
+            poll({3:(.20,284/800)})
+            self.assertEqual((pcs.selected, pcs.default), (0,0))
+        self.gtk.main.side_effect = test
+        launch = Mock()
+        launcher.run("box", launch, handheld_name="Legion Go 2", choices=pcs)
+        launch.assert_not_called()
+
+    def test_keyboard_navigation_default_button_and_additional_pc_page(self):
+        pcs = self._paired_pcs()
+        pcs.items.append(SimpleNamespace(name="Office", folder=Path("third"),
+                                         host="desk.local", output="steam"))
+        pcs.make_default = Mock()
+        def test():
+            for _ in range(3):
+                self.key(self.keys.KEY_Down)
+            self.key(self.keys.KEY_Return)
+            self.assertEqual(pcs.selected, 1)
+            pcs.make_default.assert_not_called()
+            self.click(launcher.PC_DEFAULT)
+            pcs.make_default.assert_called_once_with()
+            self.click(launcher.PC_MORE)
+            self.assertEqual(pcs.selected, 2)
+            self.click(launcher.PC_ROWS[1])
+            self.assertEqual(pcs.selected, 2)
+            self.click(launcher.PC_MORE)
+            self.assertEqual(pcs.selected, 0)
+        self.gtk.main.side_effect = test
+        launch = Mock()
+        launcher.run("box", launch, handheld_name="Legion Go 2", choices=pcs)
+        launch.assert_not_called()
 
     def test_steam_art_and_scaled_touch_controls_on_a_16_by_10_screen(self):
         self.canvas.get_allocated_width.return_value = 1920

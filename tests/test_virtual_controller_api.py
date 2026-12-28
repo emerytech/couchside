@@ -464,6 +464,11 @@ class Packaging(unittest.TestCase):
         fetch.reset_mock()
         agent._vc_stage(self.base)
         fetch.assert_not_called()
+        # A same-version cache from the single-PC launcher is missing the selector.
+        selector = "py_modules/receivers.py"
+        (self.base/selector).unlink()
+        agent._vc_stage(self.base)
+        self.assertEqual((self.base/selector).read_bytes(), (ROOT/"virtual-controller"/selector).read_bytes())
         (self.base / ".app-version").unlink()
         (self.base / "pad.py").write_text("preserve")
         sig.write_bytes(bytes(64))

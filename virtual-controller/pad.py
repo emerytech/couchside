@@ -199,6 +199,12 @@ def main():
 
     from py_modules import launcher, legion
     profile = handheld.detect()
+    choices = None
+    # Previously released agents omit new modules when installing the tarball.
+    # Command-line host overrides retain the original single-pair semantics.
+    if not args.host and (Path(__file__).parent/"py_modules/receivers.py").is_file():
+        from py_modules.receivers import Choices
+        choices = Choices(root)
 
     def start(cancel, update, transport, surface):
         if profile is None or handheld.detect() != profile:
@@ -216,11 +222,17 @@ def main():
                 yield InteractivePad(pad, surface)
 
         try:
-            link.send(host, root, cancel, update, source, transport=transport)
+            if choices:
+                choices.validate()
+                pc = choices.current
+                link.send(pc.host, pc.folder, cancel, update, source, transport=transport, identity_root=root)
+            else:
+                link.send(host, root, cancel, update, source, transport=transport)
         except legion.UserExit:
             return
-    launcher.run(host, start, bluetooth_available=bluetooth_link.available(link.bluetooth_address(root)),
-                 handheld_name=profile.name if profile else None, output=_output(root))
+    selected = choices.current.folder if choices else root
+    launcher.run(host, start, bluetooth_available=bluetooth_link.available(link.bluetooth_address(selected)),
+                 handheld_name=profile.name if profile else None, output=_output(selected), choices=choices)
 
 
 if __name__ == "__main__":

@@ -12196,7 +12196,8 @@ _VC_FILES = ("pad.py", "phone_setup.py", "Wi-Fi Pad", _VC_UNIT,
              "controller-logo.png", "controller-icon.png", "py_modules/artwork.py",
              "py_modules/bluetooth_link.py", "py_modules/deck.py", "py_modules/handheld.py",
              "py_modules/launcher.py", "py_modules/legion.py", "py_modules/link.py",
-             "py_modules/routes.py", "py_modules/sc2.py", "py_modules/standard.py")
+             "py_modules/receivers.py", "py_modules/routes.py", "py_modules/sc2.py",
+             "py_modules/standard.py")
 # The two public Ed25519 keys from install.sh. CI checks rollover parity.
 _VC_KEYS = ("MCowBQYDK2VwAyEA+9aBnheHC7N3J9JNfkP2PoBf89SCkBxmqlZ/2lrcwGA=",
             "MCowBQYDK2VwAyEAtW4oYkhFGiWZ8nM8u3ldwecPekFQHdabdTI807VoUmE=")

@@ -31,6 +31,7 @@ def package(output):
             archive.addfile(entry, files.extractfile(member))
         if not {"LICENSE", "NOTICE", "README.md", "install.py", "pad.py", "Wi-Fi Pad",
                 "phone_setup.py", "py_modules/standard.py", "py_modules/artwork.py",
+                "py_modules/receivers.py",
                 "controller-portrait.png", "controller-landscape.png", "controller-hero.png",
                 "controller-logo.png", "controller-icon.png",
                 "enable-receiver.sh", "disable-receiver.sh"}.issubset(seen):

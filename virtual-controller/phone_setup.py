@@ -353,10 +353,60 @@ class Setup:
                   "A previous receiver version is running. Disable the receiver and retry.")
         return active, version
 
+    def handheld_folder(self, cert, addresses):
+        """Preserve the original receiver; index additional PCs by their verified pins."""
+        config = self.config
+        primary = read(config/"peer.pem", 8192)
+        if primary is None or certificate(primary.decode("ascii")) == cert:
+            return config
+        # Older agents only extract their original module list. Do not report
+        # successful pairing for a PC their launcher would be unable to use.
+        check((HERE/"py_modules/receivers.py").is_file(), "Update the handheld agent to add another PC.")
+        folder = config/"receivers"
+        directory(folder, create=True)
+        dest = folder/hashlib.sha256(cert).hexdigest()
+        directory(dest)
+        check(read(dest/"peer.pem", 8192) in (None, cert), "The saved receiver certificate differs.")
+        # A new certificate at an existing address isn't a second pairing.
+        # Keep that PC pinned until the owner resolves the identity change.
+        ips = {a["address"] for a in addresses}
+        for pc in [config, *folder.iterdir()]:
+            if pc == dest or (pc != config and not re.fullmatch("[0-9a-f]{64}", pc.name)):
+                continue
+            directory(pc)
+            if read(pc/"peer.pem", 8192) is None:
+                continue
+            host = (read(pc/"host", 256) or b"").decode().strip()
+            hints = json.loads(read(pc/"routes.json") or b"[]")
+            check(isinstance(hints, list), "Invalid receiver routes.")
+            used = {h["address"] for h in hints if isinstance(h, dict) and isinstance(h.get("address"), str)}
+            check(ips.isdisjoint(used | {host}), "A saved PC at this address has a different certificate. "
+                  "Existing pairing kept.")
+        directory(dest, create=True)
+        return dest
+
+    def verify_handheld(self):
+        # Verify the PC just paired from the phone, independently of the
+        # launcher's default. The caller cannot supply an arbitrary host.
+        recent = read(self.config/"last-paired", 64)
+        if not recent or recent == b"primary":
+            return link.verify_receiver(self.config)
+        check(re.fullmatch(rb"[0-9a-f]{64}", recent), "Check the saved PC and pair again.")
+        target = self.config/"receivers"/recent.decode("ascii")
+        directory(target)
+        pem = read(target/"peer.pem", 8192)
+        check(pem and hashlib.sha256(pem).hexdigest().encode() == recent,
+              "The saved PC changed. Check the pairing and retry.")
+        return link.verify_receiver(target, identity_root=self.config)
+
     def pair(self, role, backend, own, peer, *, keyboard=False):
         cert, radio, addresses = peer_card(peer)
         check(own != cert, "Select two different devices.")
         config = self.config
+        if role == "handheld":
+            check(addresses, "The PC has no private LAN address. Check the network and retry.")
+            config = self.handheld_folder(cert, addresses)
+            read(self.config/"last-paired", 64)
         pin = config/"peer.pem"
         bluetooth = config/"bluetooth"
         mode = config/"output"
@@ -380,7 +430,6 @@ class Setup:
                         raise SetupError("Keyboard input needs /dev/uinput access on the receiver. "
                                          "Disable keyboard input and retry to pair just the controller.") from None
         else:
-            check(addresses, "Steam Machine has no private LAN address. Check the network and retry.")
             check(os.access(self.base/"Wi-Fi Pad", os.X_OK), "Controller launcher is missing or not executable.")
 
         # Commit the trust entry last, after checking every affected path.
@@ -396,6 +445,8 @@ class Setup:
         write(bluetooth, radio)
         write(pin, cert)
         if role == "handheld":
+            if config != self.config or (self.config/"last-paired").exists():
+                write(self.config/"last-paired", config.name.encode() if config != self.config else b"primary")
             return {"ok": True, "shortcut": True}
         try:
             self.activate(active, version)
@@ -419,9 +470,9 @@ class Setup:
         if action == "verify":
             check(set(req) == {"action"}, "Unexpected receiver verification option.")
             try:
-                link.verify_receiver(self.config)
+                self.verify_handheld()
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                raise SetupError("Pairing saved. The handheld could not reach its paired receiver. "
+                raise SetupError("Pairing saved. The handheld could not reach the selected receiver. "
                                  "Check the same LAN, receiver service and TCP port 48762 in the "
                                  "receiver firewall, then retry.") from None
             return {"ok": True}
