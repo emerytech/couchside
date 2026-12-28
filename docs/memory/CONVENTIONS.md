@@ -195,13 +195,15 @@ Labels are sentences describing the *behaviour*, not the assertion:
 `"[oom_reaper] rejected"`, `"no gpu key when GPU absent (no blank block)"`. Gates are asserted in
 **both directions** — the capability present *and* absent (`.github/workflows/ci.yml:84-86`).
 
-### Fixtures are copied verbatim from real hardware
+### Hardware fixtures preserve the captured format
 
-Fixture blocks are pasted byte-for-byte off a live box, dated, and annotated with what makes them
-tricky — never hand-written to be convenient:
+Start with output from real hardware. Record the date and the behavior that made the
+capture useful. Replace identifying values with documentation addresses and generic
+names before sharing it. Preserve field order, spacing, case, and the relationships
+between identifiers across the fixture and its assertions.
 
-- `# Every block below is verbatim off a live Bazzite box (2026-07-19).`
-  (`tests/test_gaming_card.py:133`)
+- `# Blocks below use sanitized output from a Bazzite box (2026-07-19).`
+  (`tests/test_gaming_card.py:164`)
 - `VERBATIM from a live box, including a genuine macOS Remote Play session it`
   (`tests/test_stream_host.py:7`)
 - Where a fixture is synthetic, it says so and justifies it (`_phantom()`,

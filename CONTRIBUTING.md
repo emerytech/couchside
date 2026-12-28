@@ -8,7 +8,8 @@ changes focused enough that another contributor can understand and revert them.
 
 Run `python3 tests/test_public_tree.py` after staging your changes and before
 pushing. It checks the Git index, including files added with `git add -f`.
-CI also checks the pull request title and description after submission.
+CI checks the pull request title and description on submission and after edits.
+Public logs give a file number. Run the check locally to see the matching path.
 Read through commit messages, screenshots and logs before sharing them. GitHub
 can retain older versions. Use a GitHub no-reply commit address if you want to
 keep your personal email private.

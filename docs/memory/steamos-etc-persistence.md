@@ -186,8 +186,8 @@ already lost them re-opts-in with `couchside allow-… on`.
   shown only by reproducing Valve's rsync filter (`tests/test_installer_steamos_keep.sh`)
   against the keep-list the Deck actually has. To test on hardware: re-run the
   installer on the Deck (this restores everything and writes the drop-in), apply the
-  next SteamOS update, then check the footprint again. The same read-only commands
-  work:
+  next SteamOS update, then check the footprint again. Replace `deck@steamdeck.local`
+  in this example with the verified SSH destination for the test Deck.
   ```sh
   ssh -o BatchMode=yes deck@steamdeck.local '
     ls -la /etc/atomic-update.conf.d/;

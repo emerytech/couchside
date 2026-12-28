@@ -191,7 +191,7 @@ def test_favourite_filter():
     other = {"uniq": "aa:bb:cc:dd:ee:ff", "phys": "x", "name": "q", "event": "event21"}
     check("empty uniq matches any real pad", cs._guide_pad_matches(pad, ""), True)
     check("favourite matches case-insensitively",
-          cs._guide_pad_matches(pad, "00:00:5e:00:53:02"), True)
+          cs._guide_pad_matches(pad, "00:00:5E:00:53:02"), True)
     # Fail CLOSED: the user sets uniq to EXCLUDE another pad, so falling back to
     # "any pad" would re-admit exactly what they excluded.
     check("non-favourite pad excluded",

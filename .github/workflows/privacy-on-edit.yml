@@ -1,0 +1,24 @@
+name: Pull request privacy
+
+# Check text edits without running the full build matrix on each edit.
+on:
+  pull_request:
+    types: [edited]
+
+permissions:
+  contents: read
+
+jobs:
+  edited-pr-privacy:
+    if: github.event.pull_request.state == 'open'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Check public files and updated pull request text
+        run: python3 tests/test_public_tree.py

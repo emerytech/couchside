@@ -12,7 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SENSITIVE_NAME = re.compile(
     r"(?:^|/)(?:\.wrangler|\.aws|\.ssh|node_modules|secrets)(?:/|$)"
-    r"|(?:^|/)(?:\.env(?:\..+)?|\.dev\.vars(?:\..+)?|wrangler-account\.json|"
+    r"|(?:^|/)(?:wrangler-account\.json|"
     r"id_(?:rsa|ed25519)|[^/]*service-account[^/]*\.json)$"
     r"|\.(?:p8|p12|pfx|jks|keystore|mobileprovision|key|apk|aab|ipa)$", re.I)
 HOME = re.compile(r"(?:/Users/|[\\/]Users[\\]|-Users-)(?!Shared[/\\]|Public[/\\])[\w.]+[/\\-]", re.I)
@@ -35,7 +35,10 @@ def hardware_address(match):
 
 
 def problems(name, raw):
-    if SENSITIVE_NAME.search(name) and not name.endswith((".env.example", ".env.sample", ".dev.vars.example")):
+    base = PurePosixPath(name).name
+    is_env = re.fullmatch(r"(?:\.env|\.dev\.vars)(?:\..+)?", base, re.I)
+    sample = base in (".env.example", ".env.sample", ".dev.vars.example")
+    if SENSITIVE_NAME.search(name) or (is_env and not sample):
         yield 0, "private or generated file"
     if b"\0" in raw[:8192]:
         return
@@ -107,9 +110,12 @@ def staged_files():
 
 def check():
     count = 0
-    for name, raw in staged_files():
+    for position, (name, raw) in enumerate(staged_files(), 1):
+        # A file name itself can contain an account name or a secret. Use the
+        # index position in public logs and show paths only on a local run.
+        location = f"file {position}" if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS") else ascii(name)
         for number, reason in problems(name, raw):
-            print(f"{ascii(name)}:{number} {reason}")
+            print(f"{location}:{number} {reason}")
             count += 1
     # Read metadata as JSON, never interpolate untrusted PR text into a shell.
     if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
@@ -127,11 +133,27 @@ def check():
 class PrivacyChecks(unittest.TestCase):
     def test_forced_add_and_renamed_credentials(self):
         for path in ("demo/.wrangler/cache/account.json", ".env.local", "app/key.p8", "app/node_modules",
-                     "phone.apk", "bundle.aab", "preview.ipa"):
+                     "phone.apk", "bundle.aab", "preview.ipa", "secrets/.env.example",
+                     "worker/.wrangler/cache/.dev.vars.example", ".env.local.env.sample"):
             self.assertTrue(list(problems(path, b"\0")))
         key = b"-----BEGIN " + b"PRIVATE KEY-----\n" + b"A" * 40
         self.assertTrue(list(problems("renamed.txt", key)))
-        self.assertFalse(list(problems(".env.example", b"SAMPLE=value")))
+        for name in (".env.example", "app/.env.sample", "worker/.dev.vars.example"):
+            self.assertFalse(list(problems(name, b"SAMPLE=value")))
+        self.assertTrue(list(problems(".env.example", key)))
+
+    def test_public_output_does_not_repeat_a_rejected_path(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        output = StringIO()
+        with patch.dict(os.environ, {"CI": "true", "GITHUB_EVENT_NAME": "push"}), \
+                patch(__name__ + ".staged_files", return_value=[("secrets/example.p8", b"")]), \
+                redirect_stdout(output), self.assertRaises(SystemExit):
+            check()
+        self.assertIn("file 1", output.getvalue())
+        self.assertNotIn("example.p8", output.getvalue())
 
     def test_hardware_notes_in_test_modules(self):
         addr = b"172.30." + b"6.90"
