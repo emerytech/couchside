@@ -13,7 +13,7 @@ WHAT WAS MEASURED before choosing the rule (two live boxes, 2026-07-20):
   * The join key is the 64-bit Steam CLIENT ID, not the hostname. It is the map
     key in remoteclients.vdf and the id Steam writes in remote_connections.txt.
     A box keeps its id across a rename -- one box in the sample appears as both
-    "bazzite" and "lenovodesktop" in the same log.
+    "bazzite" and "test-desktop" in the same log.
   * Beacon recency ALONE is unusable: beacons are bursty, median gap 9s but p99
     2725s, and 5.4% of gaps inside an active stretch exceed 15 minutes. Any
     tight freshness window flickers a present host to "offline".

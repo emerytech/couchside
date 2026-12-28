@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 APP_NAME = "couchside-agent"
-VERSION = "2.9.149"
+VERSION = "2.9.150"
 UID = os.getuid()
 XDG_RUNTIME_DIR = "/run/user/%d" % UID
 
@@ -13792,7 +13792,7 @@ def _parse_remoteclients(text):
     off, which earlier revisions read past. It matters because it is the same
     id Steam writes in logs/remote_connections.txt, so host liveness can be
     joined on an exact id instead of a hostname string (a box can be renamed
-    while keeping its id -- observed: bazzite -> lenovodesktop)."""
+    while keeping its id -- observed: bazzite -> test-desktop)."""
     hosts = []
     cur = None
     in_apps = False

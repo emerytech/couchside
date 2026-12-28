@@ -3,7 +3,7 @@
 
 Run: python3 tests/test_screen_capture.py
 
-THE BUG THIS LOCKS DOWN, measured on a real box (lenovodesktop, agent 2.9.31):
+THE BUG THIS LOCKS DOWN, measured on a real box (test-desktop, agent 2.9.31):
 
   couchside.service came up at 09:34:26. The gamescope compositor socket
   (gamescope-0) appeared at 09:35 -- one minute LATER. set_screen() ran once at

@@ -18,6 +18,10 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.150
+
+- **Privacy cleanup for the Linux agent.** Couchside now uses fictional device names and example addresses in demo data and setup examples. Your own device names, saved pairings and controller settings stay the same. You can update without pairing again.
+
 ## 2.9.149
 
 - **Automatic controller recovery on Legion Go 2.** If both grips and Quick Access stop responding after waking from sleep, Couchside checks whether SteamOS has hidden the controller from Steam. When it detects this issue, it reconnects the controller and restores the original controls automatically. Give it a few seconds after waking.
