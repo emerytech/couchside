@@ -37,12 +37,14 @@ grep -q 'pacman -S python' "$SRC"; check "Arch hint exists" $?
 grep -q 'dnf install python3' "$SRC"; check "Fedora hint exists" $?
 grep -qE 'command -v pacman' "$SRC"; check "hint chosen by command presence" $?
 
-# No feature in the installer may be gated on a distro NAME. The only
-# os-release-shaped strings allowed are inside comments/messages. (The
-# display-manager allowlist is unit-name-based and exempt.)
-echo "no distro-name gating"
+# Keep general setup distro-neutral. The optional, Bazzite-specific UHID
+# driver checks both the OS and the stock device rule. Its behavior is
+# exercised by BazziteDriverTests in test_virtual_controller_release.py.
+echo "no distro-name gating of general setup"
 gating=$(grep -nE '^\s*(if|elif).*(/etc/os-release|ID_LIKE|ID=)' "$SRC" | grep -cv '^\s*#')
 check "no if/elif branches on os-release contents (found $gating)" "$gating"
+gating=$(sed '/^_cs_bazzite_uhid() {$/,/^}$/d' "$SRC" | grep -v '^[[:space:]]*#' | grep -c '/etc/os-release')
+check "no os-release reads outside the optional UHID setup" "$gating"
 
 echo
 if [ "$fails" -gt 0 ]; then echo "FAILED: $fails"; exit 1; fi

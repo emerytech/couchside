@@ -22,6 +22,110 @@ def build(path):
                    check=True)
 
 
+class BazziteDriverTests(unittest.TestCase):
+    """Run the installer function in a fake filesystem without root or hardware."""
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.rule = self.root/"usr/lib/udev/rules.d/60-sunshine-ublue.rules"
+        self.os = self.root/"etc/os-release"
+        self.device = self.root/"sys/class/misc/uhid/dev"
+        self.conf = self.root/"etc/modules-load.d/couchside-uhid.conf"
+        self.log = self.root/"sudo"
+        for p in (self.rule, self.conf, self.device):
+            p.parent.mkdir(parents=True)
+        self.os.write_text('ID="bazzite"\n')
+        self.rule.write_text('KERNEL=="uhid", TAG+="uaccess"\n')
+        self.device.write_text("10:239\n")
+        self.load = "/usr/bin/modprobe --use-blacklist uhid"
+        self.create = f"/usr/bin/dd of={self.conf} conv=excl status=none"
+
+    def invoke(self, action="install", **options):
+        function = re.search(r"^_cs_bazzite_uhid\(\) \{.*?^\}", INSTALLER, re.M | re.S).group()
+        function = re.sub(r"/(?:usr/local/lib|usr/lib|sys|etc|run)\b", lambda m: "$ROOT"+m[0], function)
+        function = function.replace("/usr/bin/modprobe -c", "module_config")
+        # Only the isolated test tree is writable. Record all privileged argv.
+        script = r"""
+note() { :; }
+stat() { echo "$META"; }
+module_config() { echo "$POLICY"; }
+sudo() {
+    echo "$*" >> "$ROOT/sudo"
+    case "$1" in
+        /usr/bin/modprobe) return "$DRIVER" ;;
+        /usr/bin/dd)
+            [ "$2" = "of=$TARGET" ] && [ "$READONLY" = 0 ] || return 1
+            (set -C; cat > "$TARGET") ;;
+        /usr/bin/unlink) [ "$2" = "$TARGET" ] && unlink "$TARGET" ;;
+        *) return 1 ;;
+    esac
+}
+"""
+        env = dict(os.environ, ROOT=str(self.root), TARGET=str(self.conf), META="0:0:1",
+                   POLICY="", DRIVER="0", READONLY="0")
+        env.update(options)
+        self.log.write_text("")
+        subprocess.run(["bash", "-euo", "pipefail", "-c", script+function+'\n_cs_bazzite_uhid "$1"',
+                        "test", action], env=env, check=True)
+        return self.log.read_text().splitlines()
+
+    def test_installed_only_on_full_setup_and_uninstalled_without_unloading(self):
+        self.assertLess(INSTALLER.index("_cs_quick_path_damage_note"), INSTALLER.index("_cs_bazzite_uhid install"))
+        self.assertIn("_cs_bazzite_uhid remove", INSTALLER.split('if [ "$UNINSTALL" -eq 1 ]; then')[1].split("\nfi\n")[0])
+        self.assertEqual(self.invoke(), [self.load, self.create])
+        self.assertEqual(self.conf.read_text(), "# Managed by Couchside Virtual Controller\nuhid\n")
+        self.assertEqual(self.invoke(), [self.load])
+        self.assertEqual(self.invoke("remove"), [f"/usr/bin/unlink {self.conf}"])
+        self.assertFalse(self.conf.exists())
+        self.assertEqual(self.invoke("remove"), [])
+
+    def test_requires_bazzite_and_an_unmasked_stock_rule(self):
+        for system in ("steamos", "fedora", "bazzite-fork"):
+            self.os.write_text(f"ID={system}\nID_LIKE=bazzite\n")
+            self.assertEqual(self.invoke(), [])
+        self.os.write_text("ID=bazzite\n")
+        override = self.root/"etc/udev/rules.d"/self.rule.name
+        override.parent.mkdir(parents=True)
+        override.symlink_to("/dev/null")
+        self.assertEqual(self.invoke(), [])
+        override.unlink()
+        boot = self.root/"run/modules-load.d"/self.conf.name
+        boot.parent.mkdir(parents=True)
+        boot.symlink_to("/dev/null")
+        self.assertEqual(self.invoke(), [])
+        boot.unlink()
+        self.rule.write_text('KERNEL=="uinput", TAG+="uaccess"\n')
+        self.assertEqual(self.invoke(), [])
+
+    def test_driver_policy_failures_and_read_only_filesystems_are_optional(self):
+        for policy in ("blacklist uhid", "install uhid /bin/false"):
+            self.assertEqual(self.invoke(POLICY=policy), [])
+        self.assertEqual(self.invoke(DRIVER="1"), [self.load])
+        self.assertEqual(self.invoke(READONLY="1"), [self.load, self.create])
+        self.device.write_text("10:223\n")
+        self.assertEqual(self.invoke(), [self.load])
+        self.device.unlink()
+        self.assertEqual(self.invoke(), [self.load])
+        self.assertFalse(self.conf.exists())
+
+    def test_install_and_removal_preserve_custom_files_and_links(self):
+        self.invoke()
+        original = self.conf.read_bytes()
+        for meta in ("1000:0:1", "0:0:2"):
+            self.assertEqual(self.invoke("remove", META=meta), [])
+            self.assertEqual(self.conf.read_bytes(), original)
+        self.conf.write_text("uhid\n")
+        self.assertEqual(self.invoke(), [])
+        self.assertEqual(self.invoke("remove"), [])
+        self.assertEqual(self.conf.read_text(), "uhid\n")
+        self.conf.unlink()
+        self.conf.symlink_to(self.root/"other")
+        self.assertEqual(self.invoke(), [])
+        (self.root/"other").write_bytes(original)
+        self.assertEqual(self.invoke("remove"), [])
+        self.assertTrue(self.conf.is_symlink())
+        self.assertEqual(self.conf.read_bytes(), original)
+
+
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))

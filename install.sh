@@ -620,6 +620,61 @@ if ! sudo -n true 2>/dev/null; then
     note "rejects you, run 'passwd' to set one, then re-run this installer."
 fi
 
+# Bazzite already grants the active seat UHID access through its Sunshine
+# rule, but its static /dev/uhid can exist before the driver has registered.
+# Load the driver only. Never grant access ourselves or unload a shared module.
+_cs_bazzite_uhid() {
+    local conf=/etc/modules-load.d/couchside-uhid.conf
+    local marker='# Managed by Couchside Virtual Controller'
+    local rules=60-sunshine-ublue.rules dir managed=0
+    if [ "$1" = install ]; then
+        grep -Eq "^ID=(bazzite|'bazzite'|\"bazzite\")$" /etc/os-release 2>/dev/null || return 0
+        # Leave a masked or replaced distribution rule to the administrator.
+        for dir in /etc /run /usr/local/lib; do
+            [ ! -e "$dir/udev/rules.d/$rules" ] && [ ! -L "$dir/udev/rules.d/$rules" ] || return 0
+        done
+        grep -Fxq 'KERNEL=="uhid", TAG+="uaccess"' "/usr/lib/udev/rules.d/$rules" 2>/dev/null || return 0
+        # Do not shadow a boot policy supplied by the OS or an administrator.
+        for dir in /run /usr/local/lib /usr/lib; do
+            [ ! -e "$dir/modules-load.d/couchside-uhid.conf" ] &&
+                [ ! -L "$dir/modules-load.d/couchside-uhid.conf" ] || return 0
+        done
+    elif [ "$1" != remove ]; then
+        return 1
+    fi
+    [ ! -L /etc/modules-load.d ] || return 0
+    if [ -e "$conf" ] || [ -L "$conf" ]; then
+        if [ ! -L "$conf" ] && [ -f "$conf" ] &&
+           [ "$(stat -c '%u:%g:%h' "$conf" 2>/dev/null)" = 0:0:1 ] &&
+           printf '%s\n' "$marker" uhid | cmp -s - "$conf"; then
+            managed=1
+        else
+            note "Keeping the existing $conf."
+            return 0
+        fi
+    fi
+    if [ "$1" = remove ]; then
+        if [ "$managed" -eq 1 ]; then
+            sudo /usr/bin/unlink "$conf" || note "Could not remove $conf."
+        fi
+        return 0
+    fi
+    # Respect an explicit opt-out even when another program already loaded
+    # UHID. A blacklist can make modprobe return success without registering it.
+    if ! /usr/bin/modprobe -c 2>/dev/null |
+            awk '($1 == "blacklist" || $1 == "install") && $2 == "uhid" {blocked = 1} END {exit blocked}' ||
+       ! sudo /usr/bin/modprobe --use-blacklist uhid 2>/dev/null ||
+       ! grep -Fxq '10:239' /sys/class/misc/uhid/dev 2>/dev/null; then
+        note "UHID unavailable. Virtual Controller can still use standard gamepad mode."
+        return 0
+    fi
+    if [ "$managed" -eq 0 ]; then
+        # Exclusive creation also refuses a dangling symlink.
+        printf '%s\n' "$marker" uhid | (umask 022; sudo /usr/bin/dd "of=$conf" conv=excl status=none) ||
+            note "UHID loaded for this boot. Could not save $conf."
+    fi
+}
+
 # ---------------------------------------------------------------------------
 # --uninstall
 # ---------------------------------------------------------------------------
@@ -700,6 +755,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
                /etc/udev/rules.d/99-couchside-openpuck.rules \
                /etc/udev/rules.d/99-couchside-usb-wake-*.rules \
                /etc/modules-load.d/couchside-uinput.conf
+    _cs_bazzite_uhid remove
     sudo rm -rf /etc/couchside/openpuck
     sudo udevadm control --reload-rules 2>/dev/null || true
     note "removed the udev/modules-load drop-ins"
@@ -1933,6 +1989,11 @@ DECKYUNIT
         "$WORK_DIR/couchside-decky-loader@.service" "$DECKY_UNIT_TMPL"
     sudo systemctl daemon-reload
 fi
+
+# ---------------------------------------------------------------------------
+# (f1d) Virtual Controller on stock Bazzite (optional)
+# ---------------------------------------------------------------------------
+_cs_bazzite_uhid install
 
 # ---------------------------------------------------------------------------
 # (f2) Virtual-gamepad device access (/dev/uinput)

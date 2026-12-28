@@ -2,7 +2,7 @@
 
 Use a handheld as a Steam Controller 2 or standard gamepad on a Steam Machine or living-room PC over your home network or Bluetooth. The Couchside add-on checks each device independently, so you can mix SteamOS and Bazzite. Launch the handheld shortcut from Steam or Couchside’s Launch tab. No Decky installation or video stream is required.
 
-Bazzite support is experimental. A SteamOS Legion Go 2 has sent neutral reports to a Bazzite Deck 44 PC in standard mode over the LAN. Bazzite handheld capture, Bluetooth, keyboard input and Steam Controller 2 output on Bazzite still need hardware tests.
+Bazzite support is experimental. A SteamOS Legion Go 2 has sent neutral reports over the LAN to a Bazzite Deck 44 PC with both standard gamepad and Steam Controller 2 virtual devices. Bazzite handheld capture, gameplay, Bluetooth and keyboard input still need hardware tests.
 
 ## Handheld detection
 
@@ -40,6 +40,16 @@ Once Steam saves the shortcut, Couchside fills empty artwork slots at setup or l
 | Neither | No controller is enabled. After installing or updating Couchside, restart the Steam Machine once and check again. |
 
 The phone grants no new Linux permissions. To change output or update a running receiver, disconnect and close the handheld launcher, tap **Disable receiver**, then repeat setup. This stops the receiver for all paired handhelds, turns off automatic startup and keeps pairings. If your receiver was set up by command line, run **Enable controller** once to add phone management. A receiver can be checked and disabled while its handheld is asleep.
+
+### Steam Controller 2 on Bazzite
+
+Sign in to Game Mode on the receiving PC. **Check both devices** only checks compatibility. If the app offers automatic setup, tap **Enable controller** and confirm. Couchside tries to load the UHID driver, then checks access from the account running the receiver. Bazzite’s existing device rule gives the active local user access. The app never asks for your Linux password.
+
+If a standard receiver is already running, disconnect first. Tap **Disable receiver → Check both devices → Enable controller** to switch modes. Your pairings stay saved. Keyboard and shortcut access remains a separate choice.
+
+- Full Couchside installations on Bazzite with the stock Sunshine UHID rule load the driver and save `/etc/modules-load.d/couchside-uhid.conf` for future boots. Uninstall removes the unmodified Couchside file and leaves the shared driver loaded until reboot.
+- On an older install, the updated agent can load the missing driver on demand if the system already authorizes that operation without a password. It also retries at startup for a paired Steam Controller 2 receiver set to start at login.
+- Custom device rules, a disabled driver or missing authorization can prevent automatic setup. When standard gamepad access is available, the phone offers it as a fallback. Couchside does not replace local access rules or add an administrator grant for this feature.
 
 ## Play
 

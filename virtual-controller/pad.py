@@ -30,14 +30,20 @@ def _output(root):
     raise SystemExit("Invalid controller output. Choose steam or standard.")
 
 
-def _receiver(root):
+def _receiver(root, *, wait_for_seat=False):
     if _output(root) == "standard":
         if not os.access("/dev/uinput", os.W_OK):
             raise SystemExit("Standard gamepad needs write access to /dev/uinput on this Steam Machine.")
         from py_modules.standard import Controller
     else:
-        if not os.access("/dev/uhid", os.R_OK | os.W_OK):
-            raise SystemExit("Wi-Fi Pad needs read/write access to /dev/uhid on this Steam Machine.")
+        # At Bazzite login the user manager may start before udev assigns
+        # the active seat. Wait briefly without opening a network listener.
+        retries = 120 if wait_for_seat and handheld.system_id() == "bazzite" else 0
+        while not os.access("/dev/uhid", os.R_OK | os.W_OK):
+            if not retries:
+                raise SystemExit("Wi-Fi Pad needs read/write access to /dev/uhid on this Steam Machine.")
+            retries -= 1
+            time.sleep(.25)
         from py_modules.sc2 import Controller
     return Controller
 
@@ -156,7 +162,7 @@ def main():
         return
     stop = threading.Event()
     if args.action in ("receive", "check-server"):
-        factory = _receiver(root) if args.action == "receive" else CheckDevice
+        factory = _receiver(root, wait_for_seat=not args.once) if args.action == "receive" else CheckDevice
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: stop.set())
         with ExitStack() as stack:

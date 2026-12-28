@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { connFromBox } from '../boxConn.ts';
 import {
-  backendLabel, canGrantKeyboard, controllerClient, controllerGate, runningReceiver, sameDevice, secureControllerBox, systemLabel,
+  backendLabel, canEnableSteam, canGrantKeyboard, controllerClient, controllerGate, runningReceiver, sameDevice, secureControllerBox, steamSetupMessage, systemLabel,
   ControllerVerificationError, type Backend, type ControllerCommand, type ControllerRequest,
 } from '../virtualController.ts';
 
@@ -96,6 +96,122 @@ test('mixed systems are labeled independently, ignoring issues for the unused ro
   assert.equal(systemLabel('bazzite'), 'Bazzite (experimental)');
   assert.equal(systemLabel('linux'), 'Linux');
   assert.equal(systemLabel((await fixture().client.check()).receiver?.os), '');
+});
+
+const bazzite = { ...checked, os: 'bazzite', backend: 'standard', canEnableSteam: true };
+
+test('Bazzite driver activation only runs after approval, rechecks both devices and reports the actual mode before verification', async () => {
+  for (const initial of ['standard', null]) {
+    let loaded = false;
+    const { calls, client } = fixture({ backend: null, hooks: (i, body) => {
+      if (!body && i === 0) return { ...checked, os: 'steamos', model: 'Legion Go 2', canVerify: true };
+      if (!body) return { ...bazzite, backend: loaded ? 'steam' : initial, canEnableSteam: !loaded };
+      if (body.action === 'enable-steam') {
+        loaded = true;
+        return { ok: true };
+      }
+      if (body.action === 'verify') return { ok: false, error: 'Check the firewall.' };
+    } });
+    const approved = await client.check();
+    assert.deepEqual(approved.issues, []);
+    assert.equal(canEnableSteam(approved), true);
+    assert.match(steamSetupMessage(approved), /UHID driver/);
+    assert.match(steamSetupMessage(approved), initial ? /standard gamepad/ : /setup will stop/);
+    assert.deepEqual(calls, [[0, undefined], [1, undefined]]);
+    let actual;
+    await assert.rejects(client.enable(approved, noop, false, fresh => { actual = fresh.receiver?.backend; }),
+      ControllerVerificationError);
+    assert.equal(actual, 'steam');
+    assert.equal(approved.receiver?.backend, initial);
+    assert.deepEqual(calls.slice(2, 7), [[0, undefined], [1, undefined], [1, { action: 'enable-steam' }],
+      [0, undefined], [1, undefined]]);
+    assert.deepEqual(calls.slice(7).map(([, cmd]) => cmd?.action), ['prepare', 'prepare', 'pair', 'pair', 'verify']);
+    assert.deepEqual(calls.slice(-3, -1), [
+      [0, { action: 'pair', role: 'handheld', peer: cards[1], backend: 'steam' }],
+      [1, { action: 'pair', role: 'receiver', peer: cards[0], backend: 'steam' }],
+    ]);
+  }
+});
+
+test('a Bazzite refusal can use a rechecked, approved standard gamepad and preserve keyboard consent', async () => {
+  let attempted = false;
+  const { calls, client } = fixture({ backend: null, hooks: (i, body) => {
+    if (!body) return i ? { ...bazzite, canEnableSteam: !attempted, keyboardAccess: true, canKeyboard: true }
+      : { ...checked, model: 'ROG Ally X', canKeyboard: true };
+    if (body.action === 'enable-steam') {
+      attempted = true;
+      return { ok: false, error: 'The driver is unavailable.' };
+    }
+    if (body.action === 'pair' && i === 1) return { ok: true, active: true, keyboard: true };
+  } });
+  const approved = await client.check();
+  let actual;
+  assert.equal(await client.enable(approved, noop, true, fresh => { actual = fresh.receiver?.backend; }), 'enabled');
+  assert.equal(actual, 'standard');
+  assert.equal(attempted, true);
+  assert.deepEqual(calls.slice(-2), [
+    [0, { action: 'pair', role: 'handheld', peer: cards[1], backend: 'standard' }],
+    [1, { action: 'pair', role: 'receiver', peer: cards[0], backend: 'standard', keyboard: true }],
+  ]);
+});
+
+test('older, malformed and non-Bazzite capabilities never trigger driver loading, nor do active or autostart receivers', async () => {
+  for (const change of [{ os: 'steamos' }, { os: undefined }, { canEnableSteam: 'true' }, { canEnableSteam: undefined },
+    { active: true, installed: true }, { autostart: true }, { backend: 'steam' }]) {
+    const { calls, client } = fixture({ backend: 'standard', hooks: (i, body) => !body && i
+      ? { ...bazzite, ...change } : undefined });
+    const approved = await client.check();
+    assert.equal(steamSetupMessage(approved), '');
+    await client.enable(approved, noop);
+    assert.ok(!calls.some(([, cmd]) => cmd?.action === 'enable-steam' || cmd?.action === 'stop'));
+  }
+});
+
+test('mismatched running receiver modes require a separate, explicit stop before pairing', async () => {
+  for (const active of [true, false]) {
+    const { calls, client } = fixture({ backend: 'steam', hooks: (i, body) => !body && i
+      ? { ...bazzite, backend: 'steam', savedBackend: 'standard', active, autostart: !active, installed: true } : undefined });
+    const result = await client.check();
+    assert.match(result.issues.join(' '), /Disable receiver/);
+    assert.equal(runningReceiver(result), 'managed');
+    await assert.rejects(client.enable(result, noop), /Check both/);
+    assert.equal(calls.some(([, cmd]) => cmd), false);
+  }
+});
+
+test('stale driver availability or a receiver starting during confirmation prevents activation', async () => {
+  for (const change of [{ active: true }, { autostart: true }, { canEnableSteam: false }, { os: 'steamos' }]) {
+    let changed = false;
+    const { calls, client } = fixture({ backend: null, hooks: (i, body) => !body && i
+      ? { ...bazzite, ...(changed ? change : {}) } : undefined });
+    const approved = await client.check();
+    changed = true;
+    await assert.rejects(client.enable(approved, noop), /changed/);
+    assert.equal(calls.some(([, cmd]) => cmd), false);
+  }
+});
+
+test('an ambiguous driver result, changed session or unavailable fallback stops before preparation', async () => {
+  for (const issue of ['unexpected', 'timeout', 'unconfirmed', 'stale grant', 'active', 'no fallback', 'retired']) {
+    let attempted = false;
+    const { calls, client, gate } = fixture({ backend: null, hooks: (i, body) => {
+      if (!body && !i) return { ...checked, model: 'Steam Deck OLED', canKeyboard: true };
+      if (!body) return { ...bazzite, active: attempted && issue === 'active', canKeyboard: true, keyboardAccess: true,
+        keyboardEnabled: attempted && issue === 'stale grant',
+        backend: issue === 'no fallback' ? null : attempted && ['active', 'stale grant'].includes(issue) ? 'steam' : 'standard' };
+      if (body.action === 'enable-steam') {
+        attempted = true;
+        if (issue === 'retired') gate.retire();
+        if (issue === 'timeout') throw { kind: 'timeout' };
+        if (issue === 'unexpected') return { ok: false };
+        if (issue === 'no fallback') return { ok: false, error: 'Driver unavailable.' };
+        return { ok: true };
+      }
+    } });
+    const approved = await client.check();
+    await assert.rejects(client.enable(approved, noop, true), /changed|unavailable|try again|No reply/);
+    assert.deepEqual(calls.filter(([, cmd]) => cmd), [[1, { action: 'enable-steam' }]]);
+  }
 });
 
 test('only a fresh, explicit handheld capability triggers verification after receiver activation', async () => {

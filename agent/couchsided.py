@@ -12315,6 +12315,118 @@ def _vc_active():
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
 
+def _vc_saved_backend(config):
+    """Distinguish a saved standard receiver from newly available Steam output."""
+    try:
+        path = config / "output"
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_size > 9:
+            return None
+        with path.open("rb") as f:
+            mode = f.read(10)
+        if mode in (b"standard", b"standard\n"):
+            return "standard"
+        if mode in (b"steam", b"steam\n"):
+            return "steam"
+    except OSError:
+        pass
+    return None
+
+
+def _vc_can_load_uhid():
+    """Bazzite creates a static node before udev sees the real device.
+
+    Only request a missing driver when the OS already supplies active-seat
+    access. Never change an ACL, install rules, or override a loaded driver.
+    """
+    if _vc_os() != "bazzite" or os.path.lexists("/sys/class/misc/uhid"):
+        return False
+    rule = "/udev/rules.d/60-sunshine-ublue.rules"
+    if any(os.path.lexists(prefix + rule) for prefix in ("/etc", "/run", "/usr/local/lib")):
+        return False
+    # Boot is already managed, or the administrator masked the boot file.
+    # Leave that decision to systemd. This path is for agent-only upgrades.
+    if any(os.path.lexists(prefix + "/modules-load.d/couchside-uhid.conf")
+           for prefix in ("/etc", "/run", "/usr/local/lib", "/usr/lib")):
+        return False
+    try:
+        path = "/usr/lib" + rule
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            return False
+        with open(path, "rb") as f:
+            if b'KERNEL=="uhid", TAG+="uaccess"' not in f.read(16384).splitlines():
+                return False
+    except OSError:
+        return False
+    if not (os.access("/usr/bin/modprobe", os.X_OK) and os.access("/usr/bin/sudo", os.X_OK)):
+        return False
+    # An administrator can mask a module or replace it with an install hook.
+    # Require an ordinary kernel driver in the non-privileged dry run.
+    try:
+        probe = subprocess.run(
+            ["/usr/bin/modprobe", "--use-blacklist", "--dry-run", "--verbose", "uhid"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=2,
+            cwd="/", env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if probe.returncode or not re.fullmatch(
+            rb"insmod /(?:usr/)?lib/modules/[^/\s]+/kernel/drivers/hid/uhid\.ko(?:\.(?:xz|zst|gz))?",
+            probe.stdout.strip()):
+        return False
+    return _sudo_nopasswd_allows("/usr/bin/modprobe --use-blacklist uhid")
+
+
+def _vc_load_uhid():
+    # The full installer handles future boots. Older installations can enable
+    # the driver now only with an existing noninteractive grant. Ignore cached
+    # credentials, respect modprobe policy and never accept any caller arguments.
+    if not _vc_can_load_uhid():
+        raise _ControllerError("Automatic Steam Controller 2 setup is unavailable. Check the receiver again.")
+    result = subprocess.run(
+        ["/usr/bin/sudo", "-n", "-k", "/usr/bin/modprobe", "--use-blacklist", "uhid"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        cwd="/", env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=4)
+    if result.returncode != 0:
+        raise _ControllerError("Bazzite could not load the Steam Controller 2 driver.")
+
+
+def _vc_enable_steam(autostart):
+    if _vc_os() != "bazzite":
+        raise _ControllerError("Automatic driver setup is only available on Bazzite.")
+    if autostart or _vc_active():
+        raise _ControllerError("Disable the receiver before changing controller mode.")
+    if _vc_backend()[0] != "steam":
+        _vc_load_uhid()
+        # udev grants the active seat asynchronously. Check in the receiving
+        # user manager, which can have different credentials than this agent.
+        for delay in (.10, .25, .55, 1.0):
+            time.sleep(delay)
+            if _vc_backend()[0] == "steam":
+                break
+        else:
+            raise _ControllerError("Bazzite did not grant Steam Controller 2 access to the gaming session.")
+    return {"ok": True}
+
+
+def _vc_restore_steam():
+    """Cover older agent-only updates that lack the installer's boot file."""
+    try:
+        if _vc_os() != "bazzite" or os.path.lexists("/sys/class/misc/uhid"):
+            return
+        home = _vc_home()
+        config = home / ".config/couchside/wifi-pad"
+        unit = home / ".config/systemd/user" / _VC_UNIT
+        enabled = unit.parent / "default.target.wants" / _VC_UNIT
+        if (enabled.is_symlink() and not unit.is_symlink() and enabled.samefile(unit)
+                and not config.is_symlink() and _vc_saved_backend(config) == "steam"
+                and (config / "peer.pem").is_file()):
+            _vc_load_uhid()
+    except (_ControllerError, OSError, subprocess.SubprocessError):
+        # Login may precede a user session. The app rechecks before pairing.
+        return
+
+
 def _vc_fetch(folder, name, limit):
     url = _UPDATE_LATEST_VER_URL.rsplit("/", 1)[0] + "/" + name
     dest = folder / name
@@ -12429,7 +12541,7 @@ def _vc_card(card):
 def _vc_valid(req):
     if not isinstance(req, dict):
         return False
-    if req.get("action") in ("open", "stop", "verify", "disable-keyboard"):
+    if req.get("action") in ("open", "stop", "verify", "disable-keyboard", "enable-steam"):
         return set(req) == {"action"}
     if req.get("role") not in ("receiver", "handheld"):
         return False
@@ -12586,6 +12698,7 @@ def _vc_action(req):
     if any(p.is_symlink() for p in (base, base.parent, base.parent.parent, home / ".local",
                                     base / "py_modules", home / ".config", config.parent, config)):
         raise _ControllerError("Unexpected link in the controller folders.")
+    autostart = (home / ".config/systemd/user/default.target.wants" / _VC_UNIT).is_symlink()
     if req is None:
         model, system = _vc_model(), _vc_os()
         issues = _vc_setup_issues(model, system)
@@ -12602,12 +12715,16 @@ def _vc_action(req):
             issues.setdefault("receiver", "Sign in to the receiver’s gaming account and check again.")
         grant = config / "keyboard-peer"
         return {"ok": True, "model": model, "os": system, "backend": backend,
+                "savedBackend": _vc_saved_backend(config),
+                "canEnableSteam": ("receiver" not in issues and backend != "steam" and _vc_can_load_uhid()),
                 "setupIssues": issues, "canVerify": True,
                 "canKeyboard": True, "keyboardAccess": keys,
                 "keyboardEnabled": not grant.is_symlink() and grant.is_file(),
-                "autostart": (home / ".config/systemd/user/default.target.wants" / _VC_UNIT).is_symlink(),
+                "autostart": autostart,
                 "active": active, "installed": (base / "phone_setup.py").is_file(),
                 "paired": (config / "peer.pem").is_file()}
+    if req["action"] == "enable-steam":
+        return _vc_enable_steam(autostart)
     if req["action"] == "disable-keyboard":
         _vc_revoke_keyboard(config)
         return {"ok": True, "keyboard": False}
@@ -30520,7 +30637,7 @@ class Handler(BaseHTTPRequestHandler):
                 send(400, {"ok": False, "error": "Invalid controller request."})
                 return
         if self.mock:
-            send(200, {"ok": False, "error": "Controller setup needs SteamOS."})
+            send(200, {"ok": False, "error": "Controller setup needs SteamOS or Bazzite."})
             return
         send(200, _vc_request(req))
 
@@ -35148,6 +35265,8 @@ def main():
     # comes back the way the user left it instead of the firmware default. Real
     # hardware only; waits for the OS/Steam to finish its own LED init first.
     if not args.mock:
+        threading.Thread(target=_vc_restore_steam,
+                         daemon=True, name="vc-restore").start()
         threading.Thread(target=_led_restore_worker,
                          daemon=True, name="led-restore").start()
         # Same for OpenRGB devices, when an OpenRGB server is present.

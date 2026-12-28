@@ -36,6 +36,25 @@ class SelectionTests(unittest.TestCase):
             pad._receiver(self.root)
         self.assertEqual(self.access.call_args_list, [call("/dev/uhid", os.R_OK | os.W_OK)] * 2)
 
+    def test_bazzite_startup_waits_for_seat_and_never_silently_downgrades(self):
+        self.file.side_effect = lambda *_: nullcontext(io.BytesIO(b"steam"))
+        with patch.object(pad.handheld, "system_id", return_value="bazzite") as system, \
+                patch.object(pad.time, "sleep") as sleep:
+            self.access.side_effect = (False, False, True)
+            self.assertIs(pad._receiver(self.root, wait_for_seat=True), sc2.Controller)
+            self.assertEqual(sleep.call_count, 2)
+            self.access.side_effect = None
+            self.access.return_value = False
+            sleep.reset_mock()
+            with self.assertRaisesRegex(SystemExit, "/dev/uhid"):
+                pad._receiver(self.root, wait_for_seat=True)
+            self.assertEqual(sleep.call_count, 120)
+            system.return_value = "steamos"
+            sleep.reset_mock()
+            with self.assertRaisesRegex(SystemExit, "/dev/uhid"):
+                pad._receiver(self.root, wait_for_seat=True)
+            sleep.assert_not_called()
+
     def test_exact_local_selection_required(self):
         for contents in (b"standard", b"standard\n"):
             self.config(contents)
