@@ -16,6 +16,11 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 
 ## 🔨 In Progress
 
+### Legion Go 2 automatic controller recovery
+- P1 · Medium risk · Linux agent and handheld Virtual Controller · Depends on SteamOS, InputPlumber and Steam.
+- After suspend, check for a stale InputPlumber hide rule on the virtual Legion Go 2 controller. Reconnect at most once per wake and verify that Steam reopened the device. Preserve the original profile and exclude active Virtual Controller capture.
+- Local preview only. Three normal wakes required no intervention. Controlled fault tests on the Legion exposed a device number reuse race. After fixing it, Steam opened a different device and the original profile was restored. The intermittent fault has yet to recur naturally during testing.
+
 ### Linux service restart after a phone update
 - P1 · Medium risk · Linux installer, Decky plugin and phone app.
 - Use the existing helper for an unattended restart. Limit the legacy sudo fallback to the exact Couchside unit when the helper is absent. Verify that the app reconnects to the new running version.

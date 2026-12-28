@@ -40,6 +40,7 @@ jobs:
         run: |
           python3 tests/test_virtual_controller_release.py
           python3 tests/test_virtual_controller_api.py
+          python3 tests/test_legion_resume.py
           cd virtual-controller
           python3 -m unittest discover -s tests -v
 

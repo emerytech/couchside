@@ -1,9 +1,11 @@
 """Linux controller capture tests. No devices, D-Bus or Steam required."""
+import fcntl
 import os
 import queue
 import subprocess
 import sys
 import struct
+import tempfile
 import threading
 import time
 import unittest
@@ -468,6 +470,68 @@ TOUCH = ("/dev/input/event18", L._TOUCH, "/sys/devices/virtual/input/input149")
 
 
 class GuardTests(unittest.TestCase):
+    def test_go2_guard_serializes_snapshot_capture_and_rollback_with_resume(self):
+        profile, source = PROFILES[1]
+        saved = ["keyboard", "mouse", "deck-uhid"]
+        temporary = ["xbox-elite", "touchpad"]
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        local = os.path.join(folder, "targets.lock")
+        real_open = os.open
+
+        def open_lock(path, flags, mode):
+            self.assertEqual(path, "/run/user/%d/couchside-go2-target.lock" % os.getuid())
+            self.assertTrue(flags & os.O_NOFOLLOW)
+            self.assertEqual(mode, 0o600)
+            return real_open(local, flags, mode)
+
+        self.enterContext(patch.object(L.os, "open", side_effect=open_lock))
+        self.enterContext(patch.object(L.signal, "signal"))
+        self.enterContext(patch.object(L.handheld, "detect", return_value=profile))
+        self.enterContext(patch.object(L, "_events", return_value=[]))
+        self.enterContext(patch.object(L, "_props", return_value=(profile.composite, [HID])))
+        self.enterContext(patch.object(L, "_source_id", return_value=source))
+        self.enterContext(patch.object(L, "_targets", return_value=temporary))
+        self.enterContext(patch.object(L, "_wait_targets"))
+        peer = self.enterContext(open(local, "w"))
+
+        def check_locked(*_):
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(peer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return "owner", OBJ, [HID], saved
+
+        def capture(*_):
+            check_locked()
+            raise RuntimeError("capture failed")
+
+        with patch.object(L, "_snapshot", side_effect=check_locked) as snapshot, \
+                patch.object(L, "_set_targets", side_effect=check_locked) as change, \
+                patch.object(L, "_capture_paths", side_effect=capture):
+            fcntl.flock(peer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(RuntimeError, "Try again"):
+                L._guard(OBJ)
+            snapshot.assert_not_called()
+            change.assert_not_called()
+
+            fcntl.flock(peer, fcntl.LOCK_UN)
+            with self.assertRaisesRegex(RuntimeError, "capture failed"):
+                L._guard(OBJ)
+            self.assertEqual(change.call_args_list, [
+                call("owner", OBJ, temporary), call("owner", OBJ, saved)])
+            fcntl.flock(peer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_other_profiles_do_not_require_go2_lock(self):
+        for profile, _ in PROFILES:
+            if profile.key == "go2":
+                continue
+            with self.subTest(profile=profile.key), patch.object(L.signal, "signal"), \
+                    patch.object(L.handheld, "detect", return_value=profile), \
+                    patch.object(L, "_go2_target_lock") as lock, \
+                    patch.object(L, "_snapshot", return_value=None) as snapshot:
+                with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                    L._guard(OBJ)
+                snapshot.assert_called_once_with(profile)
+                lock.assert_not_called()
+
     def test_isolated_guard_import_without_pythonpath(self):
         cmd = "import runpy, sys; assert runpy.run_path(sys.argv[1])['handheld'].detect"
         subprocess.run([sys.executable, "-IB", "-c", cmd, L.__file__], check=True)
