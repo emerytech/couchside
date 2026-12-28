@@ -16,8 +16,8 @@ the app had pre-filled. Nothing in that message says so.
 
 THE TRAP, measured on real hardware (both devices on one network):
 
-    10.7.0.178  LG signage    3001 OPEN (6ms), TLS NEVER COMPLETES, 9761 OPEN
-    10.7.0.205  consumer 85"  3001 OPEN,       TLS completes TLSv1.3, 9761 REFUSED
+    192.0.2.11  LG signage    3001 OPEN (6ms), TLS NEVER COMPLETES, 9761 OPEN
+    192.0.2.10  consumer 85"  3001 OPEN,       TLS completes TLSv1.3, 9761 REFUSED
 
 So "port 3001 is open" does NOT mean "consumer webOS TV". The handshake has to
 actually complete, and the commercial panel is positively identifiable by 9761.

@@ -24,7 +24,7 @@ doesn't). RustDesk proves the approach but is **AGPL-3.0** → we borrow the mec
   grants input *and* capture together. Proven: our proof session got `devices:2` AND `streams:[…]`
   from a single `Start`. So P2 and P4a are not two features — they are two consumers of one session.
 
-**PROVEN pixel-exact (2026-08-10, lenovodesktop, KDE Plasma 6 / xdg-desktop-portal 1.20.4).**
+**PROVEN pixel-exact (2026-08-10, test desktop, KDE Plasma 6 / xdg-desktop-portal 1.20.4).**
 Contamination-free control run: owner parked the PHYSICAL mouse bottom-left (hands off); the portal
 warped the cursor to (700,140) and (1400,140) and right-clicked; KDE's desktop context menu anchored at
 ≈(700,148) and ≈(1408,148) — both at our targets (~8px = menu border offset), NOT at the parked mouse.

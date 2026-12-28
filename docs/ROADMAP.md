@@ -94,7 +94,7 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
   decision (`hwndCaret` non-null OR `GUI_CARETBLINKING`), the edge-trigger dedup (one `{"t":"osk"}` per
   not-focused→focused edge, re-fires after blur), and degrade-closed off Windows all green; `py_compile`
   + protocol parity green.
-- **VERIFIED on real Windows (EMERY-PC, session 2 desktop, Python 3.12.7 64-bit, 2026-10-21):** a
+- **VERIFIED on real Windows (desktop session, Python 3.12.7 64-bit, 2026-10-21):** a
   standalone probe mirroring the exact ctypes calls fired `CARET EDGE -> would push {"t":"osk"}`
   (hwndCaret=0x30994, non-null) ONCE per field focus — `GetGUIThreadInfo(0, ...)` returns a real caret
   handle on a focused field and the edge dedup holds (not continuous). Headless-SSH run separately
@@ -113,7 +113,7 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 - **status:** BUILT + unit-tested on mac (class filter: skip `Shell_TrayWnd`/`Shell_SecondaryTrayWnd`,
   special-case `Progman`/`WorkerW`; exe-basename split on both separators; on-change dedup pushes once per
   distinct `(title, exe)`). App safely ignores the unknown frame (else-if chain, no throw).
-- **VERIFIED on real Windows (EMERY-PC, 2026-10-21):** the probe pushed `{"t":"foreground"}` once per app
+- **VERIFIED on real Windows (2026-10-21):** the probe pushed `{"t":"foreground"}` once per app
   switch with the correct title + exe basename — `powershell.exe`, `SearchHost.exe` (Windows Search), and
   `new 1 - Notepad++` → `notepad++.exe`. `GetForegroundWindow` + `GetWindowTextW` +
   `QueryFullProcessImageNameW` work and the on-change dedup holds (one frame per real switch).
@@ -165,7 +165,7 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
   none. Review round 1 (fix-first): the package's runtime switch keys on the LAUNCH Activity, so a second switch
   in one process no-ops → switching now done by our local module `app/modules/app-icon-switch` (PackageManager
   truth, enable-then-disable-others, refuse undeclared); direct config declares `android.intentFilters` so
-  aliases keep the couchside:// deep link; alias names PascalCase + append-only forever. Next: re-verify → merge; `build/direct-apk` declares [Pro default, Standard], vc5; gandalf build;
+  aliases keep the couchside:// deep link; alias names PascalCase + append-only forever. Next: re-verify → merge; `build/direct-apk` declares [Pro default, Standard], vc5; Linux build host;
   aapt proof of the aliases; Razr press-test both ways with cold starts; host.
 - **Ships in:** direct vc5; store app/iOS only if asked.
 
@@ -225,7 +225,7 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
   no h3 poll and no exit-trap re-arm). `--no-decky` writes the same marker; `--decky` clears it
   (and a stale stamp, so a failed reinstall is not re-read as "removed"). Stamp AND panel both
   absent stays ambiguous ⇒ today's behaviour (install). Never-removed boxes: unchanged.
-- **Gate to Done:** the maintainer HW steps in the PR body on bazzite 10.1.1.60, then an
+- **Gate to Done:** the maintainer HW steps in the PR body on a Bazzite PC, then an
   install.sh release + couchside.tv sync.
 - **Follow-ups (not in this change):** app copy `DECKY_PANEL_MISSING` ("Re-run the Couchside
   installer to add the Couchside panel") should say `--decky` for boxes that opted out; a panel
@@ -235,7 +235,7 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 - **priority:** P0 (a box stranded at the SDDM greeter after an OS update) · **risk:** medium
   (touches the arm/consume lifecycle and adds an unattended display-manager restart) ·
   **affects:** agent · **depends_on:** none
-- **Measured 2026-09-26 on the living-room Bazzite box (10.1.1.60, agent 2.9.114, pref game):**
+- **Measured 2026-09-26 on a Bazzite PC (agent 2.9.114, pref game):**
   the ExecStop arm at the 43 -> 44 update's shutdown wrote `Session=gamescope-session.desktop`
   (resolved against 43); 44 ships only `gamescope-session-ogui-steam.desktop` /
   `gamescope-session-steam.desktop` / `plasma.desktop`, so SDDM logged "Unable to find
@@ -430,7 +430,7 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 - Also fixed: the Prefs toggle did nothing until a relaunch (tour state was per-hook state,
   now an external store like `lib/prefs.ts`); a step naming a caps-hidden tab wedged the tour
   permanently; the logs step pointed at Console, which has no logs UI.
-- **Verified** on the simulator against the real lenovodesktop box, all 13 steps, both the
+- **Verified** on the simulator against a physical desktop, all 13 steps, both the
   spotlight and the skip paths. **NOT verified on Android** — `collapsable={false}` is
   reasoned, not observed.
 - **Follow-ups (from the same audit, NOT done):** the launch confirm sheet drops the compat
@@ -474,7 +474,7 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
   identified-only results, abort stops workers); harness-pressed (scanning → honest empty
   state). A real FIND needs Roku hardware.
 - **Google TV app-direct: the protocol half is PROVEN (2026-08-05, real hardware).** A JS
-  spike against the bedroom Hisense (10.1.1.98) minted a client cert in **pure JS**
+  spike against a Hisense Google TV minted a client cert in **pure JS**
   (node-forge, RSA-2048 in 0.2s — the headline blocker, since the agent shells to
   `openssl`), ported the `_atv_*` protobuf codec, PAIRED, **reconnected silently** on the
   persisted cert, and injected keys the owner watched land across three classes: POWER
@@ -614,7 +614,7 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 - **P4b (H.264) = BUILT + DEVICE-VERIFIED via WebCodecs (Stages B/C/D all done, branch `spike/webcodecs-h264`).** The
   react-native-webrtc path was a DEAD END on RN 0.86; the unblock is **H.264 Annex-B over a plain WebSocket → WebCodecs
   `VideoDecoder` → `<canvas>` in react-native-webview** (moonlight-web arch). No SDP/ICE/libnice. **All device-verified
-  2026-08-12 on bazzite 10.1.1.60 + the owner's iPhone (iOS 18.7):**
+  2026-08-12 on a Bazzite PC and an iPhone (iOS 18.7):**
   - **Stage B (box, 6209e5a):** helper `stream_h264` verb + codec-aware persistent encoder (`vah264enc → h264parse
     config-interval=-1 → byte-stream/alignment=au`, raw Annex-B passthrough, MJPEG untouched) + relaxed
     `_h264_available` (VA encoder present; dropped the webrtc-only nice check); agent `/ws/h264` (mirrors `/ws/screen`,
@@ -654,7 +654,7 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
   Big-Picture controller-UI (box-side, NOT an app bug). Original probe notes kept below (§7). APP STORE build still
   deferred (agent verb released; app UI on main, needs an EAS build + the react-native-webrtc strip).
 - **📋 (original probe) Game-mode (gamescope) MENU navigation (owner ask 2026-08-11; PROVEN doable, NOT built).** Owner
-  narrowed scope to "just menu nav, not control while a game runs." Hardware-probed on lenovodesktop (gamescope
+  narrowed scope to "just menu nav, not control while a game runs." Hardware-probed on a desktop (gamescope
   1.4.10): **VIEW already works** — the agent's existing gamescopectl still-frame reads the real scanout buffer, so
   Big-Picture menus come through non-black (~1.4fps, fine for menus). **INPUT proven** — xdotool on gamescope's
   Xwayland `:0` moved the pointer to exact coords (routes XTEST→gamescope EIS→wlserver); libei socket present. Portal
@@ -896,7 +896,7 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
   B760I / i7-14700. The Windows agent has ONE temp source: PowerShell
   `Get-CimInstance -Namespace root/wmi MSAcpi_ThermalZoneTemperature`
   ([agent/win/couchsided-win.py:764](agent/win/couchsided-win.py)). Hardware-measured on the test
-  rig (EMERY-PC, same board class): that class returns **"Not supported" even as full admin** —
+  rig (same board class): that class returns **"Not supported" even as full admin** —
   most modern desktop boards expose no ACPI thermal zone, so the reading is blank forever (re-probed
   every 10 min, same result). The namespace/Kelvin math are correct — this is NOT a code bug, it is a
   missing-source gap. Linux/Deck read `hwmon` directly and always work; this is the concrete thing
@@ -1097,8 +1097,8 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 **PROBLEM 1 — the agent cannot currently SEE an uninstalled game. SPIKE DONE 2026-08-08 →
 ANSWER: doable WITHOUT a Steam API key.** `discover_steam_games()` globs `appmanifest_*.acf`
 and Steam only writes a manifest for installed/installing apps, so the owned-but-absent
-library is invisible from disk *that way*. But the spike (on bazzite 10.1.1.60, account
-92324858, 12 installed) found a keyless on-disk enumeration:
+library is invisible from disk *that way*. On a Bazzite PC with 12 installed games, the
+spike showed how to enumerate the library from disk without a key.
   - **Enumeration = `~/.steam/steam/appcache/librarycache/<appid>/`.** Steam caches library
     art per app in the client's library view — **1117 appids** on the test box vs 12
     installed. **Control held:** all 12 installed appids are present in the cache (installed
@@ -1857,7 +1857,7 @@ recommendation was wrong, not merely superseded.
 >
 ### ~~CachyOS: remaining installer pass~~ — DONE 2026-07-31 (#318)
 - **priority:** P2 · **risk:** low · **affects:** installer only · **depends_on:** the
-  10.7.1.92 test box (temporary — owner will tear it down)
+  temporary CachyOS test PC
 - The hard part shipped with the display-manager detection fix (agent 2.9.66): caps,
   Couch Mode's polkit-granted session switch, gamepad, steam, media, tv, screen and the
   boot-session feature all verified on hardware — see
@@ -1881,7 +1881,7 @@ recommendation was wrong, not merely superseded.
   switch is a re-autologin, and our `zzz-` file sorts last by design — and
   `couchmode_exit()` fake-greens because it trusts exit 0 instead of verifying like
   the ceremony does. Proven both directions on the CachyOS box and REPRODUCED on the
-  living-room Bazzite box — it is the 2.9.64 `zzz-` rename's twin (that rename fixed
+  Bazzite test PC — it is the 2.9.64 `zzz-` rename's twin (that rename fixed
   "Boots into" and created this), so the fleet splits by install age. **Fix before
   releasing 2.9.66.**
 
@@ -2095,7 +2095,7 @@ recommendation was wrong, not merely superseded.
 ### Update-completion false-negative fixed — browser-verified 2026-08-13 (SteamOS Steam Machine)
 - **was:** P2 (owner-reported 2026-08-13) · **affects:** agent on-box `/update` page + app
   `AgentUpdateBanner` · **branch:** `claude/bold-kilby-b2a611`
-- **The bug:** on a slow-restarting box (steamdeck@10.1.1.34) the agent updated 2.9.83 → 2.9.86
+- **The bug:** on a slow-restarting box the agent updated 2.9.83 → 2.9.86
   successfully, but the on-box progress page said "Update didn't finish. The box is still running
   2.9.83." The poller declared a HARD FAILURE at `same>=STALL` (90 ticks ≈ 3 min of the old agent
   still answering) and then STOPPED polling — so a slow restart (real-mode ~6s CEC probe + Steam
@@ -2143,7 +2143,7 @@ recommendation was wrong, not merely superseded.
 - **was:** P2 (owner-reported 2026-08-10) · **affects:** agent · **branch/PR:**
   `claude/couchmode-gamescope-session-detect` → #432
 - **The bug:** the agent hardcoded `GAMESCOPE_SESSION_FILE = "gamescope-session.desktop"`; a
-  Legion Go S (SteamOS 3.8.16, 10.1.1.195) ships the Game Mode session as
+  Legion Go S (SteamOS 3.8.16) ships the Game Mode session as
   `gamescope-wayland.desktop`, so `_couchmode_platform_ok()` refused a box literally in Game
   Mode → `couchmode:false` → `bigpicture:true` → the app showed a Big Picture button instead of
   the Game Mode couch control. Diagnosed live: `/api/displays` 404, caps
@@ -2275,7 +2275,7 @@ Website updates page carries the 2.9.71 / 0.4.5-win entries.
   unconditionally — a plasmalogin box (CachyOS deckify today; Bazzite as KDE migrates)
   advertised `{"available": true, "backend": "sddm", "mode": "unknown"}` and wrote into
   `/etc/sddm.conf.d`, which does not exist there. Verified on real hardware (ASUS G14,
-  CachyOS, 10.7.1.92) before and after.
+  CachyOS) before and after.
 - Backend now requires a DETECTED manager (display-manager.service symlink); the
   dm-is-None → sddm-grant fallback is gone. plasmalogin joins `_KNOWN_DMS`; conf dir,
   drop-in and restart unit derive from the frozen `_DM_CONF_DIRS` table. Mode read
@@ -2306,7 +2306,7 @@ Website updates page carries the 2.9.71 / 0.4.5-win entries.
   over CDP — real `<video>` state, real seek, its own hub page with a focus model we control.
   Not a browser engine: Widevine decides that, and Electron/castlabs has open Netflix
   breakage on Bazzite while Chrome plays these services on the owner's box today.
-- **Phase 0 spike PASSED on hardware 2026-07-27** (bazzite 10.1.1.60, agent 2.9.60):
+- **Phase 0 spike PASSED on hardware 2026-07-27** (Bazzite, agent 2.9.60):
   CDP reachable through the flatpak sandbox (`Chrome/150.0.7871.186`); Widevine
   **GRANTED**, `HW_SECURE_ALL` **DENIED** so the **720p L3 ceiling is confirmed, not assumed**;
   a control Widevine stream **played with CDP attached** (`currentTime 1.224/60`);
@@ -2647,7 +2647,7 @@ Website updates page carries the 2.9.71 / 0.4.5-win entries.
   looked up in the closed `MPRIS_OPS` table and the player name is re-validated against a
   fresh `ListNames` before use.
 - **Unverified:** whether a seek actually lands on the players people use in Game Mode. On
-  bazzite.local `playerctl` is NOT installed (only `mpris-proxy`, which is BlueZ's AVRCP
+  the test PC, `playerctl` is NOT installed (only `mpris-proxy`, which is BlueZ's AVRCP
   bridge, not a player) — the agent shells `busctl` instead, which IS present. Needs a live
   test with Chrome/Firefox/Plex/Kodi flatpaks actually playing, and `can_seek` observed both
   true and false.

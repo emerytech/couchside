@@ -55,16 +55,16 @@ def check(name, got, want):
 ALL_IDS = list(cs._INSTALL_PIECE_IDS)
 FILE_IDS = [p for p in ALL_IDS if p != "sudoers_grant"]
 
-# VERBATIM, `ssh deck@10.1.1.210 sudo -n -l` on the Steam Deck OLED, SteamOS 3.9.2
+# Sanitized output of `ssh deck@steamdeck.local sudo -n -l` on the Steam Deck OLED, SteamOS 3.9.2
 # (BUILD_ID 20260925.101), 2026-09-26, rc 0. The SteamOS update had dropped
 # /etc/sudoers.d/zz-couchside: the two NOPASSWD rules are Valve's own.
-LISTING_DECK = """Matching Defaults entries for deck on taylor-steamdeck:
+LISTING_DECK = """Matching Defaults entries for deck on steamdeck:
     secure_path=/usr/local/sbin\\:/usr/local/bin\\:/usr/bin, !fqdn
 
 Runas and Command-specific defaults for deck:
     Defaults!/usr/bin/visudo env_keep+="SUDO_EDITOR EDITOR VISUAL"
 
-User deck may run the following commands on taylor-steamdeck:
+User deck may run the following commands on steamdeck:
     (ALL) ALL
     (root) NOPASSWD: /usr/bin/steamos-prepare-oobe-test
     (root) NOPASSWD: /usr/bin/steamos-chroot --partset other -- rm -rf /var/lib/overlays/etc/upper/NetworkManager/

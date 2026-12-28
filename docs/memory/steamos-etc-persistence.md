@@ -31,9 +31,9 @@ merge. It kept all 11 Couchside `/etc` files hash-identical across 43.20260420 �
 
 | Box | Update | Lost | Kept |
 |---|---|---|---|
-| Deck OLED `taylor-steamdeck` (10.1.1.210) | SteamOS 3.8.x, from 2026-08-26 07:58 (first line of the oldest retained boot) | `/etc/couchside/` (token, `couchside-journal` wrapper), `/etc/udev/rules.d/*couchside*`, `/etc/modules-load.d/*couchside*` | `/etc/systemd/system/couchside.service`, `/etc/ssh` host keys, `/var/lib/couchside/` |
+| Deck OLED | SteamOS 3.8.x, from 2026-08-26 07:58 (first line of the oldest retained boot) | `/etc/couchside/` (token, `couchside-journal` wrapper), `/etc/udev/rules.d/*couchside*`, `/etc/modules-load.d/*couchside*` | `/etc/systemd/system/couchside.service`, `/etc/ssh` host keys, `/var/lib/couchside/` |
 | A user's Deck | SteamOS 3.8.28 | `/etc/couchside/token` (journal: "cannot read token file") | the rendered unit (the log shows `--config /var/lib/couchside/config.json`, which only that unit passes) |
-| Bazzite 10.1.1.60 | bootc 43.20260420 → 44.20260921 | nothing | all 11 files, hash-identical |
+| Bazzite | bootc 43.20260420 → 44.20260921 | nothing | all 11 files, hash-identical |
 
 The task brief also listed "`/usr/local/bin/couchside-journal`" as lost. **No Couchside
 code has ever installed that path.** `git log -S` finds nothing, and both installers write
@@ -189,7 +189,7 @@ already lost them re-opts-in with `couchside allow-… on`.
   next SteamOS update, then check the footprint again. The same read-only commands
   work:
   ```sh
-  ssh -o HostKeyAlias=taylor-steamdeck.local -o BatchMode=yes deck@10.1.1.210 '
+  ssh -o BatchMode=yes deck@steamdeck.local '
     ls -la /etc/atomic-update.conf.d/;
     for p in /etc/couchside /etc/udev/rules.d/99-couchside-uinput.rules \
              /etc/modules-load.d/couchside-uinput.conf; do [ -e "$p" ] && echo "ok $p" || echo "MISSING $p"; done;

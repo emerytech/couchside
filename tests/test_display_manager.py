@@ -42,7 +42,7 @@ def link(target):
     if target: os.symlink(target, p)
     cs.DISPLAY_MANAGER_UNIT=p
 for unit,want in [("/usr/lib/systemd/system/sddm.service","sddm"),
-                  # VERBATIM from the CachyOS box (10.7.1.92, 2026-07-30):
+                  # VERBATIM from the CachyOS box (2026-07-30):
                   # readlink -f -> /usr/lib/systemd/system/plasmalogin.service.
                   # plasmalogin not being detected here is the root of the
                   # fail-open bug: the backend fell back to "sddm if the grant

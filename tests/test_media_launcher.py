@@ -14,7 +14,7 @@ refused" and "nothing was launched" are two separate observations (CLAUDE.md
 agent that 404s the caller while still spawning the app.
 
 The .desktop fixtures are copied VERBATIM from the real hardware survey on
-bazzite 10.1.1.60 (project_media-player.md §Phase 7): the flatpak-wrapper Exec,
+Bazzite (project_media-player.md §Phase 7): the flatpak-wrapper Exec,
 Kodi's Actions=Fullscreen;Standalone;, the field-code and quoting cases.
 
 Pure stdlib, no pytest.

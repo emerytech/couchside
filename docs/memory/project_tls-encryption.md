@@ -230,7 +230,7 @@ writer `_write_config_atomic` (`:655`), parsed alongside the ATV block in `load_
 ```json
 "tls": { "enabled": false, "port": 8788,
          "cert": "-----BEGIN CERTIFICATE-----…", "key": "-----BEGIN PRIVATE KEY-----…",
-         "sans": ["IP:10.1.1.235","DNS:box.local","DNS:localhost","IP:127.0.0.1"],
+         "sans": ["IP:192.0.2.10","DNS:box.local","DNS:localhost","IP:127.0.0.1"],
          "fp": "…sha256(DER)…", "spki": "…sha256(SPKI)…" }
 ```
 

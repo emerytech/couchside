@@ -24,7 +24,7 @@ or a scheduled task. “Release the app” does **not** authorize an email campa
 
 1. Add reviewed, actually published release highlights to the pending digest.
 2. Generate the HTML/text preview and report the confirmed audience count.
-3. Ask Taylor to approve a test email to the configured operator address.
+3. Ask the maintainer to approve a test email to the configured operator address.
 4. Present the test result and final content, and obtain a **separate explicit
    approval** to send that digest to confirmed subscribers.
 5. Record the campaign receipt. New improvements accumulate for a later digest;

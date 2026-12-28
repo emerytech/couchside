@@ -16,7 +16,7 @@ What this covers and what it CANNOT:
     (GetGUIThreadInfo, GetForegroundWindow, GetClassNameW, GetWindowTextW,
     OpenProcess/QueryFullProcessImageNameW). ctypes.WinDLL does not exist on this
     macOS CI host, so _caret_query()/_fg_query() return None here by design
-    (degrade closed). Those paths need real Windows (box EMERY-PC) to verify:
+    (degrade closed). Those paths need real Windows (box windows-pc) to verify:
     that a focused Notepad field raises the app keyboard, and that alt-tabbing
     emits a {"t":"foreground"} frame with the right title/exe.
 """

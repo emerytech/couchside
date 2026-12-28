@@ -109,7 +109,7 @@ wireless operations, reboot, persistence and controller switching on SteamOS
 and Windows, plus the native iPhone and Android layouts.
 
 The earlier direct USB candidate passed these physical checks on Legion
-(SteamOS) and Emery-PC (Windows). They do not validate the new pairing editor.
+(SteamOS) and a Windows PC. They do not validate the new pairing editor.
 
 - Native inspection of firmware 0.9.40 / status protocol 19 and device identity.
 - Firmware reinstall with full write and USB reboot confirmation.

@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Check staged files before publishing. Never echo matching lines or values."""
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SENSITIVE_NAME = re.compile(
+    r"(?:^|/)(?:\.wrangler|\.aws|\.ssh|node_modules|secrets)(?:/|$)"
+    r"|(?:^|/)(?:\.env(?:\..+)?|\.dev\.vars(?:\..+)?|wrangler-account\.json|"
+    r"id_(?:rsa|ed25519)|[^/]*service-account[^/]*\.json)$"
+    r"|\.(?:p8|p12|pfx|jks|keystore|mobileprovision|key)$", re.I)
+HOME = re.compile(r"(?:/Users/|[\\/]Users[\\]|-Users-)(?!Shared[/\\]|Public[/\\])[\w.]+[/\\-]", re.I)
+PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----\s+[A-Za-z0-9+/=]{16,}")
+MAC = re.compile(r"(?<![\w:])(?:[a-f0-9]{2}[:-]){5}[a-f0-9]{2}(?![\w:])", re.I)
+LAN = re.compile(r"(?<![\w.])(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|"
+                 r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}(?!\d|\.\d)")
+PIN = re.compile(r"\b(?:pairing\s+(?:pin|code)|controller\s+pin)\b[\s:=\x60-]{1,8}\d{6}\b", re.I)
+
+
+def hardware_address(match):
+    value = match.lower().replace("-", ":")
+    # Reserved documentation block and existing obvious sample patterns.
+    if value.startswith(("00:00:5e:00:53:", "00:00:00:", "aa:bb:cc:", "00:11:22:",
+                         "11:22:33:", "ff:ff:ff:", "12:34:56:", "de:ad:be:", "01:23:45:")):
+        return False
+    if value.startswith(("02:00:00:00:", "02:ab:cd:ef:", "02:01:02:03:", "01:02:03:04:")):
+        return False
+    return len(set(bytes.fromhex(value.replace(":", "")))) > 2
+
+
+def problems(name, raw):
+    if SENSITIVE_NAME.search(name) and not name.endswith((".env.example", ".env.sample", ".dev.vars.example")):
+        yield 0, "private or generated file"
+    if b"\0" in raw[:8192]:
+        return
+    text = raw.decode("utf-8", errors="replace")
+    if PRIVATE_KEY.search(text.replace("\\n", "\n")):
+        yield 0, "private key material"
+    if re.search(r'"type"\s*:\s*"service_account"', text) and '"private_key"' in text:
+        yield 0, "service account credentials"
+    # IP range tests intentionally exercise private and carrier-grade networks.
+    parts = PurePosixPath(name).parts
+    ip_fixture = "tests" in parts or "__tests__" in parts
+    for number, line in enumerate(text.splitlines(), 1):
+        if HOME.search(line):
+            yield number, "personal home path"
+        if PIN.search(line):
+            yield number, "literal pairing code"
+        if any(hardware_address(addr) for addr in MAC.findall(line)):
+            yield number, "use a documentation hardware address"
+        if ip_fixture and not line.lstrip().startswith(("#", "//", "*")):
+            continue
+        for addr in LAN.findall(line):
+            if addr.endswith((".0", ".255")) or addr.startswith(("10.0.0.", "192.168.0.", "192.168.1.")):
+                continue
+            yield number, "use a documentation address or a hostname"
+            break
+
+
+def staged_files():
+    # Inspect the actual index, including forced additions. Never follow symlinks.
+    index = subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=ROOT)
+    with subprocess.Popen(["git", "cat-file", "--batch"], cwd=ROOT,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as git:
+        for record in index.split(b"\0"):
+            if not record:
+                continue
+            metadata, path = record.split(b"\t", 1)
+            mode, sha, stage = metadata.split()
+            if mode == b"160000":
+                continue
+            if stage != b"0":
+                raise ValueError("unmerged index")
+            git.stdin.write(sha + b"\n")
+            git.stdin.flush()
+            oid, kind, size = git.stdout.readline().split()
+            if oid != sha or kind != b"blob":
+                raise ValueError("unexpected object")
+            raw = git.stdout.read(int(size))
+            if git.stdout.read(1) != b"\n":
+                raise ValueError("incomplete object")
+            yield os.fsdecode(path), raw
+        git.stdin.close()
+        if git.wait():
+            raise RuntimeError("could not read tracked files")
+
+
+def check():
+    count = 0
+    for name, raw in staged_files():
+        for number, reason in problems(name, raw):
+            print(f"{ascii(name)}:{number} {reason}")
+            count += 1
+    # Read metadata as JSON, never interpolate untrusted PR text into a shell.
+    if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+        for field in ("title", "body"):
+            value = event["pull_request"].get(field) or ""
+            for number, reason in problems("pull-request", value.encode()):
+                print(f"PR {field}:{number} {reason}")
+                count += 1
+    if count:
+        sys.exit(f"Found {count} potential privacy problems. Check the indicated locations locally.")
+    print("Public tree privacy checks passed")
+
+
+class PrivacyChecks(unittest.TestCase):
+    def test_forced_add_and_renamed_credentials(self):
+        for path in ("demo/.wrangler/cache/account.json", ".env.local", "app/key.p8", "app/node_modules"):
+            self.assertTrue(list(problems(path, b"\0")))
+        key = b"-----BEGIN " + b"PRIVATE KEY-----\n" + b"A" * 40
+        self.assertTrue(list(problems("renamed.txt", key)))
+        self.assertFalse(list(problems(".env.example", b"SAMPLE=value")))
+
+    def test_sensitive_values_never_in_diagnostics(self):
+        for value in ("/Users/" + "sample/private", "100.83." + "42.5",
+                      "08:78:" + "12:34:56:98", "pairing PIN " + "123456"):
+            result = list(problems("notes.md", b"note\n" + value.encode()))
+            self.assertEqual(result[0][0], 2)
+            self.assertNotIn(value, str(result))
+        self.assertFalse(list(problems("notes.md", b"192.0.2.5 00:00:5e:00:53:01")))
+
+
+if __name__ == "__main__":
+    result = unittest.main(exit=False, argv=[sys.argv[0]]).result
+    if not result.wasSuccessful():
+        sys.exit(1)
+    check()

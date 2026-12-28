@@ -2,9 +2,9 @@
  * Android TV / Google TV Remote v2 protocol, in TypeScript. ZERO runtime imports.
  *
  * This is the half that was PROVEN against real hardware before any of it was
- * written into the app: a JS spike drove the bedroom Hisense Google TV
- * (10.1.1.98) on 2026-08-05 — paired, reconnected silently on the persisted
- * cert, and injected keys the owner watched land (power toggled the TV, volume
+ * written into the app. On 2026-08-05 a JS spike paired with a Hisense
+ * Google TV, reconnected silently on the persisted
+ * cert, and injected keys verified on screen (power toggled the TV, volume
  * reached 30, and the on-screen selection moved). See
  * docs/memory/project_remote-only-mode.md.
  *

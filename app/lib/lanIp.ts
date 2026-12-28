@@ -16,7 +16,7 @@
  * 8.1.1.5 — a PUBLIC address. With controls in both directions:
  *
  *     input          this function   inet_aton resolves to
- *     10.1.1.5       accept          10.1.1.5     <- control, correct accept
+ *     10.0.0.8       accept          10.0.0.8     <- control, correct accept
  *     8.1.1.5        reject          8.1.1.5      <- control, correct reject
  *     010.1.1.5      WAS accept      8.1.1.5      <- the escape, now rejected
  *

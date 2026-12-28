@@ -33,6 +33,9 @@ jobs:
             agent/qr.py
           echo "py_compile OK"
 
+      - name: Check public files and pull request text for private data
+        run: python3 tests/test_public_tree.py
+
       - name: Core agent dependency policy
         run: python3 tests/test_agent_dependencies.py
 

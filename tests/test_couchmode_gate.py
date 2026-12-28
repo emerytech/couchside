@@ -5,7 +5,7 @@ Run: python3 tests/test_couchmode_gate.py
 
 THE BUG (owner-reported, 2026-07-30). The Couch Mode toggle never appeared on a
 CachyOS deckify box. Nothing was broken there: MEASURED live on that machine
-(10.1.1.235, ID=cachyos / ID_LIKE=arch, kernel 7.1.5-1-cachyos-deckify),
+(ID=cachyos / ID_LIKE=arch, kernel 7.1.5-1-cachyos-deckify),
 
     gamescope               /usr/bin/gamescope
     steamos-session-select  /usr/bin/steamos-session-select
@@ -65,12 +65,12 @@ def session_dir(names):
 
 
 # Session sets copied from the real boxes.
-CACHYOS = ["gamescope-session.desktop", "plasma.desktop"]          # 10.1.1.235
+CACHYOS = ["gamescope-session.desktop", "plasma.desktop"]
 BAZZITE = ["gamescope-session.desktop", "gamescope-session-steam.desktop",
            "plasma.desktop", "plasma-steamos-wayland-oneshot.desktop",
-           "plasma-steamos-oneshot.desktop"]                       # 10.1.1.60
+           "plasma-steamos-oneshot.desktop"]
 STEAMOS = ["gamescope-session.desktop", "plasma.desktop", "plasmax11.desktop"]
-# Legion Go S, SteamOS 3.8.16 (owner box 10.1.1.195, 2026-08-10). Same plasma
+# Legion Go S, SteamOS 3.8.16 (2026-08-10). Same plasma
 # sessions as STEAMOS, but the gamescope session ships as gamescope-WAYLAND
 # .desktop — the single hardcoded name refused it while it sat in Game Mode.
 LEGIONGOS = ["gamescope-wayland.desktop", "plasma.desktop", "plasmax11.desktop"]
@@ -120,7 +120,7 @@ def main():
 
         print()
         print("a gamescope session under a DIFFERENT filename still counts")
-        # Legion Go S, SteamOS 3.8.16 (owner box 10.1.1.195): ships
+        # Legion Go S, SteamOS 3.8.16: ships
         # gamescope-wayland.desktop, not gamescope-session.desktop. The old
         # single-name gate refused it, so a box literally in Game Mode was shown
         # the Big Picture fallback. Both states with a control, per §11.2/§11.3.

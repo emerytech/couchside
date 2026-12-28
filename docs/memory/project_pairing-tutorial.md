@@ -123,7 +123,7 @@ target browser is Steam's CEF, not Chrome.
 1. **Unproven and load-bearing: whether Steam's built-in browser renders CSS `@keyframes` and
    inline `<svg>` at all.** Test it before writing the finished page — throw a minimal animated
    page at a box and look. If CEF disappoints, fall back to a JS `setInterval` class swap.
-2. Prove on the real box (`10.1.1.60`, was running agent 2.9.37 on 2026-07-21) with
+2. Verify on a test PC (agent 2.9.37 on 2026-07-21) with
    `/api/screen/frame` capture — the only way to see the TV. **Both sessions: Game Mode and
    desktop.** They take different launcher branches.
 3. **Observe both states** (CLAUDE.md §11.2): the idle tutorial AND the reload-into-PIN handoff.
