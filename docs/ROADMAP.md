@@ -17,8 +17,9 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 ## 🔨 In Progress
 
 ### SteamOS and Bazzite Virtual Controller (Beta)
+- **priority:** P2 · **risk:** medium · **affects:** Linux agent, installer, handheld launcher, app and Decky panel · **depends_on:** signed controller add-on, Steam, local network and compatible input permissions.
 - App 2.9.89 and agent 2.9.146 add saved PCs, automatic LAN discovery and a dedicated controller PIN for pairing from the handheld. The interactive installer can add or refresh the Steam shortcut. Phone setup remains available for keyboard grants and receiver management.
-- A Legion Go 2 paired with SteamOS and Bazzite receivers using a fresh profile. Both PCs recognized the Steam Controller, and the first PC remained selected after relaunch. Repeat setup, recovery and removal on the other supported handhelds before promoting to stable.
+- A Legion Go 2 paired with SteamOS and Bazzite receivers using a fresh profile. Both PCs recognized the Steam Controller, and the first PC remained selected after relaunch. Before promoting to stable, verify Bazzite handheld capture and cold boot, receiver restart and disable, and recovery on both gamepad modes. Repeat setup and removal on the original Go, Go S, Ally, Ally X and both Steam Deck models.
 
 ### Couchside-Ports — installable game-port catalog (2026-11-01)
 - **priority:** P2 · **risk:** medium (runs an installer on the box) · **affects:** agent + app + install.sh · **depends_on:** per-port GitHub release (engine AppImage + bootstrap/setup/uninstall).

@@ -31,9 +31,16 @@ class Picker:
         self.results = []
         self.known_addresses = set()
         self.session = self.target = self.focus = None
+        self._reply_lock = threading.Lock()
+        self._pending_prompt = None
 
     def _show(self, page, error=""):
-        self.revision += 1
+        # The GTK loop may stop without delivering an already queued reply.
+        with self._reply_lock:
+            self.revision += 1
+            abandoned, self._pending_prompt = self._pending_prompt, None
+        if abandoned is not None:
+            threading.Thread(target=_cancel, args=(abandoned,), daemon=False).start()
         self.page, self.error, self.focus = page, error, None
         self.redraw()
 
@@ -59,20 +66,22 @@ class Picker:
                 error = str(exc) or "Check the PC and try again."
             except Exception:
                 error = "Couldn’t reach Couchside. Check the PC and try again."
-            # Close can stop the GTK loop before it sees the reply.
-            if revision != self.revision:
-                if page == "request" and result is not None:
-                    _cancel(result)
-                elif retry:
-                    _cancel(args[0])
-                return
-            self.idle_add(complete, result, error, retry)
+            # Only a newly issued code or a retry still holds a TV prompt.
+            prompt = result if page == "request" else args[0] if retry else None
+            with self._reply_lock:
+                current = revision == self.revision
+                if current:
+                    self._pending_prompt = prompt
+            if current:
+                self.idle_add(complete, result, error, retry)
+            elif prompt is not None:
+                _cancel(prompt)
 
         def complete(result, error, retry):
-            if self.revision != revision:
-                if page == "request" and result is not None:
-                    threading.Thread(target=_cancel, args=(result,), daemon=False).start()
-                return False
+            with self._reply_lock:
+                if self.revision != revision:
+                    return False
+                self._pending_prompt = None
             if error:
                 if page == "lookup":
                     self._show("address", error)

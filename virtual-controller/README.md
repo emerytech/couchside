@@ -31,7 +31,7 @@ Install agent 2.9.146 or later on both devices. In Desktop Mode you can download
 
 Each PIN expires in two minutes, after five incorrect attempts, or on use. After cancelling a request, wait up to 15 seconds before requesting another. Pairing checks the receiver over mutual TLS before saving it locally. If setup stops after PIN approval, the receiver may already trust this handheld. Retry with the same profile to finish.
 
-If the list is empty, wake the PC, check for agent updates and tap **Refresh**. **Enter IP address** can reach a local PC if the network filters discovery broadcasts. On the default configuration, discovery uses UDP 8787 and HTTP 8787, pairing needs HTTPS 8788, and the controller needs TCP 48762. Use a private IPv4 network with device-to-device communication. Keep those ports off the public internet. The handheld checks the PC address and TLS fingerprint advertised during discovery. Comparing the check codes on the two screens is essential on the first connection.
+If the list is empty, wake the PC, check for agent updates and tap **Refresh**. **Enter IP address** can reach a local PC if the network filters discovery broadcasts. On the default configuration, discovery uses UDP 8787 and HTTP 8787, pairing needs HTTPS 8788, and the controller needs TCP 48762. Keep both devices on the same private IPv4 subnet with device-to-device communication. Manual entry also requires a directly connected subnet. Keep those ports off the public internet. The handheld checks the PC address and TLS fingerprint advertised during discovery. Comparing the check codes on the two screens is essential on the first connection.
 
 ## Enable from Couchside
 

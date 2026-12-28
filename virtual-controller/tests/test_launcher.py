@@ -394,6 +394,24 @@ class LauncherTests(unittest.TestCase):
         launcher.run("box", launch, handheld_name="Steam Deck LCD", choices=pcs)
         launch.assert_not_called()
 
+    def test_close_after_wrong_pin_cancels_even_if_gtk_never_delivers_reply(self):
+        pcs, ui, _, pairing = self._discovery()
+        pending = []
+        picker = ui.Picker(pcs, lambda fn, *args: pending.append((fn, args)), Mock(), Mock())
+        session = picker.session = pairing.begin.return_value
+        pairing.finish.side_effect = pairing.RetryPin("Incorrect PIN.")
+        picker._request("saving", pairing.finish, session, "012345")
+        self.assertEqual(len(pending), 1)
+        pairing.cancel.assert_not_called()
+        picker.close()
+        pairing.cancel.assert_called_once_with(session)
+        # A late callback must not cancel twice or reopen the PIN page.
+        fn, args = pending.pop()
+        self.assertFalse(fn(*args))
+        self.assertEqual(picker.page, "")
+        pairing.cancel.assert_called_once_with(session)
+        pcs.reload.assert_not_called()
+
     def test_inflight_and_abandoned_tv_prompts_cannot_overwrite_selection(self):
         pcs, ui, discovery, pairing = self._discovery(4)
         launch = Mock()
