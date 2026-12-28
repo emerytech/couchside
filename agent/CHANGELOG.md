@@ -18,6 +18,12 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.148
+
+- **Finish service updates from your phone.** On SteamOS and Bazzite, open **Setup → Account** and choose **Update now**. Couchside can now use its installed helper to restart the service even when the older restart permission is missing. Leave the app open until the new version appears. Your device stays on.
+- Phone updates keep your existing Couchside Player and screensaver choices. The Linux installer verifies the release signature before replacing the service.
+- If an older installation has neither the helper nor restart permission, check the running version first. If it hasn’t changed, use **Quick Access → Decky → Couchside → Restart service** where available.
+
 ## 2.9.147
 
 - **Update the Couchside plugin from your phone.** In Couchside 2.9.90 or later, select your SteamOS or Bazzite device and open **Setup → Account → Couchside plugin for Decky**. Choose **Check for plugin updates**. This works even when the old plugin reports a certificate error.

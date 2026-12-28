@@ -16,6 +16,11 @@ Each entry now carries a `✅ DONE` / `🟡 PARTIAL` / `📋 OPEN` banner with i
 
 ## 🔨 In Progress
 
+### Linux service restart after a phone update
+- P1 · Medium risk · Linux installer, Decky plugin and phone app.
+- Use the existing helper for an unattended restart. Limit the legacy sudo fallback to the exact Couchside unit when the helper is absent. Verify that the app reconnects to the new running version.
+- Passed an isolated test and a live system service update on a Legion Go 2. Android Direct 2.9.90 triggered installation of signed 2.9.147 from a temporary 2.9.146 build pointed at the candidate installer. Distribution requires a signed release and a matching installer on couchside.tv.
+
 ### SteamOS and Bazzite Virtual Controller (Beta)
 - **priority:** P2 · **risk:** medium · **affects:** Linux agent, installer, handheld launcher, app and Decky panel · **depends_on:** signed controller add-on, Steam, local network and compatible input permissions.
 - App 2.9.89 and agent 2.9.146 add saved PCs, automatic LAN discovery and a dedicated controller PIN for pairing from the handheld. The interactive installer can add or refresh the Steam shortcut. Phone setup remains available for keyboard grants and receiver management.

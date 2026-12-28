@@ -120,6 +120,12 @@ The installer copies the service to `~/.local/opt/couchside/`, generates a token
 
 Running **Bazzite**? The same steps are in the official [Bazzite documentation](https://docs.bazzite.gg/Advanced/couchside/). On **Windows**, download [`CouchsideSetup.exe`](https://couchside.tv/windows) instead and double-click it.
 
+### Update the Linux service from your phone
+
+On a paired device with phone updates enabled, open **Setup → Account**. Tap **Check for updates** if you don’t already see an update, then choose **Update now**. Leave Couchside open while the service restarts. The app checks the running version before reporting success. Your gaming session can stay open.
+
+Couchside uses the installed helper to restart only `couchside.service`. On older systems without the helper, it tries the existing permission for that same restart. If the download finishes but the old version is still running, open **Quick Access → Decky → Couchside → Restart service** if available. Do not retry the installation until you have checked the running version.
+
 ### Update the Couchside plugin from Game Mode
 
 Choose the device in the phone app, then open **Setup → Account → Couchside plugin for Decky → Check for plugin updates**. If an update is available, review the version and confirm. Enter the six-digit code shown on the device if prompted. After the files and loaded version are verified, use **Restart Decky** to refresh Quick Access. This reloads all Decky plugins. Save any work in other plugins first.

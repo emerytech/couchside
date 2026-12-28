@@ -9,7 +9,7 @@
  * agents -> the banner is hidden.
  */
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { canStartUpdate, manualUpdateHint, updateSummary } from '@/lib/agentUpdate';
@@ -71,6 +71,14 @@ function ComputerUpdates() {
   const [step, setStep] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const applyingRef = useRef(false);
+  // A matching ping confirms the running service before the update check
+  // catches up. Never offer the same version again during that interval.
+  const [confirmed, setConfirmed] = useState<string | null>(null);
+  useEffect(() => {
+    if (confirmed && check?.installed === confirmed && check.latest && !check.error) {
+      setConfirmed(null);
+    }
+  }, [check, confirmed]);
   // Manual "Check for updates": undefined = not checked yet, else the forced
   // result (which overrides the polled one so the row/banner reflect it).
   const [checking, setChecking] = useState(false);
@@ -98,7 +106,7 @@ function ComputerUpdates() {
         setMsg(manualUpdateHint(check));
         return;
       }
-      setMsg(windows ? 'Check your PC for the Windows installer.' : 'Updating — your box will restart. This can take a minute.');
+      setMsg(windows ? 'Check your PC for the Windows installer.' : 'Updating and restarting the Couchside service. This can take a minute.');
       const target = check.latest;
       let done = false;
       // Poll generously. A slow box (e.g. a SteamOS Steam Machine whose restart
@@ -131,8 +139,11 @@ function ComputerUpdates() {
         try {
           const p = await api.ping(settings);
           if (p.version === target) {
-            setMsg(`Updated to ${target}. `);
+            setConfirmed(target);
+            setMsg(null);
             setStep(null);
+            // The pre-install manual check mustn't mask the refreshed version.
+            setForced(undefined);
             poll.refresh();
             done = true;
           }
@@ -156,15 +167,18 @@ function ComputerUpdates() {
   // poll.refresh() in checkNow, since a forced check also warms the box cache).
   const status = forced !== undefined ? forced : check;
 
+  const awaitingRefresh = confirmed && !check?.disabled &&
+    (!check?.latest || check.error || (check.available && check.latest === confirmed));
+
   // No update (or dismissed): a compact "Check for updates" row instead of the
   // full banner, so the manual check is always available and can report "up to
   // date" rather than the banner just vanishing.
-  if (!check?.available || (dismissed && dismissed === check.latest)) {
+  if (awaitingRefresh || !check?.available || (dismissed && dismissed === check.latest)) {
     if (!configured) return null;
     return (
       <View style={[styles.checkRow, stacked && { flexDirection: 'column', alignItems: 'flex-start' }]}>
         <Text style={[styles.checkStatus, !stacked && { flex: 1 }]}>
-          {checking ? 'Checking…' : updateSummary(status)}
+          {checking ? 'Checking…' : awaitingRefresh ? `Updated to service ${confirmed}` : updateSummary(status)}
         </Text>
         <Pressable
           onPress={() => {

@@ -106,14 +106,14 @@ MCowBQYDK2VwAyEAtW4oYkhFGiWZ8nM8u3ldwecPekFQHdabdTI807VoUmE=
 # release key. Prints nothing; returns:
 #   0 = a good signature from one of the keys (authentic)
 #   1 = present but BOTH keys rejected it (tampering) — caller must abort
-#   2 = openssl can't do Ed25519 -rawin (too old) — caller falls back to hashes
+#   2 = openssl lacks Ed25519 -rawin support. Agent downloads must stop.
 verify_release_sig() {
     command -v openssl >/dev/null 2>&1 || return 2
     local sums="$1" sig="$2" pub out tmpd saw_fail=0
-    tmpd="$(mktemp -d)"
+    tmpd="$(mktemp -d)" || return 2
     for pub in "$RELEASE_PUBKEY_PEM" "$RELEASE_PUBKEY_PEM_BACKUP"; do
         [ -n "$pub" ] || continue
-        printf '%s\n' "$pub" > "$tmpd/k.pub"
+        printf '%s\n' "$pub" > "$tmpd/k.pub" || { rm -rf "$tmpd"; return 2; }
         out="$(openssl pkeyutl -verify -pubin -inkey "$tmpd/k.pub" -rawin \
                 -in "$sums" -sigfile "$sig" 2>&1 || true)"
         if printf '%s' "$out" | grep -qi 'Verified Successfully'; then
@@ -452,11 +452,16 @@ say()  { echo "==> $*"; }
 note() { echo "    $*"; }
 die()  { echo "error: $*" >&2; exit 1; }
 
+installer_has_tty() {
+    # /dev/tty can be readable even when a phone update has no terminal.
+    { true </dev/tty; } 2>/dev/null
+}
+
 ask_yn() {
     # ask_yn "question" -> returns 0 for yes. Reads from the tty so it works
     # even when the script itself came in on stdin (curl | bash).
     local reply
-    if [ -r /dev/tty ]; then
+    if installer_has_tty; then
         read -r -p "$1 [y/N] " reply < /dev/tty || reply=""
     else
         reply=""  # non-interactive: default to "no" (keep the files)
@@ -825,17 +830,18 @@ _cs_cleanup() {
 }
 trap _cs_cleanup EXIT
 
-# Screensaver add-on gate (ask_yn is defined by now). Default YES for
-# non-interactive/piped installs so an unattended re-run never silently drops it
-# from a box that had it; ASK on a real terminal; explicit via --screensaver /
-# --no-screensaver / COUCHSIDE_SCREENSAVER.
+# Fresh unattended installs default to the screensaver. A phone update
+# preserves the existing choice. An explicit flag always wins.
 WANT_SCREENSAVER=1
 case "${COUCHSIDE_SCREENSAVER:-ask}" in
     1|yes|true|YES|TRUE)  WANT_SCREENSAVER=1 ;;
     0|no|false|NO|FALSE)  WANT_SCREENSAVER=0 ;;
-    *) if [ -r /dev/tty ]; then
+    *) if installer_has_tty; then
            ask_yn "Install the Couchside screensaver add-on (Apple-TV-style aerials in Game Mode)?" \
                && WANT_SCREENSAVER=1 || WANT_SCREENSAVER=0
+       elif [ -f "$INSTALL_DIR/couchsided.py" ] && [ ! -f "$INSTALL_DIR/$SCREENSAVER_DEST_NAME" ] \
+            && [ ! -f "$INSTALL_DIR/$SCREENSAVER_DEST_LEGACY" ]; then
+           WANT_SCREENSAVER=0
        fi ;;
 esac
 
@@ -861,7 +867,7 @@ fi
 case "${COUCHSIDE_PLAYER:-ask}" in
     1|yes|true|YES|TRUE)  WANT_PLAYER=1 ;;
     0|no|false|NO|FALSE)  WANT_PLAYER=0 ;;
-    *) if [ -r /dev/tty ]; then
+    *) if installer_has_tty; then
            echo
            echo "  Couchside Player (EXPERIMENTAL add-on)"
            echo "  Puts Netflix, YouTube, Max, Hulu, Disney+ and more on the TV as"
@@ -1004,19 +1010,16 @@ else
     # the maintainer's offline Ed25519 key AND match its SHA256SUMS before we
     # install it. The signature proves authenticity even against a
     # repo/CI/account compromise (the secret key is never in CI); the hashes
-    # catch corruption/transport tampering. Same gate the Decky panel uses below.
+    # catch corruption/transport tampering.
     curl -fsSL "$AGENT_SUMS_URL" -o "$WORK_DIR/SHA256SUMS" \
         || die "couldn't fetch the agent SHA256SUMS — refusing to install unverified."
-    if curl -fsSL "$AGENT_SIG_URL" -o "$WORK_DIR/SHA256SUMS.sig" 2>/dev/null; then
-        verify_release_sig "$WORK_DIR/SHA256SUMS" "$WORK_DIR/SHA256SUMS.sig"
-        case "$?" in
-            0) note "agent signature: verified (maintainer offline key)." ;;
-            1) die "agent signature INVALID — refusing to install (possible tampering)." ;;
-            *) note "can't verify agent signature (openssl lacks Ed25519); checksum only." ;;
-        esac
-    else
-        note "no agent signature available; checksum only."
-    fi
+    # A detached update can restart via the helper even without sudo.
+    # Never replace the service's code on a missing or invalid signature.
+    curl -fsSL "$AGENT_SIG_URL" -o "$WORK_DIR/SHA256SUMS.sig" \
+        || die "couldn't fetch the agent signature — refusing to install unverified."
+    verify_release_sig "$WORK_DIR/SHA256SUMS" "$WORK_DIR/SHA256SUMS.sig" \
+        || die "couldn't verify the agent signature — refusing to install unverified."
+    note "agent signature: verified (maintainer offline key)."
     # Hash every fetched file against SHA256SUMS. Build the check list from only
     # the files that actually landed (the optional ones may not have), but the
     # two REQUIRED files must be present + listed, else fail closed.
@@ -1141,7 +1144,7 @@ fi
 CAN_PRIVILEGE=0
 if sudo -n true 2>/dev/null; then
     CAN_PRIVILEGE=1                       # passwordless sudo (e.g. a fresh Deck)
-elif { true < /dev/tty; } 2>/dev/null; then
+elif installer_has_tty; then
     CAN_PRIVILEGE=1                       # a terminal we can prompt on
 fi
 
@@ -1261,15 +1264,14 @@ fi
 # On an EXISTING install only the agent BINARY normally changes, and it is
 # already replaced above (signature-verified). So when we have no way to run the
 # privileged setup, don't barrel into a sudo we can't answer: reload the new
-# binary by restarting the service via the exactly-argument NOPASSWD grant, and
-# finish.
+# binary via the helper's fixed restart verb, or the exact NOPASSWD grant
+# on installations without a helper. Neither path edits system permissions.
 #
 # Gate on couchside.service being ACTIVE -- i.e. it IS the live system agent, so
 # restarting it reloads the binary we just replaced. That holds even when Decky
 # is ALSO installed (the reported Legion Go S ran couchside.service active AND had
-# Decky) -- so DON'T gate on "Decky absent", which wrongly skipped exactly that
-# box. A pure Decky setup leaves couchside.service INACTIVE (the plugin runs its
-# own copy), so is-active is false there and the fast-path correctly stands down.
+# Decky). Decky can also manage this same system unit. An inactive service
+# is never started by the quick update path.
 # A box whose /etc token was lost but whose agent (>= 2.9.114) is serving from
 # the STATE_DIR mirror (or a minted token) is still a live install: accept either
 # copy, or a phone-triggered update on exactly that box would fall into the sudo
@@ -1304,25 +1306,60 @@ _cs_optout_flags() {
         printf ' -s -- --no-sudoers'
     fi
 }
+# This installer also runs under older agents. Keep the local request fixed
+# here so the repair works on the update that first delivers a new agent.
+# Only a missing listener allows the legacy sudo path. Once connected, even
+# a lost reply can mean the restart was queued, so never issue a second one.
+_cs_restart_with_helper() {
+    python3 -IB - <<'PYRESTART'
+import json
+import socket
+
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+    client.settimeout(10)
+    try:
+        client.connect("/run/couchside/helper.sock")
+    except (FileNotFoundError, ConnectionRefusedError):
+        raise SystemExit(3)
+    except OSError:
+        raise SystemExit(1)
+    try:
+        client.sendall(b'{"verb":"unit.restart","arg":"couchside"}\n')
+        with client.makefile("rb") as stream:
+            line = stream.readline(65537)
+        if len(line) > 65536 or not line.endswith(b"\n"):
+            raise SystemExit(1)
+        reply = json.loads(line)
+    except (OSError, ValueError):
+        raise SystemExit(1)
+    if not isinstance(reply, dict) or reply.get("ok") is not True:
+        raise SystemExit(1)
+PYRESTART
+}
+
 if [ "$CAN_PRIVILEGE" -eq 0 ] && { [ -s "$TOKEN_FILE" ] || [ -s "$STATE_DIR/token" ]; } \
    && systemctl is-active --quiet couchside.service 2>/dev/null; then
-    if sudo -n systemctl restart --no-block couchside.service 2>/dev/null; then
-        say "Updated the agent and restarted couchside.service (no password needed)."
-        note "Quick update: agent binary only. If the service file or sudo grants"
-        note "also changed, re-run this installer from a terminal to apply those."
-        _cs_quick_path_damage_note
-        exit 0
-    fi
-    # No restart grant (installed before this build, OR the grant was dropped by
-    # an OS update together with the rest of /etc -- on SteamOS that is the
-    # common case, so the damage note must fire HERE too, not only after a
-    # successful restart). The new agent is on disk; the running one is stale
-    # and we can't reload it without a password.
+    # systemd can stop this installer along with the old service. Clean up
+    # the downloads and report damage before asking it to queue the restart.
     _cs_quick_path_damage_note
-    note "The agent was downloaded, but reloading it needs a password this"
-    note "detached update doesn't have. Run this once in a terminal on the box:"
-    note "  curl -fsSL https://couchside.tv/install.sh | bash"
-    note "After that, updates from the phone finish on their own."
+    trap - EXIT
+    _cs_cleanup
+    say "Requesting a Couchside service restart"
+    if _cs_restart_with_helper; then
+        say "Couchside helper queued the service restart."
+    elif [ "$?" -ne 3 ]; then
+        say "Restart unconfirmed. Check the running version before retrying."
+        exit 1
+    elif sudo -n systemctl restart --no-block couchside.service 2>/dev/null; then
+        say "Queued the Couchside service restart using the existing restart permission."
+    else
+        say "Restart unavailable. Try Decky → Couchside → Restart service."
+        note "The agent was downloaded, but this device needs permission to reload it."
+        note "To repair the installation from a terminal on the box, run:"
+        note "  curl -fsSL https://couchside.tv/install.sh | bash$(_cs_optout_flags)"
+        exit 1
+    fi
+    note "Quick update: agent binary only. Check the running version in the app."
     exit 0
 fi
 
