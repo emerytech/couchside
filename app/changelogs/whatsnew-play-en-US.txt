@@ -1,3 +1,3 @@
-Use your SteamOS handheld on a Steam Machine with Virtual Controller (Beta). Update both agents to 2.9.144 or later and pair both devices securely with your phone. In Actions → Virtual Controller, enable Steam Controller 2 or a standard gamepad. Stay in Game Mode without SSH or terminal commands.
+Virtual Controller (Beta) now detects SteamOS and Bazzite separately. Supported Bazzite PCs can set up Steam Controller 2 automatically in Game Mode. Standard gamepad mode is also available on compatible PCs.
 
-Secure QR pairing checks the computer’s certificate before saving. Advanced pairing lets you add an OpenPuck while keeping your original Steam puck paired.
+Update both agents to 2.9.145 or later. Open Actions → Virtual Controller, disable any existing receiver, then check both devices and enable the controller. Try dual touchpads, screen sleep, adjustable rumble and optional keyboard shortcuts. Bazzite support is experimental.
