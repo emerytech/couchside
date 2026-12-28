@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check staged files before publishing. Never echo matching lines or values."""
+import ast
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -46,6 +47,19 @@ def problems(name, raw):
     # IP range tests intentionally exercise private and carrier-grade networks.
     parts = PurePosixPath(name).parts
     ip_fixture = "tests" in parts or "__tests__" in parts
+    prose = set()
+    if ip_fixture and name.endswith(".py") and LAN.search(text):
+        # Test modules also contain hardware notes in docstrings. Keep scanning
+        # those while permitting synthetic network ranges in executable tests.
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError):
+            ip_fixture = False  # Never print a parser error with the source line.
+        else:
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                        and isinstance(node.value.value, str)):
+                    prose.update(range(node.lineno, node.end_lineno + 1))
     for number, line in enumerate(text.splitlines(), 1):
         if HOME.search(line):
             yield number, "personal home path"
@@ -53,7 +67,8 @@ def problems(name, raw):
             yield number, "literal pairing code"
         if any(hardware_address(addr) for addr in MAC.findall(line)):
             yield number, "use a documentation hardware address"
-        if ip_fixture and not line.lstrip().startswith(("#", "//", "*")):
+        if (ip_fixture and number not in prose and not line.lstrip().startswith(("#", "//", "*"))
+                and not re.search(r"@\d+\.", line)):
             continue
         for addr in LAN.findall(line):
             if addr.endswith((".0", ".255")) or addr.startswith(("10.0.0.", "192.168.0.", "192.168.1.")):
@@ -117,6 +132,13 @@ class PrivacyChecks(unittest.TestCase):
         key = b"-----BEGIN " + b"PRIVATE KEY-----\n" + b"A" * 40
         self.assertTrue(list(problems("renamed.txt", key)))
         self.assertFalse(list(problems(".env.example", b"SAMPLE=value")))
+
+    def test_hardware_notes_in_test_modules(self):
+        addr = b"172.30." + b"6.90"
+        path = "tests/test_sample.py"
+        self.assertTrue(list(problems(path, b'"""Device at ' + addr + b'"""')))
+        self.assertTrue(list(problems(path, b'host = "user@' + addr + b'"')))
+        self.assertFalse(list(problems(path, b'assert is_private("' + addr + b'")')))
 
     def test_sensitive_values_never_in_diagnostics(self):
         for value in ("/Users/" + "sample/private", "100.83." + "42.5",
