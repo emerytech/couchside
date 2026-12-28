@@ -325,6 +325,7 @@ NO_DECKY=0
 DECKY_OPTIN=0   # --decky: undo a persisted panel opt-out (see DECKY_PANEL_OFF)
 DECKY_PANEL=1   # resolved once per run by decky_panel_resolve
 NO_OPEN=0
+OFFER_CONTROLLER=0
 SHOW_TOKEN=0
 FRESH_TOKEN=0   # flipped to 1 only on a truly fresh token mint (see below)
 
@@ -354,6 +355,7 @@ Usage: install.sh [--no-sudoers] [--no-decky|--decky] [--screensaver] [--no-scre
   --virtual-controller=[USER@]HOST
                     set up the SteamOS or Bazzite beta over SSH from the
                     handheld. Run separately after installing Couchside.
+  --offer-controller  offer the Steam shortcut even on an existing handheld install
   --no-open         skip opening the pairing tutorial or controller on first install
   --show-token      print the bearer token and pairing link as plain text in
                     the closing banner (KI-022: by default only the QR is
@@ -432,6 +434,7 @@ for arg in "$@"; do
         --player)         COUCHSIDE_PLAYER=1 ;;
         --no-player)      COUCHSIDE_PLAYER=0 ;;
         --no-open)        NO_OPEN=1 ;;
+        --offer-controller) OFFER_CONTROLLER=1 ;;
         --show-token)     SHOW_TOKEN=1 ;;
         --uninstall)      UNINSTALL=1 ;;
         --help|-h)        usage; exit 0 ;;
@@ -3691,7 +3694,8 @@ done
 # Never launch, download or replace controller files on an unattended update.
 HANDHELD_LAUNCHER=""
 offer_handheld_launcher() {
-    [ "$FRESH_TOKEN" = 1 ] && { true </dev/tty; } 2>/dev/null || return 0
+    [ "$FRESH_TOKEN" = 1 ] || [ "${OFFER_CONTROLLER:-0}" = 1 ] || return 0
+    { true </dev/tty; } 2>/dev/null || return 0
     python3 -IB "$DAEMON_PATH" --handheld-launcher check 2>/dev/null || return 0
     say "Optional Couchside Virtual Controller (Beta)"
     note "Use this handheld to play on another Couchside PC over your home network."

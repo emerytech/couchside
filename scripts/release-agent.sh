@@ -128,6 +128,22 @@ for inst in install.sh install.ps1; do
     files+=("$inst")
 done
 
+# A desktop shortcut must authenticate its bootstrap script before Bash sees it.
+# Download only by HTTPS and fail closed when this shortcut becomes stale.
+installer_digest="$("$ossl" dgst -sha256 "$tmp/install.sh" | awk '{print $NF}')"
+[[ $installer_digest =~ ^[0-9a-f]{64}$ ]] || exit 2
+cat >"$tmp/Install-Couchside.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Install Couchside
+Comment=Install or update Couchside and optionally add Virtual Controller to Steam
+Icon=applications-games
+Terminal=true
+Categories=Game;
+Exec=/usr/bin/python3 -I -c "import hashlib,subprocess as s,sys; ok=input('Install or update Couchside on this device? [y/N] ').strip().lower() in ('yes','y'); ok or sys.exit(0); r=s.run(['/usr/bin/curl','-q','-fsSL','--proto','=https','--proto-redir','=https','--max-time','60','--max-filesize','1048576','https://github.com/emerytech/couchside/releases/latest/download/install.sh'],stdout=s.PIPE); verified=r.returncode==0 and hashlib.sha256(r.stdout).hexdigest()=='$installer_digest'; status=s.run(['/usr/bin/bash','-s','--','--offer-controller'],input=r.stdout).returncode if verified else 1; print('Couchside setup finished.' if status==0 else 'Setup stopped. Check the network and download a fresh installer from couchside.tv/setup/.'); input('Press Enter to close.'); sys.exit(status)"
+DESKTOP
+files+=(Install-Couchside.desktop)
+
 # agent-version.txt: the agent VERSION string, so the box-side update check
 # (/api/update/check) can compare cheaply without downloading the whole daemon.
 # Signed alongside everything else (it's covered by SHA256SUMS below).

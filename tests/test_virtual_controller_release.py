@@ -216,6 +216,8 @@ HANDHELD_LAUNCHER=""
             values.update(changes)
             return subprocess.check_output(["bash", "-c", script], env=values, text=True).splitlines()
         self.assertEqual(run(FRESH_TOKEN="0"), ["skip=0"])
+        self.assertEqual(run(FRESH_TOKEN="0", OFFER_CONTROLLER="1"), ["check", "ask", "open", "skip=1"])
+        self.assertEqual(run(FRESH_TOKEN="0", OFFER_CONTROLLER="1", TTY="/dev/null/missing"), ["skip=0"])
         self.assertEqual(run(TTY="/dev/null/missing"), ["skip=0"])
         self.assertEqual(run(UNSUPPORTED="1"), ["check", "skip=0"])
         self.assertEqual(run(DECLINE="1"), ["check", "ask", "skip=0"])
@@ -390,7 +392,27 @@ esac
         self.assertEqual((assets/ASSET).read_bytes(), self.archive.read_bytes())
         if (assets/"agent-version.txt").read_text().strip() in ("2.9.143", "2.9.144"):
             self.assertIn("Virtual Controller (Beta)", (self.home/"notes").read_text())
+        desktop = (assets/"Install-Couchside.desktop").read_text()
+        self.assertIn("Terminal=true", desktop)
+        self.assertIn(hashlib.sha256((assets/"install.sh").read_bytes()).hexdigest(), desktop)
+        # Exercise the actual desktop command with no network or installer actions.
+        code = re.search(r'^Exec=/usr/bin/python3 -I -c "([^"]+)"$', desktop, re.M).group(1)
+        for answer, body, expected in (("no", b"", 0), ("yes", b"wrong", 1),
+                                       ("yes", (assets/"install.sh").read_bytes(), 0)):
+            with patch("builtins.input", side_effect=[answer, ""]), patch("builtins.print"), \
+                    patch("subprocess.run") as runner, self.assertRaises(SystemExit) as status:
+                runner.return_value.returncode = 0
+                runner.return_value.stdout = body
+                exec(code, {})
+            self.assertEqual(status.exception.code, expected)
+            if answer == "no":
+                runner.assert_not_called()
+            elif expected:
+                self.assertEqual(runner.call_count, 1)
+            else:
+                runner.assert_called_with(["/usr/bin/bash", "-s", "--", "--offer-controller"], input=body)
         sums = (assets/"SHA256SUMS").read_text()
+        self.assertIn("  Install-Couchside.desktop", sums)
         self.assertIn(hashlib.sha256(self.archive.read_bytes()).hexdigest()+"  "+ASSET+"\n", sums)
         subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=assets, check=True,
                        stdout=subprocess.DEVNULL)

@@ -292,7 +292,9 @@ class Api(unittest.TestCase):
                      dict(PAIR, peer=dict(CARD, bluetooth=True)),
                      dict(PAIR, peer=dict(CARD, routes=[dict(address="8.8.8.8", route="LAN")]))):
             self.request(body, code=400)
-        self.request(b"a" * 16385, code=413)
+        # Refuse the declared length before reading any payload. Streaming a
+        # body after the immediate response races TLS shutdown on macOS.
+        self.request(b"", headers={"Content-Length": "16385"}, code=413)
         self.request(PREPARE, headers={"Transfer-Encoding": "chunked"}, code=400)
         self.backend.assert_not_called()
         self.stage.assert_not_called()
@@ -302,10 +304,14 @@ class Api(unittest.TestCase):
     def test_status_never_installs_and_mock_never_runs(self):
         self.model.return_value = "Legion Go 2"
         self.assertEqual(self.request(), dict(ok=True, model="Legion Go 2", backend="standard",
-                                              os="bazzite", setupIssues={}, canVerify=True,
+                                              os="bazzite", setupIssues={}, canVerify=True, canSelectPC=False,
                                               canEnableSteam=False, savedBackend=None,
                                               canKeyboard=True, keyboardAccess=True, keyboardEnabled=False,
                                               active=False, autostart=False, installed=False, paired=False))
+        modules = self.base / "py_modules"
+        modules.mkdir(parents=True)
+        (modules / "receivers.py").touch()
+        self.assertTrue(self.request()["canSelectPC"])
         wants = self.home / ".config/systemd/user/default.target.wants"
         wants.mkdir(parents=True)
         (wants / UNIT).symlink_to(wants.parent / UNIT)

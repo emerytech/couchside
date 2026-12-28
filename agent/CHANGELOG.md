@@ -18,6 +18,13 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.146
+
+- **Virtual Controller (Beta)** lets you save multiple PCs on a handheld. Tap **Disconnect** to switch, select a PC and tap **Connect**. **Make default** chooses the PC selected next time.
+- **Pair without a phone.** Update Couchside on both devices and open the updated Virtual Controller shortcut in Steam. Choose a nearby PC or tap **Find a PC**. Compare the check codes on both screens, then enter the TV’s six-digit PIN on the handheld only if they match. You can enter a local IP address if discovery misses a PC.
+- **Install from Desktop Mode.** Download **Install-Couchside.desktop** from this release, open it and follow the prompts. On a supported handheld, accept the offer to add the Steam shortcut. If you already have the updated command-line tools, run `couchside virtual-controller --handheld` to add or refresh it.
+- The controller PIN grants gamepad access and starts the receiver at login. Use **Actions → Virtual Controller** in the mobile app for optional keyboard access. Bazzite support remains experimental.
+
 ## 2.9.145
 
 - **Virtual Controller (Beta)** now detects SteamOS and Bazzite separately. Use a handheld to play on your living-room PC, even when the two devices run different systems. Bazzite support is experimental.

@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 APP_NAME = "couchside-agent"
-VERSION = "2.9.145"
+VERSION = "2.9.146"
 UID = os.getuid()
 XDG_RUNTIME_DIR = "/run/user/%d" % UID
 
@@ -12720,6 +12720,7 @@ def _vc_action(req):
                 "savedBackend": _vc_saved_backend(config),
                 "canEnableSteam": ("receiver" not in issues and backend != "steam" and _vc_can_load_uhid()),
                 "setupIssues": issues, "canVerify": True,
+                "canSelectPC": bool(model and (base / "py_modules/receivers.py").is_file()),
                 "canKeyboard": True, "keyboardAccess": keys,
                 "keyboardEnabled": not grant.is_symlink() and grant.is_file(),
                 "autostart": autostart,
