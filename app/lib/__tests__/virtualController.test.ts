@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { connFromBox } from '../boxConn.ts';
 import {
-  backendLabel, canEnableSteam, canGrantKeyboard, controllerClient, controllerGate, runningReceiver, sameDevice, secureControllerBox, steamSetupMessage, systemLabel,
+  backendLabel, canEnableSteam, canGrantKeyboard, canOpenSavedPCs, controllerClient, controllerGate, runningReceiver, sameDevice, secureControllerBox, steamSetupMessage, systemLabel,
   ControllerVerificationError, type Backend, type ControllerCommand, type ControllerRequest,
 } from '../virtualController.ts';
 
@@ -467,4 +467,18 @@ test('the authenticated receiver can be checked and disabled after a handheld is
   await assert.rejects(client.open(), /Select a handheld/);
   await client.stop();
   assert.deepEqual(calls, [undefined, { action: 'stop' }]);
+});
+
+test('saved PCs require a ready multi-PC launcher and opening never changes the receiver', async () => {
+  const ready = { ...checked, model: 'Legion Go 2', installed: true, paired: true, canSelectPC: true };
+  for (const override of [{}, { canSelectPC: undefined }, { installed: false }, { paired: false }, { model: null }]) {
+    const { client, calls } = fixture({ backend: 'steam', hooks: (i, body) =>
+      !i && !body ? { ...ready, ...override } : undefined });
+    const state = await client.check();
+    assert.equal(canOpenSavedPCs(state), Object.keys(override).length === 0);
+    if (canOpenSavedPCs(state)) {
+      await client.open();
+      assert.deepEqual(calls.filter(([, body]) => body), [[0, { action: 'open' }]]);
+    }
+  }
 });

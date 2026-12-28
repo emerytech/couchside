@@ -14,7 +14,7 @@ import { useBoxes } from '@/lib/SettingsContext';
 import type { Box } from '@/lib/settings';
 import { useTheme, useThemedStyles, type Palette } from '@/lib/theme';
 import {
-  backendLabel, canGrantKeyboard, controllerClient, controllerGate, roleName, runningReceiver, sameDevice, secureControllerBox, steamSetupMessage, systemLabel,
+  backendLabel, canGrantKeyboard, canOpenSavedPCs, controllerClient, controllerGate, roleName, runningReceiver, sameDevice, secureControllerBox, steamSetupMessage, systemLabel,
   ControllerVerificationError, type Check, type ControllerRequest,
 } from '@/lib/virtualController';
 
@@ -39,7 +39,7 @@ function demoSession() {
     const query = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const driver = !handheld && query?.has('driver') && !loaded;
     const standard = driver || query?.has('standard');
-    if (!body) return { ok: true, model: handheld ? boxes[0].name : null, os: handheld ? 'steamos' : 'bazzite', canVerify: handheld,
+    if (!body) return { ok: true, model: handheld ? boxes[0].name : null, os: handheld ? 'steamos' : 'bazzite', canVerify: handheld, canSelectPC: handheld,
       canKeyboard: true, keyboardAccess: !handheld, keyboardEnabled: !handheld && keyboard,
       canEnableSteam: driver, backend: handheld ? null : standard ? 'standard' : 'steam', active, installed: active, paired: active };
     if (body.action === 'enable-steam' && driver) {
@@ -87,6 +87,8 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
   const [grantKeyboard, setGrantKeyboard] = useState(false);
   const [connection, setConnection] = useState<'enabled' | 'verified' | 'unverified' | null>(null);
   const enabled = !!connection;
+  const [showGuide, setShowGuide] = useState(false);
+  const saved = canOpenSavedPCs(checked);
   const [busy, setBusy] = useState<Task | null>(null);
   const [progress, setProgress] = useState('');
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
@@ -181,11 +183,13 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
         if (!current()) return;
         setConnection('verified');
         hapticSuccess();
-      } else if (task === 'open' && enabled && handheld) {
+      } else if (task === 'open' && (enabled || saved) && handheld) {
         setProgress('Opening on your handheld…');
         await client.open();
         if (current()) setFeedback({ error: false, message: 'On ' + handheld.name +
-          (connection === 'unverified' ? ', select Bluetooth if the devices are paired, then tap Connect.' : ', tap Connect to start playing.') });
+          (connection === 'unverified' ? ', choose the correct PC and select paired Bluetooth, then tap Connect.'
+            : checked?.handheld?.canSelectPC ? ', choose a saved PC or tap Find a PC. Check the selection before tapping Connect.'
+            : ', tap Connect to start playing.') });
       } else if (task === 'revoke' && checked?.receiver?.keyboardEnabled) {
         setProgress('Waiting for approval…');
         const approved = await confirm({
@@ -252,7 +256,7 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
     return <Pressable testID={'vc-' + task} disabled={disabled} accessibilityRole="button"
       accessibilityState={{ disabled, busy: task === busy }} onPress={() => void run(task)}
       style={({ pressed }) => [s.button, secondary && s.secondary, (pressed || disabled) && s.inactive]}>
-      <Text style={[s.buttonText, secondary && { color: task === 'stop' || task === 'revoke' ? t.red : t.accent }]}>{task === 'check' && !handheld && receiver ? 'Check receiver' : taskName[task]}</Text>
+      <Text style={[s.buttonText, secondary && { color: task === 'stop' || task === 'revoke' ? t.red : t.accent }]}>{task === 'check' && !handheld && receiver ? 'Check receiver' : task === 'open' && !enabled ? 'Open saved PCs on handheld' : taskName[task]}</Text>
     </Pressable>;
   }
 
@@ -308,9 +312,27 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
     </View>
     <ScrollView contentContainerStyle={[s.body, { paddingBottom: insets.bottom + 32 }]}>
       <Text style={s.lede}>Control your Steam Machine or living-room PC over Wi-Fi or Bluetooth. Couchside detects SteamOS and Bazzite on each device. Bazzite support is experimental.</Text>
+      <View style={s.section}>
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: showGuide }}
+          testID="vc-handheld-guide" style={s.row} onPress={() => setShowGuide(value => !value)}>
+          <View style={s.icon}><Ionicons name="game-controller-outline" size={23} color={t.accent} /></View>
+          <View style={s.grow}>
+            <Text style={s.name}>Pair from your handheld</Text>
+            <Text style={s.small}>Find nearby PCs without a phone.</Text>
+          </View>
+          <Ionicons name={showGuide ? 'chevron-up' : 'chevron-down'} color={t.textDim} size={18} />
+        </Pressable>
+        {showGuide && <>
+          <Text style={s.detail}>1. Update both Couchside agents to 2.9.146 or later. Open the updated Virtual Controller shortcut in Steam on your handheld.</Text>
+          <Text style={s.detail}>2. Choose a nearby PC. If you already have saved PCs, tap Find a PC. Use Enter IP address if discovery misses your PC.</Text>
+          <Text style={s.detail}>3. Compare the check codes on both screens. Only if they match, enter the six-digit TV PIN on the handheld and tap Pair controller.</Text>
+          <Text style={s.detail}>4. Tap Connect. Disconnect before switching PCs. Make default sets which PC is selected next time.</Text>
+          <Text style={s.small}>Pairing enables gamepad input and starts the receiver at login. Use phone setup below for optional keyboard access.</Text>
+        </>}
+      </View>
       {demo && <Text style={s.small}>Demo devices · No changes are made</Text>}
       {!enough && <View style={s.section}>
-        <Text style={s.name}>Pair two devices first</Text>
+        <Text style={s.name}>Set up with this phone</Text>
         <Text style={s.detail}>Pair your handheld and receiving PC securely in Setup. Update Couchside on both devices before checking compatibility.</Text>
         <Pressable accessibilityRole="button" testID="vc-setup" onPress={() => router.navigate('/(tabs)/setup')}
           style={s.button}><Text style={s.buttonText}>Open Setup</Text></Pressable>
@@ -355,11 +377,12 @@ function Setup({ boxes, request }: { boxes: Box[]; request: ControllerRequest })
               disabled={!!busy} value={requestKeyboard} onValueChange={value => { if (!gate.busy()) setGrantKeyboard(value); }} />
           </View>}
           {connection === 'unverified' ? <Text style={s.small}>Retry the network check or open the controller to use paired Bluetooth devices.</Text>
-            : enabled && <Text style={s.small}>{!feedback ? 'Open the controller on your handheld and tap Connect. ' : ''}Triple-click View to disconnect.</Text>}
+            : enabled && <Text style={s.small}>{!feedback ? 'Check the selected PC on your handheld, then tap Connect. ' : ''}Triple-click View to disconnect.</Text>}
         </View>}
         {!enabled && (!canEnable ? action('check') : <>{action('enable')}{action('check', true)}</>)}
         {connection === 'unverified' && action('verify')}
         {enabled && action('open', connection === 'unverified')}
+        {!enabled && saved && action('open', true)}
         {enabled && connection !== 'unverified' && feedback?.error && action('check', true)}
         {checked?.receiver?.keyboardEnabled && <View style={s.section}>
           <Text style={s.detail}>One handheld has keyboard and shortcut access on this receiver.</Text>

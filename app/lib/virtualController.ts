@@ -20,6 +20,7 @@ type Status = {
   os?: System;
   setupIssue?: string;
   canVerify?: boolean;
+  canSelectPC?: boolean;
   canKeyboard?: boolean;
   canEnableSteam?: boolean;
   savedBackend?: Backend;
@@ -49,6 +50,11 @@ export function sameDevice(a: Box, b: Box): boolean {
   const host = (box: Box) => box.host.trim().toLowerCase().replace(/\.$/, '');
   return a.id === b.id || host(a) === host(b) ||
     (!!a.pinModulus && a.pinModulus.toLowerCase() === b.pinModulus?.toLowerCase());
+}
+
+export function canOpenSavedPCs(check: Check | null): boolean {
+  const h = check?.handheld;
+  return !!(h?.model && h.canSelectPC && h.installed && h.paired && !h.setupIssue);
 }
 
 export function backendLabel(backend: Backend) {
@@ -99,6 +105,7 @@ function status(r: Record<string, unknown>, role: Role): Status {
   const result: Status = { model, backend, active, autostart, installed, paired };
   if (os === 'steamos' || os === 'bazzite' || os === 'linux') result.os = os;
   if (role === 'handheld' && r.canVerify === true) result.canVerify = true;
+  if (role === 'handheld' && r.canSelectPC === true) result.canSelectPC = true;
   if (r.canKeyboard === true) result.canKeyboard = true;
   if (role === 'receiver') {
     if (os === 'bazzite' && backend !== 'steam' && r.canEnableSteam === true) result.canEnableSteam = true;

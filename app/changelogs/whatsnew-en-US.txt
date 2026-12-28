@@ -1,11 +1,7 @@
-Virtual Controller (Beta) lets you use a handheld as a controller for your living-room PC. Couchside detects SteamOS and Bazzite on each device. You can mix the two systems. Bazzite support is experimental.
+Virtual Controller (Beta) can now pair directly from your handheld. Find a nearby SteamOS or Bazzite PC, compare the check codes on both screens, then enter the TV’s six-digit PIN on the handheld. No phone is required for gamepad pairing.
 
-Update both agents to 2.9.145 or later, pair each device securely with your phone, then open Actions → Virtual Controller. Tap Check both devices and Enable controller. On supported Bazzite PCs, Couchside sets up Steam Controller 2 automatically in Game Mode. A standard gamepad is available when supported.
+Save multiple PCs, switch between them and choose which one is selected at launch. You can also enter a local IP address if discovery misses a PC.
 
-The handheld adds dual touchpads, adjustable rumble, screen sleep and optional keyboard shortcuts. Available controls depend on your hardware and controller mode. Tap Disconnect or press View three times to return to local controls.
+Update both Couchside agents to 2.9.146 or later and use the updated handheld shortcut. Open Actions → Virtual Controller on your phone for setup instructions, receiver management and optional keyboard access. Bazzite support is experimental.
 
-Secure QR pairing checks the computer’s certificate before saving changes. We also fixed a crash when opening pairing links during the tour.
-
-Play now looks up missing game titles when you open it. Cover art loads more reliably, and layouts work better with larger text and landscape controls.
-
-Adding an OpenPuck? Advanced pairing lets you choose empty slots and keep your original Steam puck paired. You can also check firmware, battery and signal and run a ten-second connection test.
+The handheld includes dual touchpads, adjustable rumble and screen sleep. Available controls depend on your hardware and controller mode. Tap Disconnect or press View three times to return to local controls.
