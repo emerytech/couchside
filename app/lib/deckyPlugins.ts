@@ -219,7 +219,7 @@ export const DECKY_OPTIN_CMD = 'couchside allow-decky on';
 export const DECKY_HELPER_OUTDATED =
   "The box's privileged helper predates this feature; re-run install.sh once the release "
   + 'assets are published and check it prints “Installing privileged helper”.';
-export const DECKY_NEEDS_INSTALLER = 'Re-run the installer on the box to add the Decky installer.';
+export const DECKY_NEEDS_INSTALLER = 'To manage Decky Loader itself, add its management tools with the Couchside installer on the box.';
 export const DECKY_TV_ASKING = 'Decky may be asking on the TV.';
 export const DECKY_UNIT_DRIFTED = "Decky's updater replaced the service file — Repair re-pins it.";
 // Also shown to owners who REMOVED the panel on purpose: install.sh now remembers

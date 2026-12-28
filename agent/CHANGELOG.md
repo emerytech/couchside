@@ -18,6 +18,12 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.147
+
+- **Update the Couchside plugin from your phone.** In Couchside 2.9.90 or later, select your SteamOS or Bazzite device and open **Setup → Account → Couchside plugin for Decky**. Choose **Check for plugin updates**. This works even when the old plugin reports a certificate error.
+- If prompted, enter the six-digit PIN shown in Game Mode. It approves one signed update and leaves your other permissions unchanged. A newer bundled service may also update. After installation, you can restart Decky to refresh Quick Access.
+- **Older devices** with a plugin below 0.2.111 can use the [Game Mode ZIP fallback](https://github.com/emerytech/couchside-decky/releases/tag/v0.2.111) if the service cannot update from the phone. Decky’s manual URL installer skips Couchside’s automatic signature check. Use the official link only.
+
 ## 2.9.146
 
 - The handheld’s top bar shows its battery percentage and a bolt while plugged in. Green changes to yellow at 30% and red at 15%.

@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 APP_NAME = "couchside-agent"
-VERSION = "2.9.146"
+VERSION = "2.9.147"
 UID = os.getuid()
 XDG_RUNTIME_DIR = "/run/user/%d" % UID
 
@@ -16976,7 +16976,9 @@ def _decky_job_run(rec):
     slot. Never raises."""
     try:
         kind = rec["kind"]
-        if kind in ("install", "update"):
+        if kind == "update" and rec.get("panel_id"):
+            _panel_install(rec)
+        elif kind in ("install", "update"):
             _decky_job_install(rec)
         elif kind == "uninstall":
             _decky_job_uninstall(rec)
@@ -16996,7 +16998,7 @@ def _decky_folder_for(name):
     return _decky_plugins_on_disk().get(name)
 
 
-def _decky_loader_lists(name, budget=1.0):
+def _decky_loader_lists(name, budget=1.0, version=None):
     """One short `loader/get_plugins` session: True when the loader lists
     `name` with disabled:false, False when it does not, None when the socket
     could not answer (token / close / timeout). Never raises."""
@@ -17011,7 +17013,7 @@ def _decky_loader_lists(name, budget=1.0):
             return None
         for p in res:
             if isinstance(p, dict) and p.get("name") == name:
-                return not bool(p.get("disabled"))
+                return not p.get("disabled") and (version is None or p.get("version") == version)
         return False
     except Exception:
         return None
@@ -17319,7 +17321,9 @@ def _decky_jobs_resume(mock):
 
         def worker():
             try:
-                if rec["kind"] in ("install", "update"):
+                if rec["kind"] == "update" and rec.get("panel_id"):
+                    _panel_readback(rec)
+                elif rec["kind"] in ("install", "update"):
                     _decky_job_readback_install(rec)
                 elif rec["kind"] == "uninstall":
                     deadline = time.monotonic() + _DECKY_UNINSTALL_VERIFY_S
@@ -17355,6 +17359,431 @@ def _decky_new_job(kind, name, version=None, hash_=None, store_id=None,
             "error": None, "restarted_loader": False, "log": [],
             "verified": None, "reinstall_id": None, "retry": False,
             "steam_ui_up": bool(st.get("steam_ui_up")) if st else False}
+
+
+_PANEL_REPO = "emerytech/couchside-decky"
+_PANEL_ARCHIVE = "Couchside.tar.gz"
+
+
+def _panel_release_version(version):
+    # Never turn a ref, filename or prerelease into a download URL.
+    if (not isinstance(version, str)
+            or not re.fullmatch(r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", version)
+            or _semver_tuple(version) < (0, 2, 111)):
+        raise _PanelError("No compatible Couchside plugin release was found.")
+    return version
+
+
+def _panel_latest():
+    """Only take the version from GitHub. Never follow a URL from metadata."""
+    data = _decky_fetch_bounded("https://api.github.com/repos/" + _PANEL_REPO +
+                                "/releases/latest", 512 << 10, 8)
+    try:
+        meta = json.loads(data or b"")
+        tag = meta.get("tag_name")
+        assets = [a.get("name") for a in meta.get("assets", [])]
+        if (meta.get("draft") or meta.get("prerelease") or not isinstance(tag, str)
+                or not tag.startswith("v")):
+            raise ValueError
+    except (AttributeError, ValueError, TypeError, RecursionError):
+        raise _PanelError("Could not check for Couchside plugin updates. Try again.") from None
+    if any(assets.count(n) != 1 for n in (_PANEL_ARCHIVE, "SHA256SUMS", "SHA256SUMS.sig")):
+        raise _PanelError("The signed Couchside plugin release is not ready yet. Try again later.")
+    return _panel_release_version(tag[1:])
+
+
+def _panel_asset(folder, version, name, limit):
+    # System curl uses the OS trust store even when Decky's own TLS is broken.
+    url = f"https://github.com/{_PANEL_REPO}/releases/download/v{version}/{name}"
+    path = folder / name
+    with path.open("xb") as output:
+        result = subprocess.run(
+            ["/usr/bin/curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+             "--max-time", "15", "--max-filesize", str(limit), url],
+            timeout=17, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL)
+    if result.returncode or not 0 < path.stat().st_size <= limit:
+        raise _PanelError("Could not download the Couchside plugin. Check your connection and retry.")
+    return path
+
+
+def _panel_package(folder, version):
+    """Repack only a verified Couchside release for Decky's local ZIP installer."""
+    import gzip
+    import io
+    import tarfile
+    import zipfile
+
+    _panel_release_version(version)
+    try:
+        sums = _panel_asset(folder, version, "SHA256SUMS", 65536)
+        signature = _panel_asset(folder, version, "SHA256SUMS.sig", 64)
+        pub = folder / "release.pub"
+        for key in _VC_KEYS:  # Same maintainer keys and rollover policy as install.sh
+            pub.write_text("-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n" % key)
+            if subprocess.run(
+                    [_VC_OPENSSL, "pkeyutl", "-verify", "-pubin", "-inkey", str(pub),
+                     "-rawin", "-in", str(sums), "-sigfile", str(signature)],
+                    timeout=3, stdin=subprocess.DEVNULL, capture_output=True).returncode == 0:
+                break
+        else:
+            raise _PanelError("The Couchside plugin signature could not be verified.")
+        row = re.fullmatch(rb"([0-9a-f]{64}) [ *]Couchside\.tar\.gz\n?", sums.read_bytes())
+        if not row:
+            raise _PanelError("The signed Couchside plugin checksum is invalid.")
+        archive = _panel_asset(folder, version, _PANEL_ARCHIVE, 30 << 20)
+        if hashlib.sha256(archive.read_bytes()).hexdigest().encode() != row[1]:
+            raise _PanelError("The Couchside plugin does not match its signed checksum.")
+
+        # Bound even the header/padding bytes before tarfile parses them. Never
+        # extract paths, owners or permissions from the tarball onto this host.
+        cap = 48 << 20
+        with gzip.open(archive, "rb") as compressed:
+            raw = compressed.read(cap + 1)
+        if len(raw) > cap:
+            raise _PanelError("The Couchside plugin archive is too large.")
+        seen, digests, manifests = set(), {}, {}
+        package = folder / "Couchside.zip"
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar, \
+                package.open("xb") as stream, zipfile.ZipFile(stream, "w") as out:
+            package.chmod(0o600)
+            for item in tar:
+                parts = item.name.split("/")
+                if (len(seen) >= 256 or len(item.name) > 255 or item.name in seen
+                        or parts[0] != "Couchside" or len(parts) > 12
+                        or any(not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", s) for s in parts)):
+                    raise ValueError
+                seen.add(item.name)
+                if item.isdir():
+                    continue
+                name = "/".join(parts[1:])
+                if (not name or not item.isfile() or item.issparse() or not 0 < item.size <= 16 << 20
+                        or (parts[-1] == "plugin.json" and name != "plugin.json")):
+                    raise ValueError
+                payload = tar.extractfile(item).read()
+                if name in ("plugin.json", "package.json"):
+                    if item.size > 65536:
+                        raise ValueError
+                    manifests[name] = json.loads(payload)
+                digests[name] = hashlib.sha256(payload).hexdigest()
+                out.writestr(item.name, payload)
+        plugin, meta = manifests["plugin.json"], manifests["package.json"]
+        if (plugin["name"] != "Couchside" or plugin["flags"] != ["root"]
+                or meta["name"] != "couchside" or meta["version"] != version
+                or meta.get("remote_binary") or plugin.get("remote_binary")
+                or not {"main.py", "dist/index.js", "defaults/couchsided.py"} <= digests.keys()):
+            raise ValueError
+        return package, hashlib.sha256(package.read_bytes()).hexdigest(), digests
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, RecursionError,
+            EOFError, zlib.error, tarfile.TarError, zipfile.BadZipFile):
+        raise _PanelError("Could not verify the Couchside plugin package. No update was installed.") from None
+
+
+# First-party repair for existing Couchside panels. The store's protected
+# name rules still apply. No plugin spec, URL or permission comes from the app.
+class _PanelError(Exception):
+    pass
+
+
+_PANEL_LOCK = threading.Lock()
+_PANEL_CHECK = {}
+_PANEL_PIN = {}
+
+
+def _panel_owned(path):
+    st = os.lstat(path)
+    return st.st_uid == 0 and not st.st_mode & 0o022 and not stat.S_ISLNK(st.st_mode)
+
+
+def _panel_installed():
+    """Return installed version and a reason if updates must be blocked."""
+    pdir = _DECKY_PANEL_DIR
+    if not os.path.isdir(pdir):
+        return None, None
+    version = None
+    try:
+        info = _decky_folder_for("Couchside") or {}
+        version = info.get("version")
+        if (info.get("folder") != "Couchside" or not info.get("root")
+                or not re.fullmatch(r"[0-9]{1,6}(\.[0-9]{1,6}){2}", version or "")
+                or not _panel_owned(_DECKY_PLUGINS_DIR) or not _panel_owned(pdir)
+                or any(not _panel_owned(os.path.join(pdir, f))
+                       for f in ("main.py", "plugin.json", "package.json"))):
+            raise ValueError
+        # Decky searches by plugin name. Refuse ambiguous replacements.
+        for name in os.listdir(_DECKY_PLUGINS_DIR):
+            if name != "Couchside":
+                other, _ = _decky_read_json_capped(os.path.join(_DECKY_PLUGINS_DIR, name, "plugin.json"))
+                if isinstance(other, dict) and _decky_protected(other.get("name")):
+                    raise ValueError
+        if os.path.lexists(os.path.join(TOKEN_STATE_DIR, "no-decky-panel")):
+            return version, "Couchside plugin updates are turned off on this device."
+        flags = _decky_loader_flags()
+        if flags is None:
+            return version, "Could not read Decky settings. Try again."
+        if "Couchside" in flags["disabled"] | flags["frozen"]:
+            return version, "Enable and unfreeze the Couchside plugin in Decky first."
+        if not _decky_loader_is_root():
+            return version, "Start Decky Loader on the device and try again."
+        return version, None
+    except (OSError, ValueError):
+        return version, "Could not verify the installed Couchside plugin."
+
+
+def _panel_needs_pin():
+    # A grant for store management alone does not cover replacing the
+    # protected plugin and its bundled service. Never change either grant.
+    return not (ALLOW_APP_UPDATE and _decky_allowed())
+
+
+def _panel_status():
+    current, reason = _panel_installed()
+    with _DECKY_JOB_LOCK:
+        rec = dict(_DECKY_JOB["rec"] or {})
+    status = {"installed": current, "pin_required": _panel_needs_pin(),
+              "busy": bool(_decky_busy())}
+    if reason:
+        status["blocked"] = reason
+    with _PANEL_LOCK:
+        if time.monotonic() < _PANEL_CHECK.get("until", 0):
+            status["latest"] = _PANEL_CHECK["latest"]
+    if rec.get("panel_id"):
+        status["job"] = {"id": rec["panel_id"], "ok": bool(rec.get("ok")),
+                         "restart_required": bool(rec.get("ok")),
+                         **{k: rec.get(k) for k in ("version", "phase", "done", "error")}}
+        # Do not hide the active update while Decky swaps the folder.
+        if not rec.get("done") and not current:
+            status["installed"] = rec["old_version"]
+    return status
+
+
+def _panel_pin_page():
+    with _PANEL_LOCK:
+        left = int(_PANEL_PIN.get("until", 0) - time.monotonic())
+        if left <= 0:
+            return "<body style='background:#0b1220;color:white'>Approval ended. Close this window.</body>"
+        code, target = _PANEL_PIN["code"], _PANEL_PIN["latest"]
+    return """<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Couchside plugin update</title>
+<style>body{background:#0b1220;color:#edf2ff;text-align:center;font:3.5vh system-ui;
+height:100vh;display:grid;place-items:center;margin:0}main{max-width:85vw}
+h1{font-size:5vh;color:#34d399}output{display:block;font:700 16vh monospace;letter-spacing:.07em}
+p{color:#b3c4d9}footer{font-size:3vh}</style></head><body><main>
+<h1>Update the Couchside plugin to v%s?</h1>
+Enter this PIN in Couchside only if you requested this update.
+<output>%s</output>
+<p>Approves one signed plugin update. The bundled Couchside service may also update.</p>
+<footer>Press B to close. Ignore this request to let it expire in two minutes.</footer>
+</main><script>
+function end() {
+  clearInterval(timer);
+  document.querySelector('main').textContent='Approval ended. Check Couchside on your phone and press B to close.';
+}
+const timer=setInterval(async()=>{
+  try {
+    const response=await fetch('/decky-update-pin/status',{cache:'no-store'});
+    if (response.ok && !(await response.json()).active) end();
+  } catch {}
+},1500);
+setTimeout(end,%d);
+</script>
+</body></html>""" % (target, code, left * 1000)
+
+
+def _panel_repair_needed(version):
+    """A failed file check can leave package.json at the target version."""
+    with _DECKY_JOB_LOCK:
+        rec = _DECKY_JOB["rec"]
+    if rec is None:
+        rec = _decky_job_read()
+    return bool(rec and rec.get("panel_id") and rec.get("done") and not rec.get("ok")
+                and rec.get("panel_repair") and rec.get("version") == version)
+
+
+def _panel_authorize(req, source, port):
+    """Bind one local approval to this requester and this version pair."""
+    action = req["action"]
+    with _PANEL_LOCK:
+        now = time.monotonic()
+        s = _PANEL_PIN
+        if action in ("cancel", "confirm"):
+            session = req.get("session")
+            if (s.get("source") != source or now >= s.get("until", 0)
+                    or not isinstance(session, str) or not session.isascii()
+                    or not hmac.compare_digest(session, s["session"])):
+                raise _PanelError("Approval expired. Start the update again.")
+            if action == "cancel":
+                s["until"] = 0
+                return {"ok": True}
+            pin = req.get("pin")
+            if not isinstance(pin, str) or not re.fullmatch("[0-9]{6}", pin):
+                raise _PanelError("Enter the six-digit code shown on the device.")
+            if not hmac.compare_digest(pin, s["code"]):
+                s["attempts"] += 1
+                if s["attempts"] < 5:
+                    return {"ok": False, "retry_pin": True, "error": "Incorrect PIN. Try again."}
+                s["until"] = 0
+                raise _PanelError("Too many attempts. Start the update again.")
+            s["until"] = 0
+            return s["current"], s["latest"], True
+        if now < s.get("until", 0):
+            raise _PanelError("An approval is already pending on this device.")
+        if now >= _PANEL_CHECK.get("until", 0) or source != _PANEL_CHECK.get("source"):
+            raise _PanelError("Check for plugin updates again.")
+        current, latest = _PANEL_CHECK["current"], _PANEL_CHECK["latest"]
+        if req["version"] != latest:
+            raise _PanelError("The offered version changed. Check for plugin updates again.")
+        if _semver_tuple(latest) <= _semver_tuple(current) and not (
+                current == latest and _PANEL_CHECK.get("repair") and _panel_repair_needed(current)):
+            raise _PanelError("The Couchside plugin is already up to date.")
+        if not _panel_needs_pin():
+            return current, latest, False
+        if now < s.get("again", 0):
+            raise _PanelError("Wait a moment before requesting another PIN.")
+        s.update(session=secrets.token_hex(24), code="%06d" % secrets.randbelow(1000000),
+                 source=source, current=current, latest=latest, attempts=0,
+                 until=now + 120, again=now + 15)
+        pair_show_on_box_url("http://localhost:%d/decky-update-pin" % port)
+        return {"ok": True, "session": s["session"], "version": latest}
+
+
+def _panel_request(req, source, port):
+    fields = {"check": set(), "start": {"version"}, "confirm": {"session", "pin"},
+              "cancel": {"session"}}
+    action = req.get("action") if isinstance(req, dict) else None
+    if (not isinstance(action, str) or action not in fields
+            or set(req) != {"action"} | fields[action]):
+        return {"ok": False, "error": "Invalid plugin update request."}
+    try:
+        if action == "cancel":
+            return _panel_authorize(req, source, port)
+        current, reason = _panel_installed()
+        if not current or reason:
+            raise _PanelError(reason or "No Couchside plugin is installed.")
+        if _decky_busy():
+            raise _PanelError("Another Decky operation is running. Try again shortly.")
+        if action == "check":
+            with _PANEL_LOCK:
+                cached = time.monotonic() < _PANEL_CHECK.get("refresh", 0)
+                latest = _PANEL_CHECK.get("latest") if cached else None
+            latest = latest or _panel_latest()
+            repair = current == latest and _panel_repair_needed(current)
+            with _PANEL_LOCK:
+                if not cached:
+                    _PANEL_CHECK["refresh"] = time.monotonic() + 30
+                _PANEL_CHECK.update(current=current, latest=latest, source=source, repair=repair,
+                                    until=time.monotonic() + 300)
+            return {"ok": True, "latest": latest, "repair": repair,
+                    "available": repair or _semver_tuple(latest) > _semver_tuple(current)}
+        decision = _panel_authorize(req, source, port)
+        if isinstance(decision, dict):
+            return decision
+        old, target, local = decision
+        repair = old == target
+        if old != current or (repair and not _panel_repair_needed(current)):
+            raise _PanelError("The installed version changed. Check again.")
+        rec = _decky_new_job("update", "Couchside", version=target,
+                             install_type="update", old_version=old)
+        rec.update(panel_id=secrets.token_hex(12), local_approval=local, panel_repair=repair)
+        if _decky_job_take(rec):
+            raise _PanelError("Another Decky operation started. Please retry.")
+        return {"ok": True, "job_id": rec["panel_id"], "version": target}
+    except _PanelError as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _panel_install(rec):
+    """The loader accepts ZIP, whereas the official signed release is a tar."""
+    from pathlib import Path
+    try:
+        _decky_job_set(rec, phase="download")
+        with tempfile.TemporaryDirectory(prefix="couchside-panel-", dir="/tmp") as tmp:
+            target = rec["version"]
+            package, digest, files = _panel_package(Path(tmp), target)
+            current, reason = _panel_installed()
+            if (reason or current != rec["old_version"] or _decky_op_running()
+                    or (_semver_tuple(current) >= _semver_tuple(target)
+                        and not (current == target and rec.get("panel_repair")))
+                    or (not rec["local_approval"] and _panel_needs_pin())):
+                raise _PanelError("The plugin or permissions changed. Check for updates again.")
+            token = _decky_fetch_token()
+            if not token:
+                raise _PanelError("Could not reach Decky Loader. Restart it and try again.")
+            _decky_job_set(rec, phase="request", panel_files=files)
+            ws, confirming = None, False
+            try:
+                ws = _DeckyWS(token, _DECKY_WS_SESSION_S)
+                ws.call("utilities/install_plugin", package.as_uri(), "Couchside", target, digest, 2)
+                args = ws.wait_event(
+                    "loader/add_plugin_install_prompt",
+                    lambda a: (len(a) >= 5 and a[:2] == ["Couchside", target]
+                               and isinstance(a[2], str) and bool(a[2])
+                               and a[3:5] == [digest, 2]))
+                if rec.get("done"):
+                    return
+                _decky_job_set(rec, phase="confirm")
+                confirming = True
+                ws.call("utilities/confirm_plugin_install", args[2])
+            except (OSError, _DeckyWSClosed, _DeckyWSError):
+                # Steam can reclaim the socket mid-install. Never reissue a
+                # confirmation. Keep the staged file until we see the result.
+                if not confirming:
+                    raise _PanelError("Decky did not confirm the update request. Please retry.")
+            finally:
+                if ws:
+                    ws.close()
+            _panel_readback(rec)
+    except _PanelError as e:
+        _decky_job_finish(rec, "failed", False, error=str(e))
+    except Exception:
+        _decky_job_finish(rec, "failed", False, error="Could not complete the plugin update. Check Decky and retry.")
+
+
+def _panel_readback(rec):
+    """Also used after an agent restart. Never resubmit a persisted job."""
+    _decky_job_set(rec, phase="verify")
+    target = rec["version"]
+    deadline = time.monotonic() + min(_DECKY_INSTALL_READBACK_S, 30)
+    while not rec.get("done") and time.monotonic() < deadline:
+        entry = _decky_folder_for("Couchside")
+        if entry and entry["folder"] == "Couchside" and entry["version"] == target:
+            break
+        time.sleep(0.5)
+    else:
+        _decky_job_finish(rec, "unknown", False, error="Decky did not install the expected version. Check the plugin again.")
+        return
+    # Decky writes package.json before finishing extraction and ownership.
+    # Wait for import before checking every installed file.
+    loaded = False
+    for attempt in range(3):
+        if attempt:
+            time.sleep(1)
+        if _decky_loader_lists("Couchside", version=target):
+            loaded = True
+            break
+    files = rec.get("panel_files") or {}
+    try:
+        if not {"main.py", "package.json", "plugin.json"} <= files.keys() or len(files) > 256:
+            raise ValueError
+        for name, digest in files.items():
+            if any(not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", s) for s in name.split("/")):
+                raise ValueError
+            path = os.path.join(_DECKY_PANEL_DIR, name)
+            if not _panel_owned(path) or not stat.S_ISREG(os.lstat(path).st_mode):
+                raise ValueError
+            data = _decky_read_small(path, 16 << 20)
+            if not data or hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError
+    except (OSError, ValueError, TypeError):
+        _decky_job_finish(rec, "failed", False, panel_repair=True,
+                          error="Could not verify the installed Couchside files. Check for updates to repair the plugin.")
+        return
+    if loaded:
+        _decky_job_finish(rec, "done", True, verified=True)
+        return
+    _decky_job_finish(rec, "unknown", False, verified=False,
+                      error="The plugin is on disk. Restart Decky to load it, then check again.")
 
 
 def decky_plugin_install(body):
@@ -30847,6 +31276,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._handle_webrtc_ws(parsed, started)
                 return
 
+            if path in ("/decky-update-pin", "/decky-update-pin/status"):
+                if not self._is_loopback() or not self._host_header_is_local():
+                    self._send(403, {"error": "forbidden"}, started)
+                elif path == "/decky-update-pin":
+                    self._send_html(200, _panel_pin_page(), started)
+                else:
+                    with _PANEL_LOCK:
+                        active = time.monotonic() < _PANEL_PIN.get("until", 0)
+                    self._send(200, {"active": active}, started,
+                               extra_headers={"Cache-Control": "no-store"})
+                return
+
             if path in ("/controller-pair", "/controller-pair/status"):
                 if not self._is_loopback() or not self._host_header_is_local():
                     self._send(403, {"error": "forbidden"}, started)
@@ -31090,6 +31531,11 @@ class Handler(BaseHTTPRequestHandler):
                                  else openpuck_latest()), started)
             elif path == "/api/steam/themes":
                 self._send(200, steam_themes_state(self.mock), started)
+            elif path == "/api/decky/couchside":
+                if self.mock or not _decky_supported():
+                    self._send(404, {"error": "not found"}, started)
+                else:
+                    self._send(200, _panel_status(), started)
             elif path == "/api/decky/loader":
                 # Decky Loader state machine (memoised <=500 ms). Token-only
                 # (filesystem/loopback reads). 404 on a box without a Steam
@@ -31740,6 +32186,19 @@ class Handler(BaseHTTPRequestHandler):
         route look alike to the app."""
         if not (self.mock or _decky_supported()):
             self._send(404, {"error": "not found"}, started)
+            return
+        if path == "/api/decky/couchside":
+            if self.mock:
+                self._send(404, {"error": "not found"}, started)
+                return
+            if urlparse(self.path).query:
+                self._send(400, {"ok": False, "error": "Unexpected query parameters."}, started)
+                return
+            try:
+                req = json.loads(body.decode("utf-8")) if len(body) <= 512 else None
+            except (ValueError, UnicodeDecodeError):
+                req = None
+            self._send(200, _panel_request(req, self.client_address[0], self.port), started)
             return
         if path == "/api/decky/store/refresh":
             if self.mock:

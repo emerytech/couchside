@@ -426,6 +426,11 @@ jobs:
       - name: Unit tests (Decky plugin jobs + bounded WS client)
         run: python3 tests/test_decky_plugins.py
 
+      - name: Signed Couchside plugin updates and one-time Game Mode approval
+        run: |
+          python3 tests/test_decky_panel_package.py
+          python3 tests/test_decky_panel_update.py
+
       # Decky store: the catalogue names the sha256 Decky will trust as root and
       # the icon proxy serves internet bytes to the phone. Every check is a
       # refusal that must stay a refusal: no redirect is ever followed (a 302
