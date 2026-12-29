@@ -18,6 +18,10 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.151
+
+- **Signed Decky updates.** Couchside now prepares a matching signed Decky plugin after each Linux agent release. Once the plugin is available, open Couchside in Quick Access and confirm the update. Your pairings, settings and controller mappings stay the same.
+
 ## 2.9.150
 
 - **Privacy cleanup for the Linux agent.** Couchside now uses fictional device names and example addresses in demo data and setup examples. Your own device names, saved pairings and controller settings stay the same. You can update without pairing again.
