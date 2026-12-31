@@ -1230,11 +1230,14 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: app/package-lock.json
+      # Run the actual installer and approval boundaries with disposable homes.
+      # Keep each filename explicit so test_ci_wiring.py checks coverage.
       - name: Portal install, upgrade, headless authorization and controller consent
-        env:
-          PYTHONPATH: tests
         run: |
-          python3 -B -m unittest test_addon_confirmation test_portal_addon_install test_portal_app_install test_portal_display test_portal_headless test_portal_installer_assets test_portal_portable_install test_portal_shortcut test_portal_release
+          (cd tests && python3 -B -m unittest \
+            test_addon_confirmation.py test_portal_addon_install.py test_portal_app_install.py \
+            test_portal_display.py test_portal_headless.py test_portal_installer_assets.py \
+            test_portal_portable_install.py test_portal_shortcut.py test_portal_release.py)
           node --experimental-strip-types --test app/lib/__tests__/{portalAddon,portalHeadless,basicRemote}.test.ts
       # The ONLY automated check the drag-stroke geometry can have. React Native
       # Web emits mouse events, never touch events, so onTouchMove never fires
