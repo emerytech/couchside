@@ -1,7 +1,9 @@
-Everyone can now open Setup → Prefs. Find Couchside Portal under General. Portal is free for everyone during beta. After beta, it will require Couchside Forever Unlock. Already own it? Portal is included at no extra cost.
+Play on the TV with your handheld as a controller, then switch to its screen and keep playing the same game. Couchside Portal supports Steam Deck OLED and Legion Go 2 handhelds with Steam Machine and compatible Bazzite Deck NVIDIA hosts.
 
-Use your Steam Deck OLED or Legion Go 2 as a controller with trackpads, or stream games from a supported Bazzite Deck NVIDIA host. Stock Steam Machine hosts support controller mode only.
+Everyone can now open Setup → Prefs → General → Couchside Portal. Portal is free during beta. After beta, it will require Couchside Forever Unlock. If you already own Forever Unlock, Portal is included at no extra cost.
 
-Install Couchside service 2.9.152 or later on each device. Select each in the app to approve its Portal install, then pair the handheld with the host. Headless Bazzite hosts can authorize setup from a terminal.
+Use your phone to update the Couchside agent to 2.9.153 or later and install Portal on both devices. Pair the handheld with your host. On Steam Machine, choose Turn on streaming at startup in the app, approve it on the host and restart once. You decide when to show the game on your handheld.
 
-Your phone manages the add-on. Games run on the host and stream to your handheld over your home network. For best results, connect the host to Ethernet.
+For best results, connect the host to Ethernet and use strong Wi-Fi on your handheld. Your phone manages setup. The game runs on your host.
+
+You’ll also see a highlight above the agent update button so you can spot important changes before updating.
