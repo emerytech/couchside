@@ -6,9 +6,12 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+
+REAL_RUN = subprocess.run
 
 
 spec = importlib.util.spec_from_file_location("startup", Path(__file__).resolve().parents[1] /
@@ -174,6 +177,25 @@ class StartupTests(unittest.TestCase):
         self.assertIn(f"{startup.HELPER} select", selector)
         self.assertTrue(selector.endswith(f"; exec {startup.STOCK}'\n"))
 
+    def test_selector_preserves_last_continued_line_through_command_substitution(self):
+        # Reproduce SteamOS's exact trailing "-O '*',eDP-1 \\" and two LFs.
+        ending = b" \\\n\t-O '*',eDP-1 \\\n\n"
+        self.stock.return_value = SESSION.rstrip() + ending
+        self.prepare()
+        script = startup.select()
+        self.assertIn(ending, script.rstrip(b"\n"))
+        # Run the actual drop-in command with a harmless argv recorder and
+        # a fixture selector. Never run Gamescope or a real SteamOS session.
+        startup.BINARY.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+        startup.BINARY.chmod(0o700)
+        startup.HELPER.write_text("import sys\nsys.stdout.buffer.write(" + repr(script) + ")\n")
+        cmd = startup.drop_in().decode().split(" -c '", 1)[1].rsplit("'", 1)[0]
+        cmd = cmd.replace("/usr/bin/python3", sys.executable).replace(startup.STOCK, "/bin/false")
+        cmd = cmd.replace("/usr/bin/bash", "/bin/bash")
+        result = REAL_RUN(["/bin/bash", "-c", cmd], check=True, capture_output=True, env={})
+        self.assertEqual(result.stdout.splitlines(), [b"--xwayland-count", b"2", b"-e", b"-R",
+                                                      b"", b"-T", b"", b"-O", b"*,eDP-1"])
+
     def test_expired_ticket_is_consumed_before_any_retry(self):
         self.prepare()
         self.clock.return_value += 30 * 10**9
@@ -292,6 +314,19 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(startup.status(), "fallback")
         self.assertFalse(startup.DROP.exists() or startup.TICKET.exists())
 
+    def test_replaced_session_stops_health_monitor_early(self):
+        self.prepare()
+        startup.select()
+        self.pid = 123
+        def replaced():
+            self.pid = 234
+            return False
+        with patch.object(startup, "healthy", side_effect=replaced) as probe:
+            with self.assertRaisesRegex(RuntimeError, "session changed"):
+                startup.finish()
+            probe.assert_called_once()
+        self.assertEqual(startup.status(), "fallback")
+
     def test_rejects_unsafe_candidates_before_installation(self):
         for content, mode, attrs in ((b"changed", 0o600, []), (IMAGE, 0o622, []),
                                      (IMAGE, 0o600, ["security.capability"])):
@@ -302,7 +337,7 @@ class StartupTests(unittest.TestCase):
                 startup.enable()
             self.assertFalse(startup.BINARY.exists() or startup.STATE.exists() or startup.hooks())
 
-    def test_platform_requires_steam_machine_enabled_portal_and_free_space(self):
+    def use_fixture_platform(self):
         dmi = startup.HOME / "dmi"
         dmi.mkdir()
         (dmi / "sys_vendor").write_text("Valve\n")
@@ -316,6 +351,36 @@ class StartupTests(unittest.TestCase):
                                                 return_value={"ID": "steamos"}))
         free = self.enterContext(patch.object(startup, "free_mb", return_value=2048))
         self.platform.side_effect = self.check_platform
+        return release, model, free
+
+    def test_retry_after_one_short_session_is_scheduled_only_after_stable_recovery(self):
+        self.use_fixture_platform()
+        self.prepare()
+        startup.select()
+        startup.cleanup()
+        tracker = startup.TRACKER
+        tracker.parent.mkdir(parents=True, exist_ok=True)
+        tracker.write_bytes(b"frog\nfrog\n")
+        self.assertEqual(startup.status(), "incompatible")
+        tracker.write_bytes(b"frog\n")
+        self.launcher_since = 35_000_001
+        self.assertEqual(startup.status(), "incompatible")
+        self.launcher_since = 35_000_000
+        self.assertEqual(startup.status(), "fallback")
+        self.assertFalse(startup.healthy())
+        startup.enable()
+        self.assertEqual(startup.status(), "pending")
+        self.boot.return_value = THIRD
+        with self.assertRaisesRegex(RuntimeError, "Unsafe session"):
+            startup.prepare()
+        self.assertFalse(startup.DROP.exists() or startup.TICKET.exists())
+        self.assertEqual(tracker.read_bytes(), b"frog\n")
+        tracker.unlink()  # simulate SteamOS cleanup on a normal shutdown
+        startup.prepare()
+        self.assertTrue(startup.TICKET.exists())
+
+    def test_platform_requires_steam_machine_enabled_portal_and_free_space(self):
+        release, model, free = self.use_fixture_platform()
         self.assertEqual(startup.status(), "off")
         release.return_value = {"ID": "bazzite"}
         self.assertFalse(startup.status())

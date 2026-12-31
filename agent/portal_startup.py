@@ -39,6 +39,7 @@ WANTS = UNITS / "gamescope-session.target.wants"
 DROP = RUN / "systemd/user" / (UNIT + ".d") / "99-couchside-portal-boot.conf"
 TICKET = RUN / "couchside-portal-boot.ticket"
 HOST = "couchside-deck.service"
+TRACKER = Path("/tmp/steamos-short-session-tracker")
 
 HASHES = {
     STOCK: "e1499b725efd8afcf5693b5dc240d7311d2bbc389b92df1bb9eea8dd5688d23e",
@@ -113,7 +114,10 @@ def session_copy(original):
     require(b"rm -rf --one-file-system" in deleted and target in after, "Unexpected deletion block")
     result = before + low + b'    exit 1' + end + after.replace(target, b'\nexec ' + str(BINARY).encode() + b' ')
     require(b"rm -rf" not in result and result.startswith(b"#!/bin/bash"), "Unsafe session copy")
-    return result
+    # Bash command substitution in drop_in() strips trailing newlines. The
+    # pinned SteamOS script ends in a continued line and a blank line. Keep
+    # both or Gamescope receives a literal backslash as a child program.
+    return result + b"\n# End of verified Gaming Mode session\n"
 
 
 def now():
@@ -247,7 +251,7 @@ def image(install=False):
     check_image(BINARY)
 
 
-def platform_check():
+def platform_check(*, schedule=False):
     require(os.getuid() == os.geteuid() == UID and platform.machine() == "x86_64"
             and platform.freedesktop_os_release().get("ID") == "steamos"
             and tuple((Path("/sys/class/dmi/id") / name).read_text().strip().upper()
@@ -256,8 +260,14 @@ def platform_check():
     require(Path(__file__).resolve() == HELPER, "Unexpected installation")
     for path in (HOME, HOME / ".local", AGENT, ROOT, LIVE, UNITS, RUN):
         directory(path, private=path in (RUN, ROOT, LIVE))
-    require(not os.path.lexists(LIVE / "disabled") and free_mb() >= 2048 and
-            not os.path.lexists("/tmp/steamos-short-session-tracker"), "Unsafe session")
+    require(not os.path.lexists(LIVE / "disabled") and free_mb() >= 2048, "Unsafe session")
+    if os.path.lexists(TRACKER):
+        # SteamOS clears one short session on *stop* of a healthy launcher.
+        # Allow an explicit next-boot retry after recovery. Never clear the
+        # tracker ourselves or launch a replacement with any marker present.
+        record = state() if schedule else None
+        require(record and record["boot"] == boot() and record["phase"] in ("trying", "pending")
+                and file(TRACKER, UID, 5) == b"frog\n" and launcher_settled(), "Unsafe session")
 
 
 def portal():
@@ -284,8 +294,8 @@ def properties():
     return values
 
 
-def preflight(install=False):
-    platform_check()
+def preflight(install=False, *, schedule=False):
+    platform_check(schedule=schedule)
     props = properties()
     script = session_copy(stock_check())
     sp.run(["/usr/bin/bash", "-n"], input=script, env=ENV, check=True, timeout=1)
@@ -301,7 +311,7 @@ def enable():
     require(not os.path.lexists(DROP) and not os.path.lexists(TICKET), "Startup in progress")
     require(hosting(), "Pair and enable hosting first")
     portal()
-    preflight(install=True)
+    preflight(install=True, schedule=True)
     WANTS.mkdir(exist_ok=True, mode=0o700)
     directory(WANTS)
     added = []
@@ -412,15 +422,18 @@ def receiver():
     return False
 
 
-def stable_launcher():
+def launcher_settled():
     # Steam tracks short sessions for its own repair routine. Do not clear
     # the crash marker during that window even if PipeWire is already up.
     fields = dict(line.split("=", 1) for line in user(
         "show", "steam-launcher.service", "-p", "ActiveState,ActiveEnterTimestampMonotonic").splitlines())
     since = int(fields.get("ActiveEnterTimestampMonotonic", 0))
     return (fields["ActiveState"] == "active" and since > 0 and
-            time.monotonic_ns() // 1000 - since >= 65_000_000 and
-            not os.path.lexists("/tmp/steamos-short-session-tracker"))
+            time.monotonic_ns() // 1000 - since >= 65_000_000)
+
+
+def stable_launcher():
+    return launcher_settled() and not os.path.lexists(TRACKER)
 
 
 def healthy():
@@ -454,6 +467,8 @@ def finish():
             except (OSError, sp.SubprocessError, ValueError, KeyError, RuntimeError):
                 pass
         try:
+            if expected == attempt:
+                require(properties()["MainPID"] == str(pid), "Gaming Mode session changed")
             if expected == attempt and healthy() and properties()["MainPID"] == str(pid):
                 with boot_lock():
                     if state() == attempt:
@@ -481,7 +496,7 @@ def status():
         if checking(record) or (os.path.lexists(TICKET) and configured):
             return "pending"
         require(len(hooks()) == (4 if record else 0), "Incomplete startup installation")
-        props = preflight()
+        props = preflight(schedule=True)
         if not record:
             return "off"
         require(BINARY.exists(), "Missing compositor")
