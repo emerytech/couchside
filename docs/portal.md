@@ -22,7 +22,7 @@ On your phone, find **Couchside Portal** under **Setup → Prefs → General**. 
 4. Open Portal on both devices. On the host choose **Host** and your handheld. **Games only** limits the view to supported games. **Steam Home and games**, where available, also exposes Steam menus, notifications and the Store. Only grant that access to a trusted handheld.
 5. On the handheld choose **Remote** and select the host. Compare both groups of characters on both screens before entering the host's pairing PIN on the handheld. If they differ, cancel. Keep all codes private.
 
-Once paired, use **Show game on handheld** or **Library** on a streaming host. Click and release **L3 + R3** together for the wheel. **Play on TV** returns to controller mode. **Host vitals** lets you keep controlling the host while watching performance.
+On a supported Bazzite host, tap **Show game on handheld** to stream a running game, or choose a game in **Game Library**. To return to controller mode, click and release **L3 + R3** together, then choose **Play on Host**. The game keeps running. Open **Host vitals** to check performance while you play.
 
 ## A Bazzite host without a monitor
 
