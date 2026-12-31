@@ -1,4 +1,6 @@
-Couchside Portal is now an optional beta in Setup → Add-ons. Use your Steam Deck OLED or Legion Go 2 as a controller with trackpads, or stream games from a supported Bazzite Deck NVIDIA host. Stock Steam Machine hosts support controller mode only.
+Everyone can now open Setup → Prefs. Find Couchside Portal under General. Portal is free for everyone during beta. After beta, it will require Couchside Forever Unlock. Already own it? Portal is included at no extra cost.
+
+Use your Steam Deck OLED or Legion Go 2 as a controller with trackpads, or stream games from a supported Bazzite Deck NVIDIA host. Stock Steam Machine hosts support controller mode only.
 
 Install Couchside service 2.9.152 or later on each device. Select each in the app to approve its Portal install, then pair the handheld with the host. Headless Bazzite hosts can authorize setup from a terminal.
 

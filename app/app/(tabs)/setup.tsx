@@ -1,6 +1,7 @@
 import { PadPresetSheet } from '@/components/PadPresetSheet';
 import { padPresetLabel } from '@/lib/padPresets';
-import { canShowSetupTab } from '@/lib/basicRemote';
+import { canOpenSetupPage, canShowPrefSection, PORTAL_FREE_BETA } from '@/lib/basicRemote';
+import { usePortalSummary } from '@/hooks/usePortalSummary';
 import { blockTabSwipe } from '@/lib/tabSwipe';
 import { resetLicenseActivation } from '@/lib/licenseActivation';
 import { useLicenseActivation } from '@/hooks/useLicenseActivation';
@@ -11,7 +12,9 @@ import * as Linking from 'expo-linking';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BackHandler,
   Image,
+  Keyboard,
   KeyboardAvoidingView,
   LayoutAnimation,
   Modal,
@@ -746,24 +749,26 @@ export function SegPref<T extends string | number>({
  *  for a choice with too many options to sit in a row (e.g. the 36-theme picker).
  *  Shows the current value on the right + a chevron. Filter-aware like the rest. */
 export function NavPref({
-  label, sub, value, onPress,
+  label, sub, value, onPress, keywords,
 }: {
   label: string;
   sub: string;
+  keywords?: string;
   value: string;
   onPress: () => void;
 }) {
   const t = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { q, hit } = useContext(PrefFilterCtx);
-  if (!prefMatches(q, label, sub)) return null;
+  if (!prefMatches(q, label, sub) && !(keywords && prefMatches(q, keywords))) return null;
   hit();
   return (
     <Pressable
       onPress={onPress}
-      style={({ pressed }) => [styles.prefRow, q ? styles.prefHit : null, pressed ? { opacity: 0.7 } : null]}
+      style={({ pressed }) => [styles.prefRow, { minHeight: 44 }, q ? styles.prefHit : null, pressed ? { opacity: 0.7 } : null]}
       accessibilityRole="button"
       accessibilityLabel={`${label}, ${value}`}
+      accessibilityHint={sub}
     >
       <View style={styles.prefBody}>
         <Text style={styles.prefLabel}>{label}</Text>
@@ -777,14 +782,21 @@ export function NavPref({
   );
 }
 
+function PortalPreference({ device, onPress }: { device?: string; onPress: () => void }) {
+  const status = usePortalSummary();
+  const subtitle = PORTAL_FREE_BETA ? 'Free during beta' : 'Included with Forever Unlock';
+  return <NavPref label="Couchside Portal" keywords="add-ons addons streaming"
+    sub={device ? `${subtitle} · ${device}` : subtitle} value={status} onPress={onPress} />;
+}
+
 type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
 
 /** The category tabs across the top of the setup screen. */
-type SetupTab = 'boxes' | 'prefs' | 'addons' | 'logs' | 'account';
+type SetupTab = 'boxes' | 'prefs' | 'logs' | 'account';
+type SetupPage = SetupTab | 'portal';
 const SETUP_TABS: { key: SetupTab; label: string; icon: IoniconName }[] = [
   { key: 'boxes', label: 'Boxes', icon: 'hardware-chip-outline' },
   { key: 'prefs', label: 'Prefs', icon: 'options-outline' },
-  { key: 'addons', label: 'Add-ons', icon: 'layers-outline' },
   { key: 'logs', label: 'Logs', icon: 'reader-outline' },
   { key: 'account', label: 'Account', icon: 'card-outline' },
 ];
@@ -794,7 +806,7 @@ function CategoryTabs({ tab, onTab, basic }: { basic: boolean; tab: SetupTab; on
   const styles = useThemedStyles(makeStyles);
   const { width, fontScale } = useWindowDimensions();
   // Leave room for the widest label ("Account") plus its icon and gap.
-  const visible = SETUP_TABS.filter(t => canShowSetupTab(t.key, basic));
+  const visible = SETUP_TABS.filter(t => canOpenSetupPage(t.key, basic));
   const stacked = (width - 54) / visible.length < 26 + 52 * fontScale;
   const inactive = readableTint(pal.textFaint, pal.inset);
   return (
@@ -902,6 +914,8 @@ function PrefSection({
   const styles = useThemedStyles(makeStyles);
   const { q } = useContext(PrefFilterCtx);
   const collapsed = usePref('prefsCollapsed');
+  const { ready, entitlement } = useEntitlement();
+  if (!ready || !canShowPrefSection(id, entitlement.state === 'expired')) return null;
   const folded = collapsed.includes(id);
   const open = sectionOpen(collapsed, id, q);
   return (
@@ -974,7 +988,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
   const prefCardGroupStyle = prefFiltering
     ? styles.prefFlat
     : [styles.card, styles.cardGroup];
-  const { entitlement, recordPurchase } = useEntitlement();
+  const { entitlement, recordPurchase, ready: entitlementReady } = useEntitlement();
   const basic = entitlement.state === 'expired';
   const {
     boxes,
@@ -989,7 +1003,10 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
 
   const activeBox = boxes.find((b) => b.id === activeBoxId);
   const [padSheet, setPadSheet] = useState<'presets' | 'help' | null>(null);
-  useEffect(() => setPadSheet(null), [activeBoxId]);
+  useEffect(() => {
+    setPadSheet(null);
+    setPadPreviewExpanded(false);
+  }, [activeBoxId, basic, setPadPreviewExpanded]);
   const hapticsOn = useHapticsEnabled();
   const animationsEnabled = usePref('animationsEnabled');
   const keepAwakeOn = useKeepAwakeEnabled();
@@ -1257,23 +1274,47 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
   const fleetOpen = boxes.length === 0 || !fleetCollapsed;
 
   // Apply the same permission check to both navigation and deep links.
-  const [selectedTab, setTab] = useState<SetupTab>('boxes');
-  const tab = canShowSetupTab(selectedTab, basic) ? selectedTab : 'boxes';
-
-  // Select locally; clearing params during cold startup used to navigate before
-  // the root navigator mounted. Re-apply on focus and every new activation.
+  const [selectedTab, setTab] = useState<SetupPage>('boxes');
+  const tab = canOpenSetupPage(selectedTab, basic || !entitlementReady) ? selectedTab : 'boxes';
   const params = useLocalSearchParams<{ tab?: string; section?: string; padRequest?: string; padGallery?: string }>();
   const router = useRouter();
+  const portalLink = params.tab === 'addons' || (params.tab === 'prefs' && params.section === 'portal');
+  const selectCategory = useCallback((next: SetupTab) => {
+    // Consume the link on user navigation, once the router is mounted. A second
+    // visit to the same link then reopens Portal without losing Prefs search.
+    if (portalLink) router.setParams({ tab: undefined, section: undefined });
+    setTab(next);
+  }, [portalLink, router]);
+  const closePortal = useCallback(() => {
+    Keyboard.dismiss();
+    selectCategory('prefs');
+  }, [selectCategory]);
+  useFocusEffect(useCallback(() => {
+    if (tab !== 'portal' || Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      closePortal();
+      return true;
+    });
+    return () => sub.remove();
+  }, [tab, closePortal]));
+
   const licenseActivation = useLicenseActivation();
   // Release the in-memory key when the user leaves activation; never persist it.
   useFocusEffect(useCallback(() => () => resetLicenseActivation(), []));
   useFocusEffect(useCallback(() => {
     if (params.tab === 'account' || (IS_DIRECT_BUILD && licenseActivation?.key)) {
       setTab('account');
-    } else if (params.tab === 'addons') {
-      setTab('addons');
     }
   }, [params.tab, licenseActivation?.id]));
+  // Older Setup links should land on Portal once, without reopening it on Back.
+  useEffect(() => {
+    if (IS_DIRECT_BUILD && licenseActivation?.key) return;
+    if (portalLink) {
+      setTab('portal');
+    } else if (params.tab === 'prefs') {
+      setTab('prefs');
+    }
+  }, [params.tab, params.section, portalLink]);
 
   // Let the feature tour scroll a section into view before spotlighting it.
   // DELIBERATELY the body ScrollView, never the Logs FlatList: Logs renders
@@ -1312,7 +1353,8 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
     });
   }, []);
   useFocusEffect(useCallback(() => {
-    if (params.tab !== 'prefs' || params.section !== 'padLayout' || !params.padRequest
+    if (!ready || !canShowPrefSection('padLayout', basic)
+      || params.tab !== 'prefs' || params.section !== 'padLayout' || !params.padRequest
       || consumedPadSettingsRequest.current === params.padRequest || (IS_DIRECT_BUILD && licenseActivation?.key)) return;
     padSettingsRequest.current = { id: params.padRequest };
     setTab('prefs');
@@ -1323,7 +1365,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
     void setPref('prefsCollapsed', getPref('prefsCollapsed').filter(id => id !== 'padLayout'));
     const frame = requestAnimationFrame(revealPadSettings);
     return () => { cancelAnimationFrame(frame); padSettingsRequest.current = null; };
-  }, [params.tab, params.section, params.padRequest, params.padGallery, licenseActivation?.id, revealPadSettings]));
+  }, [ready, basic, params.tab, params.section, params.padRequest, params.padGallery, licenseActivation?.id, revealPadSettings]));
   useEffect(
     () =>
       registerScroller('setup', (dy) => {
@@ -1331,6 +1373,10 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
       }),
     [],
   );
+
+  // Web exports have no icon fonts or saved entitlement at build time.
+  // Hydrate the same empty panel before showing the account-specific tabs.
+  if (Platform.OS === 'web' && !ready) return null;
 
   const replaceBoxButton = boxLimitReached && activeBox && (
     <Pressable accessibilityRole="button" accessibilityLabel="Replace paired box"
@@ -1356,7 +1402,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
       style={styles.screen}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={styles.header}>
-        <CategoryTabs basic={basic} tab={tab} onTab={next => { finishPadSettingsRequest(); setTab(next); }} />
+        <CategoryTabs basic={basic} tab={tab === 'portal' ? 'prefs' : tab} onTab={next => { finishPadSettingsRequest(); selectCategory(next); }} />
       </View>
       {/* The unlock is a one-time purchase buried under the Account category,
           and during the trial nothing else points at it — App Review could not
@@ -1366,7 +1412,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
         <Pressable
           onPress={() => {
             hapticLight();
-            setTab('account');
+            selectCategory('account');
           }}
           style={({ pressed }) => [styles.unlockRow, boxes.length > 0 && styles.unlockCompact, pressed && styles.pressed]}
           accessibilityRole="button" accessibilityLabel="Trial status and unlock options">
@@ -1397,6 +1443,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
         </Gated>
       )}
       <ScrollView
+        key={tab === 'portal' ? 'portal' : 'setup'}
         ref={scrollRef}
         innerViewRef={scrollContentRef}
         onTouchStart={finishPadSettingsRequest}
@@ -1712,7 +1759,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
           </>
         )}
 
-        {tab === 'prefs' && (
+        {tab === 'prefs' && ready && (
           <PrefFilterCtx.Provider value={prefFilter}>
             {/* Find-as-you-type. ~25 controls across six groups is past the
                 point where scanning works, and half of them live in one card.
@@ -1767,7 +1814,15 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                 />
               </View>
               </PrefFilterable>
-              <TogglePref
+              {canOpenSetupPage('portal', basic) && (
+                <PortalPreference device={activeBox?.name || activeBox?.host} onPress={() => {
+                  finishPadSettingsRequest();
+                  Keyboard.dismiss();
+                  hapticSelection();
+                  setTab('portal');
+                }} />
+              )}
+              {!basic && <TogglePref
                 label="Hide note mode"
                 sub="Removes the NOTE segment from the Pad's mode bar. Note mode is a phone-side scratchpad for jotting a clue while a game runs. Your note is kept either way — this only hides the segment."
                 value={hideNoteMode}
@@ -1775,7 +1830,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                   void setPref('hideNoteMode', v);
                   hapticSelection();
                 }}
-              />
+              />}
               {!IS_PERSONAL_APK && (
                 <TogglePref
                   label="App update reminders"
@@ -1787,6 +1842,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                   }}
                 />
               )}
+              {!basic && <>
               <TogglePref
                 label="Confirm before suspend"
                 sub="Ask before putting the box to sleep."
@@ -1836,7 +1892,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                   back on resets the state and the tour immediately takes over
                   the screen. A control whose two positions are "nothing" and
                   "start a walkthrough" is a button wearing a switch. */}
-              {!remoteOnlyOn && !basic && boxes.length > 0 ? (
+              {!remoteOnlyOn && boxes.length > 0 ? (
                 <PrefAction
                   label="Replay the feature tour"
                   sub="Walk through the tabs available on your PC, starting with Console."
@@ -1850,6 +1906,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                   }}
                 />
               ) : null}
+              </>}
               {/* A BUTTON, not a toggle. There is nothing to switch off — the
                   first run either happened or it did not — and more importantly
                   the trigger also requires an empty fleet, so on a paired phone
@@ -1867,7 +1924,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                   router.push('/onboarding');
                 }}
               />
-              <TogglePref
+              {!basic && <TogglePref
                 label="Streak celebrations"
                 sub="Mark 3, 7, 14, 30, 100 days in a row. Never a daily popup, and nothing leaves your phone."
                 value={streakCelebrations}
@@ -1875,7 +1932,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                   void setPref('streakCelebrations', v);
                   hapticSelection();
                 }}
-              />
+              />}
             </PrefSection>
 
             {/* DIAGNOSTICS: the polling/logs controls, pulled out of the
@@ -2261,6 +2318,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                   }}
                 />
               )}
+              {!basic && <>
               <TogglePref
                 label="Watch (streaming services) — experimental"
                 sub="EARLY — expect rough edges. Adds a WATCH section to the Launch tab for starting Netflix, YouTube, Max and the rest on the box. Only appears on a box that actually has the Couchside Player add-on installed — turning this on cannot add it to a box that hasn't. Streaming sites still need the trackpad rather than the d-pad: they do not let a remote move a highlight. Turn it off to keep a gaming-only box gaming-only."
@@ -2351,6 +2409,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                   hapticSelection();
                 }}
               />
+              </>}
               <SegPref
                 label="Trackpad speed"
                 sub="Pointer speed on the trackpad surface."
@@ -2365,9 +2424,9 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                   hapticSelection();
                 }}
               />
-              <TogglePref label="Touchpad cursor fling"
+              {!basic && <TogglePref label="Touchpad cursor fling"
                 sub="A fast one-finger swipe glides after release. Touch again to stop. Off by default."
-                value={cursorFling} onValueChange={v=>{void setPref('cursorFling',v);hapticSelection();}} />
+                value={cursorFling} onValueChange={v=>{void setPref('cursorFling',v);hapticSelection();}} />}
               <TogglePref
                 label="Natural scrolling"
                 sub="Two-finger scroll follows your fingers (macOS style)."
@@ -2614,14 +2673,23 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
                 to a one-line summary once it's set up. Hidden while filtering (they
                 aren't matchable pref rows). Probe-and-appear: self-hide on an agent
                 without the feature and on a non-Steam box. */}
-            {!prefQuery && activeBox?.caps?.steam !== false && <SteamIntegrationCard />}
-            {!prefQuery && activeBox?.caps?.steam !== false && <WishlistNotifyToggle />}
-            {!prefQuery && activeBox?.caps?.steam !== false && <ItadIntegrationCard />}
+            {!basic && !prefFiltering && activeBox?.caps?.steam !== false && <>
+              <SteamIntegrationCard />
+              <WishlistNotifyToggle />
+              <ItadIntegrationCard />
+            </>}
             {prefNoMatch && <PrefNoMatches query={prefQuery.trim()} />}
           </PrefFilterCtx.Provider>
         )}
 
-        {tab === 'addons' && <PortalAddonCard />}
+        {tab === 'portal' && ready && <>
+          <Pressable onPress={closePortal} accessibilityRole="button" accessibilityLabel="Back to Prefs"
+            style={({ pressed }) => [styles.portalBack, pressed && styles.pressed]}>
+            <Ionicons name="chevron-back" size={21} color={t.blue} />
+            <Text style={{ color: t.blue, fontSize: 16, fontWeight: '600' }}>Prefs</Text>
+          </Pressable>
+          <PortalAddonCard />
+        </>}
 
         {tab === 'account' && (
           <>
@@ -2770,7 +2838,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
           </>
         )}
       </ScrollView>
-      {padSheet && <PadPresetSheet key={`${activeBoxId}:${padSheet}`} kind={padSheet} box={activeBox}
+      {ready && canShowPrefSection('padLayout', basic) && padSheet && <PadPresetSheet key={`${activeBoxId}:${padSheet}`} kind={padSheet} box={activeBox}
         onClose={() => { setPadPreviewExpanded(false); setPadSheet(null); }}
         onExpandedChange={setPadPreviewExpanded}
       onLibrary={async (customPresets, controlPreset) => { if (activeBoxId) await updateBox(activeBoxId, { customPresets, ...(controlPreset ? { controlPreset } : {}) }); }}
@@ -2882,6 +2950,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     gap: 7,
     marginBottom: 12,
   },
+  portalBack: { flexDirection: 'row', gap: 4, alignItems: 'center', alignSelf: 'flex-start', minHeight: 44, marginBottom: 8 },
   prefSearchWrap: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -4,7 +4,7 @@ import { pairingKey, patchBox } from '../boxConn.ts';
 import { controllerGate } from '../virtualController.ts';
 import {
   canManagePortal, canVerifyPortal, portalAction, portalDescription, portalInProgress, portalMessage,
-  portalRequest, portalStatus, type PortalStatus,
+  portalRequest, portalStatus, portalSummary, type PortalStatus,
 } from '../portalAddon.ts';
 
 const idle: PortalStatus = {
@@ -39,6 +39,18 @@ test('malformed replies cannot offer controls, including partial 403 error repli
     { ...pending, attempts_remaining: -1 }, { ...idle, retry_after: undefined },
     { ...pending, requested_enabled: 1 }, { ...pending, expires_in: NaN }]) {
     assert.equal(portalStatus(p), null);
+  }
+});
+
+test('Prefs only shows Portal state or an available action from a complete status read', () => {
+  assert.equal(portalSummary(idle), 'Install');
+  assert.equal(portalSummary(active), 'On');
+  assert.equal(portalSummary({ ...active, state: 'approved', enabled: false }), 'Off');
+  assert.equal(portalSummary({ ...active, update_available: true }), 'Update');
+  for (const reply of [null, { enabled: true }, pending, { ...active, state: 'failed' },
+    { ...idle, available: false }, { ...idle, busy: true }, { ...active, supported: false },
+    { ...active, headless: true, setup_ready: true }, { ...active, update_available: true, available: false }]) {
+    assert.equal(portalSummary(reply), 'Manage');
   }
 });
 

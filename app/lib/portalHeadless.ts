@@ -22,7 +22,7 @@ function validSession(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
 
-// This capability lives only for the current Add-ons visit. It cannot be
+// This capability lives only for the current Portal setup visit. It cannot be
 // serialized from the view, reused with another pairing or extended by polling.
 export function setupGrant(value: unknown, conn: ConnSettings, started: number) {
   if (!secureControllerBox(conn) || !value || typeof value !== 'object' || Array.isArray(value)) return null;

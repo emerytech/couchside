@@ -224,6 +224,9 @@ export default function TabLayout() {
       router.replace('/onboarding');
       return;
     }
+    // An explicit Setup link (including the old Add-ons address) wins over
+    // the normal landing tab, also for Basic users whose default is Pad.
+    if (segments[segments.length - 1] === 'setup') return;
     // In remote-only mode the landing tab is the Remote, always: the box tabs
     // it could otherwise name are hidden, and Console with no box is an empty
     // dashboard. Setup is still where someone with no TV yet has to go, but

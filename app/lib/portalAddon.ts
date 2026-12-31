@@ -72,6 +72,17 @@ export function canManagePortal(p: PortalStatus, enable: boolean) {
     : p.installed && p.enabled;
 }
 
+/** A status hint for Prefs, never authorization to perform an action. */
+export function portalSummary(reply: unknown): string {
+  const p = portalStatus(reply);
+  if (!p?.supported || (p.state !== 'idle' && p.state !== 'approved') ||
+      p.busy || p.remote_paused || p.retry_after || p.setup_ready) return 'Manage';
+  if (!p.installed || p.update_available) {
+    return canManagePortal(p, true) ? portalAction(p, true) : 'Manage';
+  }
+  return p.enabled ? 'On' : 'Off';
+}
+
 export function canVerifyPortal(p: PortalStatus) {
   return p.supported && p.state === 'pending' && p.requested_enabled !== null && p.remote_paused &&
     p.expires_in > 0 && p.attempts_remaining > 0;

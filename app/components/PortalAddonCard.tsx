@@ -5,6 +5,7 @@ import { ActivityIndicator, AppState, Linking, Platform, Pressable, StyleSheet, 
 
 import { useConfirm } from '@/components/ConfirmDialog';
 import { api, ApiError } from '@/lib/api';
+import { PORTAL_FREE_BETA } from '@/lib/basicRemote';
 import { connFromBox, pairingKey } from '@/lib/boxConn';
 import { hapticLight, hapticWarning } from '@/lib/haptics';
 import {
@@ -62,16 +63,44 @@ function demoDevice() {
   };
 }
 
+function PortalAccessNote() {
+  const s = useThemedStyles(styles);
+  return <Text style={s.small}>
+    {PORTAL_FREE_BETA
+      ? 'Couchside Portal is free for everyone during beta. After beta, you’ll need Couchside Forever Unlock. Already own it? Portal is included at no extra cost.'
+      : 'Portal is included with Couchside Forever Unlock at no extra cost.'}
+  </Text>;
+}
+
+// Keep the corresponding source available even before pairing or when the host is offline.
+function PortalSourceLink() {
+  const t = useTheme();
+  const s = useThemedStyles(styles);
+  const [failed, setFailed] = useState(false);
+  return <>
+    <Pressable accessibilityRole="link" style={[s.row, { minHeight: 44 }]} onPress={() => {
+      setFailed(false);
+      void Linking.openURL('https://downloads.couchside.tv/portal/0.1.0-beta.37/Couchside-Portal-source.tar.gz')
+        .catch(() => setFailed(true));
+    }}>
+      <Text style={[s.body, { color: t.accent }]}>Portal beta.37 source and licenses</Text>
+    </Pressable>
+    {failed && <Text accessibilityRole="alert" style={s.warn}>Could not open the source download in your browser.</Text>}
+  </>;
+}
+
 export function PortalAddonCard() {
   const { ready, activeBox } = useBoxes();
   const s = useThemedStyles(styles);
   if (!ready) return null;
   if (!activeBox || (!demo && !secureControllerBox(activeBox))) {
     return <View style={s.card}>
-      <Text style={s.title}>Couchside Portal · Optional beta</Text>
+      <Text style={s.title}>Couchside Portal</Text>
+      <PortalAccessNote />
       <Text style={s.body}>{activeBox
         ? 'Pair this device again in Boxes using its secure QR code or PIN to manage Portal.'
         : 'Pair a handheld or gaming PC in Boxes, then select it here to install Portal.'}</Text>
+      <PortalSourceLink />
     </View>;
   }
   // A re-pair, even with the same device ID, retires all requests and the input field.
@@ -376,13 +405,14 @@ function PortalDevice({ box }: { box: Box }) {
     <View style={s.row}>
       <Ionicons name="game-controller-outline" size={26} color={t.accent} />
       <Text style={s.title}>Couchside Portal</Text>
-      <Text style={s.badge}>Optional beta</Text>
+      {PORTAL_FREE_BETA && <Text style={s.badge}>Beta</Text>}
       <Pressable accessibilityRole="button" accessibilityLabel="Refresh Portal status" disabled={writing}
         style={({ pressed }) => [s.icon, pressed && s.dim]} onPress={() => submit.current?.()}>
         {writing || (!p && !error) ? <ActivityIndicator color={t.accent} /> :
           <Ionicons name="refresh" size={20} color={t.textDim} />}
       </Pressable>
     </View>
+    {!pending && <PortalAccessNote />}
     <View style={[s.row, s.device]}>
       <Ionicons name={p?.role === 'handheld' ? 'phone-landscape-outline' : 'desktop-outline'} size={21} color={t.textDim} />
       <View style={s.grow}>
@@ -423,7 +453,7 @@ function PortalDevice({ box }: { box: Box }) {
             <Text style={s.body}>In a terminal on {name}, run</Text>
             <Text selectable style={s.command}>couchside portal headless</Text>
             {ready ? <>
-              <Text style={s.small}>Enter the eight-digit code from that terminal. This lets you manage Portal here for up to 15 minutes. Keep Add-ons open.</Text>
+              <Text style={s.small}>Enter the eight-digit code from that terminal. This lets you manage Portal here for up to 15 minutes. Keep this screen open.</Text>
               {p.remote_paused && <Text style={s.small}>Remote viewing and input are paused during approval.</Text>}
               <TextInput testID="portal-setup-code" accessibilityLabel="Eight-digit code from host terminal"
                 value={code} onChangeText={v => setCode(v.replace(/[^0-9]/g, '').slice(0, 8))}
@@ -456,7 +486,7 @@ function PortalDevice({ box }: { box: Box }) {
               <Text style={[s.buttonText, { color: t.text }]}>Cancel pairing</Text>
             </Pressable>
           </> : <>
-            <Text style={s.small}>Setup approved. Leaving Add-ons or switching apps ends this approval.</Text>
+            <Text style={s.small}>Setup approved. Leaving this screen or switching apps ends this approval.</Text>
             {headlessAllowed(p, 'install') && <Pressable accessibilityRole="button" disabled={writing} testID="portal-headless-install"
               style={({ pressed }) => [s.button, (pressed || writing) && s.dim]}
               onPress={() => authorize.current?.({ action: 'install' })}>
@@ -517,16 +547,11 @@ function PortalDevice({ box }: { box: Box }) {
             <Text style={s.body}>Click both sticks together (L3 + R3) to open the menu.{!p.controller_only && ' On supported hosts, turn on “Show game on handheld” to stream.'}</Text>
             <Text style={s.body}>This beta supports Steam Deck OLED and Legion Go 2 handhelds. Bazzite Deck NVIDIA hosts support streaming in Gaming Mode. A stock Steam Machine supports controller mode only.</Text>
             <Text style={s.body}>For smoother play, use a strong 5 or 6 GHz Wi-Fi signal on the handheld. If the host also uses Wi-Fi, check its signal too. Try pausing large downloads.</Text>
-            <Pressable accessibilityRole="link" onPress={() => {
-              void Linking.openURL('https://downloads.couchside.tv/portal/0.1.0-beta.37/Couchside-Portal-source.tar.gz')
-                .catch(() => setNotice('Could not open the source download in your browser.'));
-            }}>
-              <Text style={[s.body, { color: t.accent }]}>Portal beta.37 source and licenses</Text>
-            </Pressable>
           </>}
         </>}
       </>}
     </>}
+    {!pending && !screen && <PortalSourceLink />}
     {demo && <Text style={s.small}>Preview only · No device changes{pending ? ' · Test PIN 246810' : ''}</Text>}
   </View>;
 }

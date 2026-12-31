@@ -1,3 +1,4 @@
+import type { PrefSectionId } from './prefSections';
 import type { PadMode } from './settings';
 
 // Only offer these when the paired agent includes them in its current action list.
@@ -5,9 +6,17 @@ export const basicSessionActions: ReadonlySet<string> = new Set([
   'restart-session', 'switch-desktop', 'return-gamemode',
 ]);
 
-// Portal manages the active box only. It does not grant access to other paired boxes.
-export function canShowSetupTab(tab: string, basic: boolean): boolean {
-  return !basic || tab === 'boxes' || tab === 'addons' || tab === 'account';
+// Portal's beta is open even after the app trial expires. This never changes
+// purchase state, the active-box limit, or the device's own approval rules.
+export const PORTAL_FREE_BETA = true;
+
+export function canOpenSetupPage(page: string, basic: boolean, freeBeta = PORTAL_FREE_BETA): boolean {
+  if (page === 'portal') return freeBeta || !basic;
+  return page === 'boxes' || page === 'prefs' || page === 'account' || (page === 'logs' && !basic);
+}
+
+export function canShowPrefSection(id: PrefSectionId, basic: boolean): boolean {
+  return !basic || id === 'general' || id === 'appearance' || id === 'input' || id === 'touch';
 }
 
 /** Resolve the live surface without writing over the box's saved layout. */
