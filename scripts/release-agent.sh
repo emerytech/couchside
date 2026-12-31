@@ -12,6 +12,9 @@
 #
 #   scripts/release-agent.sh v2.8.6
 #   COUCHSIDE_PORTAL_ASSETS=/path/to/clean-assets scripts/release-agent.sh <tag>
+#   Optional COUCHSIDE_PORTAL_GAMESCOPE points to the matching reviewed build
+#   tree. Rehearse with COUCHSIDE_STAGE_DIR first and publish the separate
+#   source before including this component in a live release.
 #
 # Portal is optional. Only a portable bundle signed with this release key can
 # join a release. Never pass a lab registration or an installed device folder.
@@ -70,6 +73,9 @@ echo "==> this will publish agent $agent_ver_preview (windows $win_ver_preview) 
 echo "==> release $tag currently serves agent: ${published:-<none/unreadable>}"
 if [ -n "${COUCHSIDE_PORTAL_ASSETS:-}" ]; then
     echo "==> includes the optional Couchside Portal metadata and setup helpers"
+    if [ -n "${COUCHSIDE_PORTAL_GAMESCOPE:-}" ]; then
+        echo "==> also includes the pinned Steam Machine compositor and its notices"
+    fi
 fi
 if [ "${published:-}" = "$agent_ver_preview" ]; then
     echo "==> NOTE: that is the SAME version — this run would republish identical-version assets."
@@ -107,7 +113,7 @@ files+=(Couchside-Virtual-Controller.tar.gz)
 # Sign only the helpers and catalog. The package and corresponding source
 # stay on the download origin. Refuse a live release until both are verified.
 if [ -n "${COUCHSIDE_PORTAL_ASSETS:-}" ]; then
-    for f in portal_addon.py portal_shortcut.py portal_display.py; do
+    for f in portal_addon.py portal_shortcut.py portal_display.py portal_startup.py; do
         [ -f "$agent/$f" ] && [ ! -L "$agent/$f" ] || { echo "error: invalid agent/$f" >&2; exit 2; }
         cp "$agent/$f" "$tmp/$f"
         python3 -I -m py_compile "$tmp/$f"
@@ -120,7 +126,15 @@ if [ -n "${COUCHSIDE_PORTAL_ASSETS:-}" ]; then
     release_pubkeys "$root/install.sh" > "$tmp/installer-keys"
     PORTAL_OPENSSL="$ossl" python3 -IBS "$here/verify-portal-release.py" \
         "$COUCHSIDE_PORTAL_ASSETS" "$tmp" "${verify_flags[@]}"
-    files+=(portal_addon.py portal_shortcut.py portal_display.py portal-release.json)
+    files+=(portal_addon.py portal_shortcut.py portal_display.py portal_startup.py portal-release.json)
+    if [ -n "${COUCHSIDE_PORTAL_GAMESCOPE:-}" ]; then
+        python3 -IBS "$here/stage-portal-gamescope.py" \
+            "$COUCHSIDE_PORTAL_GAMESCOPE" "$tmp" "${verify_flags[@]}"
+        files+=(portal-gamescope PORTAL-GAMESCOPE-NOTICE.txt)
+    fi
+elif [ -n "${COUCHSIDE_PORTAL_GAMESCOPE:-}" ]; then
+    echo "The optional Gamescope component requires COUCHSIDE_PORTAL_ASSETS." >&2
+    exit 2
 elif [[ "$tag" == agent-v* || "$tag" == v[0-9]* ]]; then
     echo "Set COUCHSIDE_PORTAL_ASSETS to a verified portable release directory." >&2
     exit 2
@@ -290,6 +304,10 @@ if [ -n "${COUCHSIDE_STAGE_DIR:-}" ]; then
     for f in "${files[@]}" SHA256SUMS SHA256SUMS.sig notes.md; do
         cp "$tmp/$f" "$COUCHSIDE_STAGE_DIR/$f"
     done
+    if [ -n "${COUCHSIDE_PORTAL_GAMESCOPE:-}" ]; then
+        mkdir -m 0700 "$COUCHSIDE_STAGE_DIR/source"
+        cp "$tmp/source/Couchside-Portal-Gamescope-source.tar" "$COUCHSIDE_STAGE_DIR/source/"
+    fi
     echo "Signed staging complete. Nothing uploaded."
     exit 0
 fi

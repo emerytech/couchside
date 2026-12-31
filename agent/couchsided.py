@@ -31728,7 +31728,8 @@ def _portal_command(action):
     """Only the packaged Python helper adjacent to this agent, never a URL,
     executable, path, command line or environment value from the request.
     """
-    if action not in ("status", "enable", "disable") or not sys.platform.startswith("linux"):
+    if (action not in ("status", "enable", "disable", "startup-enable", "startup-disable")
+            or not sys.platform.startswith("linux")):
         raise ValueError("Portal is unavailable on this computer.")
     directory = os.path.dirname(os.path.realpath(__file__))
     helper = os.path.join(directory, "portal_addon.py")
@@ -31748,6 +31749,11 @@ def _portal_command(action):
     return _portal_fields(data)
 
 
+def _portal_startup_host(data):
+    return (data["supported"] and data["role"] == "host" and data["installed"]
+            and data["enabled"] and data.get("headless", False) is False)
+
+
 def _portal_fields(data):
     flags = ("supported", "installed", "enabled", "available", "busy", "update_available")
     if (not isinstance(data, dict) or any(type(data.get(k)) is not bool for k in flags)
@@ -31759,6 +31765,12 @@ def _portal_fields(data):
         for key in ("headless", "controller_only"):
             if data.get(key) is True:
                 result[key] = True
+        if "headless" in data and type(data["headless"]) is not bool:
+            raise ValueError("Invalid Portal display status.")
+        if _portal_startup_host(data) and "streaming_startup" in data:
+            if data["streaming_startup"] not in ("off", "pending", "ready", "fallback", "incompatible"):
+                raise ValueError("Invalid Portal startup status.")
+            result["streaming_startup"] = data["streaming_startup"]
     return result
 
 
@@ -31805,6 +31817,8 @@ def _addon_public(snapshot):
                   attempts_remaining=req["attempts"] if req else _ADDON_ATTEMPTS,
                   expires_in=max(0, int(req["deadline"] - now + .999)) if paused else 0,
                   retry_after=max(0, int(req["created"] + _ADDON_COOLDOWN - now + .999)) if req else 0)
+    if (paused or state == "installing") and "startup" in req:
+        result["requested_startup"] = req["startup"]
     if snapshot.get("headless"):
         window = _HEADLESS_CHALLENGE
         result["setup_ready"] = bool(window and not window["done"] and window["attempts"] > 0
@@ -31826,10 +31840,16 @@ def addon_status(mock=False):
         return _addon_public(snapshot)
 
 
-def _addon_check(snapshot, enabled, *, local_screen=False):
+def _addon_check(snapshot, enabled, *, local_screen=False, startup=None):
     if local_screen and snapshot.get("headless"):
         return "Use headless setup on this host."
-    if not snapshot["supported"] or snapshot["busy"] or (enabled and not snapshot["available"]):
+    if startup is not None:
+        allowed = ("off", "fallback") if startup else ("pending", "ready", "fallback", "incompatible")
+        if (not local_screen or not enabled or not _portal_startup_host(snapshot)
+                or snapshot.get("streaming_startup") not in allowed):
+            return "Streaming startup cannot be changed on this computer right now."
+    if (not snapshot["supported"] or snapshot["busy"]
+            or (enabled and startup is not False and not snapshot["available"])):
         return snapshot["detail"] or "Portal is unavailable right now."
     return None
 
@@ -31843,18 +31863,20 @@ def _addon_existing():
     return None
 
 
-def addon_request(addon_id, enabled, port, source, mock=False):
+def addon_request(addon_id, enabled, port, source, mock=False, *, startup=None):
     global _ADDON_REQUEST
     if addon_id != "portal":
         return {"error": "Unknown add-on."}, 404
     if type(enabled) is not bool:
         return {"error": "Enabled must be a boolean."}, 400
+    if startup is not None and (type(startup) is not bool or not enabled):
+        return {"error": "Invalid Portal startup request."}, 400
     with _ADDON_LOCK:
         existing = _addon_existing()
         if existing:
             return existing
     snapshot = _portal_snapshot(mock)
-    error = _addon_check(snapshot, enabled, local_screen=True)
+    error = _addon_check(snapshot, enabled, local_screen=True, startup=startup)
     if error:
         return {"error": error}, 409
     with _ADDON_CONDITION:
@@ -31866,6 +31888,8 @@ def addon_request(addon_id, enabled, port, source, mock=False):
                "source": source, "snapshot": snapshot, "failure": "Could not pause all remote sessions.",
                "state": "preparing", "attempts": _ADDON_ATTEMPTS,
                "created": now, "deadline": now + _ADDON_TTL}
+        if startup is not None:
+            req["startup"] = startup
         _ADDON_REQUEST = req
         timer = threading.Timer(_ADDON_TTL, _addon_expire)
         timer.daemon = True
@@ -31890,7 +31914,7 @@ def addon_request(addon_id, enabled, port, source, mock=False):
         _addon_expire()
         if req["state"] != "preparing":
             return {"error": "Confirmation could not start. Remote access has resumed."}, 409
-        error = _addon_check(snapshot, enabled, local_screen=True)
+        error = _addon_check(snapshot, enabled, local_screen=True, startup=startup)
         if error:
             req.update(state="failed", failure=error)
             return {"error": error}, 409
@@ -31924,9 +31948,19 @@ def _addon_apply(req, mock):
                               _headless_grant(req["source"]) != req["grant"])):
             failure = "Headless approval expired."
             return
-        error = _addon_check(snapshot, req["enabled"], local_screen="grant" not in req)
+        startup = req.get("startup")
+        error = _addon_check(snapshot, req["enabled"], local_screen="grant" not in req, startup=startup)
         if error:
             failure = error
+            return
+        if startup is not None:
+            failure = "Could not confirm the streaming startup change. Check Portal on this computer."
+            if mock:
+                return
+            snapshot = _portal_command("startup-enable" if startup else "startup-disable")
+            if (_portal_startup_host(snapshot) and
+                    snapshot.get("streaming_startup", "off") in (("pending", "ready") if startup else ("off",))):
+                failure = None
             return
         if mock:
             _ADDON_MOCK_ENABLED = req["enabled"]
@@ -31976,9 +32010,18 @@ def render_addon_confirmation():
         _addon_expire()
         pending = _ADDON_REQUEST and _ADDON_REQUEST["state"] == "pending"
         verb = "Install or update" if pending and _ADDON_REQUEST["enabled"] else "Disable"
+        startup = _ADDON_REQUEST.get("startup") if pending else None
         nonce = _ADDON_REQUEST["nonce"] if pending else ""
         pin = _ADDON_REQUEST["pin"] if pending else "------"
         request_id = _ADDON_REQUEST["created"] if _ADDON_REQUEST else 0
+    heading = (verb if pending else "Manage") + " Couchside Portal?"
+    instructions = "Portal lets paired devices stream games and use handheld controls. Stable Wi-Fi is off by default."
+    if startup is not None:
+        heading = "Turn %s Portal streaming at startup?" % ("on" if startup else "off")
+        instructions = (("On future boots, compatible Gaming Mode sessions will use a checked local copy of "
+                         "Gamescope in place of the stock version.") if startup else
+                        "On future boots, Gaming Mode will use stock Gamescope. Portal stays enabled.")
+        instructions += " No automatic reboot. Pairings and sharing permissions stay the same."
     # No token or client text is embedded. PIN appears only behind the existing
     # loopback + Host gates, once remote handlers are quiescent.
     return """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -31988,8 +32031,8 @@ main{max-width:760px;margin:auto;background:#1b2130;padding:24px;border-radius:2
 h1{font-size:32px;margin:16px 0}p{margin:12px 0;line-height:1.35;color:#c8d0df}button{font:inherit;border:0;border-radius:14px;padding:18px 28px;cursor:pointer;background:#343e52;color:white}
 button:focus{outline:4px solid white;outline-offset:4px}.pin{font:700 56px monospace;letter-spacing:12px;color:#8fb4ff}
 </style></head><body><main><small>COUCHSIDE · COMPUTER APPROVAL</small>
-<h1 id="heading">%(verb)s Couchside Portal?</h1><p>Optional · Beta</p>
-<p id="instructions">Enter this PIN in your paired Couchside app to confirm. Portal lets paired devices stream games and use handheld controls. Stable Wi-Fi is off by default.</p>
+<h1 id="heading">%(heading)s</h1><p>Optional · Beta</p>
+<p id="instructions">Enter this PIN in your paired Couchside app to confirm. %(instructions)s</p>
 <div class="pin" id="pin">%(pin)s</div>
 <p id="status">Remote viewing and input are paused. They resume automatically when this request ends or expires.</p>
 <button id="decline" autofocus onclick="decline()">Decline</button>
@@ -32001,7 +32044,7 @@ async function refresh(){try{const r=await fetch('/api/addons/local-status');con
  if(d.state==='pending' && d.request_id!==requestId){location.reload();return;}
  if(d.state!=='pending'){
  ended(d.state==='installing'?'PIN accepted. Check the app for progress.':d.state==='approved'?'Change saved. Remote access has resumed.':'Confirmation ended. Check the app for details.');
- document.getElementById('heading').textContent=d.state==='installing'?'PIN accepted':d.state==='approved'?(d.enabled?'Couchside Portal enabled':'Couchside Portal disabled'):'Confirmation ended';
+ document.getElementById('heading').textContent=d.state==='installing'?'PIN accepted':d.state==='approved'?'Portal settings saved':'Confirmation ended';
  document.getElementById('pin').hidden=true;document.getElementById('decline').hidden=true;
  document.getElementById('instructions').textContent='Press B (Back) to return to Steam, or close this browser window.';
  if(!finished){finished=true;setTimeout(()=>{window.close();},1200);}
@@ -32010,7 +32053,8 @@ async function refresh(){try{const r=await fetch('/api/addons/local-status');con
  catch(e){ended('Connection lost. This PIN is no longer displayed. The computer restores remote access automatically at expiry.');}}
 window.addEventListener('pagehide',()=>ended('Confirmation ended.'));
 refresh();setInterval(refresh,300);
-</script></body></html>""" % {"verb": verb if pending else "Manage", "nonce": nonce, "pin": pin, "request_id": request_id}
+</script></body></html>""" % {"heading": heading, "instructions": instructions, "nonce": nonce,
+                             "pin": pin, "request_id": request_id}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -32290,6 +32334,12 @@ class Handler(BaseHTTPRequestHandler):
         def send(code, data):
             self._send(code, data, started, extra_headers={"Cache-Control": "no-store"})
 
+        def unique_fields(pairs):
+            data = dict(pairs)
+            if len(data) != len(pairs):
+                raise ValueError
+            return data
+
         local = path in ("/addons/confirm", "/api/addons/confirm", "/api/addons/local-status")
         if local:
             if not self._is_loopback() or not self._host_header_is_local():
@@ -32329,12 +32379,17 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 256:
                 raise ValueError
             raw = self.rfile.read(length)
-            body = json.loads(raw.decode("utf-8"))
+            body = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
             fields = {"/api/addons/confirm": {"nonce", "approve"},
                       "/api/addons/request": {"id", "enabled"},
                       "/api/addons/verify": {"id", "pin"}}
-            if (len(raw) != length or not isinstance(body, dict)
-                    or (path != "/api/addons/headless" and set(body) != fields[path])):
+            if len(raw) != length or not isinstance(body, dict):
+                raise ValueError
+            if path == "/api/addons/request" and "startup" in body:
+                if type(body["startup"]) is not bool:
+                    raise ValueError
+                fields[path].add("startup")
+            if path != "/api/addons/headless" and set(body) != fields[path]:
                 raise ValueError
         except (ValueError, RecursionError):
             send(400, {"error": "Invalid add-on request."})
@@ -32350,7 +32405,7 @@ class Handler(BaseHTTPRequestHandler):
             result, code = {"error": "Unknown add-on."}, 404
         elif path == "/api/addons/request":
             result, code = addon_request(body["id"], body["enabled"], self.port,
-                                         self.client_address[0], self.mock)
+                                         self.client_address[0], self.mock, startup=body.get("startup"))
         else:
             result, code = addon_verify(body["pin"], self.client_address[0], self.mock)
         send(code, result)

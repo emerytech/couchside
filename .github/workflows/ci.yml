@@ -1237,7 +1237,7 @@ jobs:
           (cd tests && python3 -B -m unittest \
             test_addon_confirmation.py test_portal_addon_install.py test_portal_app_install.py \
             test_portal_display.py test_portal_headless.py test_portal_installer_assets.py \
-            test_portal_portable_install.py test_portal_shortcut.py test_portal_release.py)
+            test_portal_portable_install.py test_portal_shortcut.py test_portal_release.py test_portal_startup.py)
           node --experimental-strip-types --test app/lib/__tests__/{portalAddon,portalHeadless,basicRemote}.test.ts
       # The ONLY automated check the drag-stroke geometry can have. React Native
       # Web emits mouse events, never touch events, so onTouchMove never fires

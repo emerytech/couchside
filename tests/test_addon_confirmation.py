@@ -2,6 +2,7 @@
 """Local PIN consent, remote privacy barrier, bounded recovery. No real grants."""
 import importlib.util
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ import threading
 import time
 import unittest
 from http.server import ThreadingHTTPServer
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SPEC = importlib.util.spec_from_file_location('addon_agent', Path(__file__).resolve().parents[1]/'agent/couchsided.py')
 cs = importlib.util.module_from_spec(SPEC)
@@ -149,6 +150,151 @@ class ConsentTests(unittest.TestCase):
         self.wait_for('approved')
         self.assertFalse(self.enabled)
 
+    def startup_host(self, **fields):
+        host = dict(cs._portal_snapshot(True), role='host', enabled=True, installed=True,
+                    streaming_startup='off', controller_only=True)
+        host.update(fields)
+        self.run_helper.side_effect = lambda action: cs._portal_fields(host)
+        return host
+
+    def addon_body(self, body, endpoint='request', secure=True):
+        # Exercise the handler's bounded JSON parser without a socket or installer.
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+        h = object.__new__(cs.Handler)
+        h.mock, h.port, h.client_address = False, 8787, ('phone', 5000)
+        h.connection = Mock(spec=ssl.SSLSocket) if secure else object()
+        h.headers = http.client.HTTPMessage()
+        h.headers['Content-Length'] = str(len(raw))
+        h.rfile, h._send = io.BytesIO(raw), Mock()
+        h._addon_api('/api/addons/' + endpoint, time.monotonic())
+        h._send.assert_called_once()
+        return h._send.call_args.args[:2]
+
+    def test_startup_strict_request_and_verify_fields(self):
+        valid = dict(id='portal', enabled=True, startup=True)
+        self.assertEqual(self.addon_body(valid, secure=False)[0], 403)
+        self.assertEqual(self.addon_body(dict(valid, id='other'))[0], 404)
+        for body in (dict(valid, enabled=False), dict(valid, enabled=1), dict(valid, action='enable'),
+                     dict(id='portal', startup=True), dict(valid, startup=None), dict(valid, startup='false'),
+                     dict(valid, startup=0), dict(valid, startup=[]),
+                     b'{"id":"portal","enabled":true,"startup":true,"startup":false}'):
+            self.assertEqual(self.addon_body(body)[0], 400, body)
+        self.assertEqual(self.addon_body(dict(id='portal', pin='000001', startup=True), 'verify')[0], 400)
+        self.run_helper.assert_not_called()
+        self.shown.assert_not_called()
+
+    def test_startup_requires_eligible_host_and_explicit_state(self):
+        host = self.startup_host()
+        for changes in (dict(supported=False), dict(installed=False), dict(enabled=False),
+                        dict(headless=True), dict(role='handheld')):
+            with patch.dict(host, changes):
+                self.assertNotIn('streaming_startup', cs.addon_status())
+                self.assertEqual(cs.addon_request('portal', True, 8787, 'phone', startup=True)[1], 409)
+        for state in ('off', 'pending', 'ready', 'fallback', 'incompatible'):
+            with patch.dict(host, streaming_startup=state):
+                self.assertEqual(cs.addon_status()['streaming_startup'], state)
+                for startup in (True, False):
+                    allowed = state in (('off', 'fallback') if startup else
+                                        ('pending', 'ready', 'fallback', 'incompatible'))
+                    self.assertEqual(cs._addon_check(host, True, local_screen=True, startup=startup) is None,
+                                     allowed, (state, startup))
+                    self.assertIsNotNone(cs._addon_check(host, True, startup=startup))
+        for state in (None, True, 'unknown', ['off']):
+            with self.assertRaises(ValueError):
+                cs._portal_fields(dict(host, streaming_startup=state))
+        del host['streaming_startup']
+        for startup in (True, False):
+            self.assertEqual(cs.addon_request('portal', True, 8787, 'phone', startup=startup)[1], 409)
+        self.shown.assert_not_called()
+
+    def test_startup_pin_bound_to_action_and_source(self):
+        host = self.startup_host()
+        actions = []
+        def apply(action):
+            if action != 'status':
+                actions.append(action)
+                host['streaming_startup'] = {'startup-enable': 'pending', 'startup-disable': 'off'}[action]
+            return cs._portal_fields(host)
+        self.run_helper.side_effect = apply
+        for startup, expected in ((True, 'pending'), (False, 'off')):
+            host['available'] = startup  # Unavailable install media must not trap an enabled user.
+            code, public = self.addon_body(dict(id='portal', enabled=True, startup=startup))
+            self.assertEqual(code, 202)
+            self.assertTrue(public['requested_enabled'] and public['remote_paused'])
+            self.assertIs(public['requested_startup'], startup)
+            self.assertIs(cs.addon_status()['requested_startup'], startup)
+            pin = cs._ADDON_REQUEST['pin']
+            self.assertNotIn('pin', public)
+            self.assertNotIn('nonce', public)
+            page = cs.render_addon_confirmation()
+            for phrase in (pin, 'future boots', 'stock', 'No automatic reboot', 'sharing permissions',
+                           'checked local copy' if startup else 'Portal stays enabled'):
+                self.assertIn(phrase, page)
+            self.assertEqual(cs.addon_verify(pin, 'other')[1], 403)
+            wrong = '000001' if pin != '000001' else '000002'
+            self.assertEqual(cs.addon_verify(wrong, 'phone')[1], 403)
+            self.assertEqual(cs.addon_status()['attempts_remaining'], 4)
+            self.assertEqual(cs.addon_request('portal', False, 8787, 'phone')[1], 409)
+            self.assertNotEqual(host['streaming_startup'], expected)
+            code, applying = self.addon_body(dict(id='portal', pin=pin), 'verify')
+            self.assertEqual(code, 202)
+            self.assertIs(applying['requested_startup'], startup)
+            self.assertEqual(cs.addon_verify(pin, 'phone')[1], 409)
+            self.wait_for('approved')
+            status = cs.addon_status()
+            self.assertTrue(status['enabled'])
+            self.assertEqual(status['streaming_startup'], expected)
+            self.assertNotIn('requested_startup', status)
+        self.assertEqual(actions, ['startup-enable', 'startup-disable'])
+
+    def test_startup_rechecks_eligibility_after_drain_and_pin(self):
+        host = self.startup_host()
+        def request():
+            return cs.addon_request('portal', True, 8787, 'phone', startup=True)[1]
+        for field in (dict(busy=True), dict(available=False)):
+            with patch.dict(host, field):
+                self.assertEqual(request(), 409)
+        with patch.object(cs, '_drain_remote_sockets', side_effect=lambda _: host.update(busy=True)):
+            self.assertEqual(request(), 409)
+        self.shown.assert_not_called()
+        host['busy'] = False
+        for changes in (dict(busy=True), dict(available=False), dict(headless=True),
+                        dict(enabled=False), dict(streaming_startup='incompatible'), {}):
+            self.assertEqual(request(), 202)
+            with patch.dict(host, changes):
+                if not changes:
+                    del host['streaming_startup']
+                self.assertEqual(cs.addon_verify(cs._ADDON_REQUEST['pin'], 'phone')[1], 202)
+                self.wait_for('failed')
+                self.assertFalse(cs.addon_paused())
+        self.assertTrue(all(c.args == ('status',) for c in self.run_helper.call_args_list))
+
+    def test_startup_requires_confirmed_result_and_preserves_legacy_action(self):
+        host = self.startup_host()
+        for startup, result, expected in ((True, 'ready', 'approved'), (True, None, 'failed'),
+                                          (True, 'fallback', 'failed'), (False, 'ready', 'failed'),
+                                          (False, None, 'approved')):
+            host['streaming_startup'] = 'fallback'
+            def helper(action):
+                data = dict(host)
+                if action != 'status':
+                    if result is None:
+                        del data['streaming_startup']
+                    else:
+                        data['streaming_startup'] = result
+                return cs._portal_fields(data)
+            self.run_helper.side_effect = helper
+            self.assertEqual(cs.addon_request('portal', True, 8787, 'phone', startup=startup)[1], 202)
+            self.assertEqual(cs.addon_verify(cs._ADDON_REQUEST['pin'], 'phone')[1], 202)
+            self.wait_for(expected)
+        self.run_helper.side_effect = lambda action: cs._portal_fields(host)
+        code, legacy = self.addon_body(dict(id='portal', enabled=True))
+        self.assertEqual(code, 202)
+        self.assertNotIn('requested_startup', legacy)
+        self.assertEqual(cs.addon_verify(cs._ADDON_REQUEST['pin'], 'phone')[1], 202)
+        self.wait_for('approved')
+        self.assertEqual(self.run_helper.call_args.args, ('enable',))
+
     def test_game_stream_or_other_pin_blocks(self):
         self.preflight.stop()
         with patch.multiple(cs, _running_game=lambda: None, pair_pin_active=lambda: None,
@@ -186,8 +332,9 @@ class ConsentTests(unittest.TestCase):
                 helper.unlink()
                 helper.write_text('')
                 helper.chmod(0o600)
-                with self.assertRaises(ValueError):
-                    cs._portal_command('unexpected')
+                for action in ('unexpected', 'startup', 'startup-enable --now', 'startup-reboot'):
+                    with self.assertRaises(ValueError):
+                        cs._portal_command(action)
                 run.assert_not_called()
                 run.return_value.returncode = 0
                 payload = dict(self.helper_run('status'), injected='never expose')
@@ -195,6 +342,9 @@ class ConsentTests(unittest.TestCase):
                 self.assertNotIn('injected', cs._portal_command('status'))
                 self.assertEqual(run.call_args.args[0], ['/usr/bin/python3', '-IB', str(helper.resolve()), 'status'])
                 self.assertEqual(run.call_args.kwargs['timeout'], 5)
+                for action in ('startup-enable', 'startup-disable'):
+                    cs._portal_command(action)
+                    self.assertEqual(run.call_args.args[0], ['/usr/bin/python3', '-IB', str(helper.resolve()), action])
 
     def test_failed_write_resumes(self):
         pin = self.start()

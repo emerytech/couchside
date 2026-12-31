@@ -261,6 +261,36 @@ def get_package():
         tmp.unlink(missing_ok=True)
 
 
+def startup(action):
+    helper = private(BASE / "portal_startup.py")
+    return run("/usr/bin/python3", "-IB", str(helper), action).stdout.decode("ascii").strip()
+
+
+def host_enabled():
+    try:
+        return (service("is-enabled", check=False) and
+                private(UNIT).read_bytes() == private(LIVE / SERVICE).read_bytes() and
+                any((LIVE / name / "paired").is_file() for name in ("deck", "deck-oled")))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def startup_status(result):
+    if not result["enabled"]:
+        return
+    try:
+        value = startup("status")
+        if value in ("off", "pending", "ready", "fallback", "incompatible"):
+            if result["update_available"] or not host_enabled():
+                if value == "off":
+                    return
+                value = "incompatible"
+            result["streaming_startup"] = value
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Older packages have no startup helper. Never block controller use.
+        pass
+
+
 def status():
     result = dict(supported=False, installed=False, enabled=False, available=False,
                   busy=False, update_available=False, role="", version="",
@@ -315,8 +345,10 @@ def status():
         if display and not display["ready"]:
             result.update(busy=True, available=False, update_available=False, detail=display["detail"])
             return result
-    if portable() and hardware == ("VALVE", "FREMONT") and not compatible_compositor():
-        result["controller_only"] = True
+    if portable() and hardware == ("VALVE", "FREMONT"):
+        startup_status(result)
+        if not compatible_compositor():
+            result["controller_only"] = True
     if result["busy"]:
         result["detail"] = "Close Portal and wait for any stream to finish."
     elif portable() and hardware == BAZZITE and not display and not gaming_mode():
@@ -346,7 +378,7 @@ def status():
     if portable() and result["role"] == "host" and not result["busy"] and result["available"]:
         if hardware == BAZZITE and not display:
             result["detail"] += " Bazzite NVIDIA hosting requires Gaming Mode."
-        elif result.get("controller_only"):
+        elif result.get("controller_only") and "streaming_startup" not in result:
             result["detail"] += " Controller only. Steam Machine video needs a compatible Gamescope capture build."
     return result
 
@@ -569,6 +601,11 @@ def change(stage):
             previous = b"restore-host" if enabled or active else b"off"
             put(DISABLED, b"restore-autostart" if bazzite and enabled else previous)
             reload_unit(False, False)
+            if portable() and model() == ("VALVE", "FREMONT"):
+                if os.path.lexists(BASE / "portal_startup.py"):
+                    startup("disable")
+                else:
+                    require(not os.path.lexists(ROOT / "streaming-startup.json"))
             return
         restore_identity(stage)
         if bazzite:
@@ -641,6 +678,20 @@ def apply(action):
         ROOT.mkdir(mode=0o700, exist_ok=True)
         require(stat.S_IMODE(private(ROOT, True).stat().st_mode) == 0o700)
         UNIT.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if action in ("startup-enable", "startup-disable"):
+        enable = action == "startup-enable"
+        allowed = ("off", "fallback") if enable else ("pending", "ready", "fallback", "incompatible")
+        require(portable() and model() == ("VALVE", "FREMONT") and snapshot["enabled"]
+                and snapshot.get("streaming_startup") in allowed)
+        with lock(ROOT / "addon.lock"), lock(LIVE / "launcher.lock"):
+            private(LIVE, True)
+            require(not os.path.lexists(DISABLED) and idle())
+            if enable:
+                verify_payload(LIVE)
+                # Never turn on a host receiver the owner has disabled.
+                require(host_enabled())
+            startup("enable" if enable else "disable")
+        return status()
     with lock(ROOT / "addon.lock"), tempfile.TemporaryDirectory(dir=ROOT) as folder:
         stage = Path(folder) / "next"
         if action == "enable":
@@ -674,7 +725,8 @@ if __name__ == "__main__":
             PINNED = release()
         if len(sys.argv) == 4 and sys.argv[1] == "host-headless":
             start_headless(sys.argv[2], sys.argv[3])
-        require(len(sys.argv) == 2 and sys.argv[1] in ("status", "enable", "disable"))
+        require(len(sys.argv) == 2 and sys.argv[1] in ("status", "enable", "disable",
+                                                          "startup-enable", "startup-disable"))
         print(json.dumps(status() if sys.argv[1] == "status" else apply(sys.argv[1])))
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.SubprocessError):
         print(json.dumps({"error": "Portal could not finish. Check the package and close any active session."}))
