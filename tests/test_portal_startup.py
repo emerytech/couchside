@@ -446,6 +446,23 @@ class StartupTests(unittest.TestCase):
         startup.disable()
         self.assertFalse(startup.hooks())
 
+    def test_catalog_before_phone_update_does_not_consume_launch_attempt(self):
+        startup.enable()
+        catalog = startup.AGENT / "portal-release.json"
+        approved = catalog.read_bytes()
+        catalog.write_text(json.dumps(dict(portable=True, manifest=digest(b"new release"))))
+        self.boot.return_value = SECOND
+        before = startup.state()
+        with self.assertRaisesRegex(RuntimeError, "Portal update required"):
+            startup.prepare()
+        self.assertEqual(startup.state(), before)
+        self.assertFalse(startup.DROP.exists() or startup.TICKET.exists())
+        catalog.write_bytes(approved)
+        self.boot.return_value = THIRD
+        startup.prepare()
+        self.assertEqual(startup.state(), {"boot": THIRD, "phase": "trying"})
+        self.assertTrue(startup.TICKET.exists())
+
     def test_modified_probe_cannot_authorize_startup(self):
         startup.enable()
         self.boot.return_value = SECOND

@@ -357,11 +357,12 @@ def prepare():
     props = preflight()
     require(props["MainPID"] == "0" and props["ActiveState"] == "inactive" and
             not os.path.lexists(DROP) and not os.path.lexists(TICKET), "Already running")
-    # Write and sync the failed-until-proven-healthy record before changing
-    # anything in the user manager. /run is discarded on a cold restart.
-    save("trying")
     require(BINARY.exists(), "Missing component")
+    # An agent update can arrive before the owner approves the matching
+    # Portal package. A stock boot in that gap isn't a failed launch.
     portal()
+    # Arm fallback before the first change to the user manager.
+    save("trying")
     for path in (RUN / "systemd", RUN / "systemd/user", DROP.parent):
         path.mkdir(mode=0o700, exist_ok=True)
         directory(path)

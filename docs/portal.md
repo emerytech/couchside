@@ -26,7 +26,7 @@ On a supported Bazzite host, tap **Show game on handheld** to stream a running g
 
 ## Steam Machine streaming at startup
 
-This optional setting appears on compatible Steam Machines after you pair a handheld and turn on **Host**. The test build uses a separate copy of Gamescope for Gaming Mode. Your SteamOS files stay in place. Allow at least 2 GB of free space.
+Use Couchside 2.9.93 or newer, Linux service 2.9.153 or newer and Portal beta.38 or newer. This optional setting appears on compatible Steam Machines after you pair a handheld and turn on **Host**. The test build uses a separate copy of Gamescope for Gaming Mode. Your SteamOS files stay in place. Allow at least 2 GB of free space.
 
 1. Close games and disconnect Portal. In Couchside on your phone, select the Steam Machine and open **Setup → Prefs → General → Couchside Portal**.
 2. Tap **Turn on streaming at startup** and enter the PIN shown on the TV into your phone. Save any work, then restart the host once when convenient. The setting itself never restarts your computer.
@@ -60,4 +60,4 @@ This preview supports one paired handheld per model on each host. It will not si
 
 ## Source and licenses
 
-[Download the matching Portal beta.37 source, build instructions and license notices](https://downloads.couchside.tv/portal/0.1.0-beta.37/Couchside-Portal-source.tar.gz) for free. The Portal screen also links to this download. For a different installed version, use the source link in its `PORTAL-NOTICE.txt`. The app and Linux service can update independently of the optional add-on.
+The Portal screen links to the source, build instructions and license notices for your installed version. You can also use the link in `PORTAL-NOTICE.txt` or download the source for [beta.38](https://downloads.couchside.tv/portal/0.1.0-beta.38/Couchside-Portal-source.tar.gz) or [beta.37](https://downloads.couchside.tv/portal/0.1.0-beta.37/Couchside-Portal-source.tar.gz) for free. The app and Linux service can update independently of the optional add-on.

@@ -119,7 +119,22 @@ export function portalApprovalTitle(p: PortalStatus) {
   return portalAction(p, !!p.requested_enabled) + ' Portal?';
 }
 
+// Only the beta number comes from the paired device. Keep the origin and archive name fixed.
+export function portalSource(p?: Pick<PortalStatus, 'installed' | 'version'> | null) {
+  const match = p?.installed && typeof p.version === 'string'
+    ? /^0\.1\.0-beta\.([1-9][0-9]*)$/.exec(p.version) : null;
+  const installed = Number(match?.[1]);
+  const beta = Number.isSafeInteger(installed) && installed >= 37 ? installed : 38;
+  return {
+    url: `https://downloads.couchside.tv/portal/0.1.0-beta.${beta}/Couchside-Portal-source.tar.gz`,
+    label: `Portal beta.${beta} source and licenses`,
+  };
+}
+
 export function portalDescription(p: PortalStatus) {
+  if (p.update_available && p.streaming_startup) {
+    return 'Update Portal to verify streaming at startup. Your handhelds will stay paired.';
+  }
   switch (p.streaming_startup) {
     case 'off': return 'Use your handheld as a controller. Turn on streaming to play on its screen after your next restart.';
     case 'pending': return 'Streaming needs one restart. If you’ve already restarted, wait a minute and refresh here. Once ready, choose Remote → Steam Machine on your paired handheld.';

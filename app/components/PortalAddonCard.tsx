@@ -10,7 +10,7 @@ import { connFromBox, pairingKey } from '@/lib/boxConn';
 import { hapticLight, hapticWarning } from '@/lib/haptics';
 import {
   canManagePortal, canManagePortalStartup, canVerifyPortal, portalAction, portalApprovalTitle,
-  portalDescription, portalInProgress, portalMessage, portalStatus,
+  portalDescription, portalInProgress, portalMessage, portalSource, portalStatus,
   type PortalCommand, type PortalStatus,
 } from '@/lib/portalAddon';
 import {
@@ -74,17 +74,18 @@ function PortalAccessNote() {
 }
 
 // Keep the corresponding source available even before pairing or when the host is offline.
-function PortalSourceLink() {
+function PortalSourceLink({ status }: { status?: PortalStatus | null }) {
   const t = useTheme();
   const s = useThemedStyles(styles);
+  const source = portalSource(status);
   const [failed, setFailed] = useState(false);
   return <>
     <Pressable accessibilityRole="link" style={[s.row, { minHeight: 44 }]} onPress={() => {
       setFailed(false);
-      void Linking.openURL('https://downloads.couchside.tv/portal/0.1.0-beta.37/Couchside-Portal-source.tar.gz')
+      void Linking.openURL(source.url)
         .catch(() => setFailed(true));
     }}>
-      <Text style={[s.body, { color: t.accent }]}>Portal beta.37 source and licenses</Text>
+      <Text style={[s.body, { color: t.accent }]}>{source.label}</Text>
     </Pressable>
     {failed && <Text accessibilityRole="alert" style={s.warn}>Could not open the source download in your browser.</Text>}
   </>;
@@ -564,7 +565,7 @@ function PortalDevice({ box }: { box: Box }) {
         </>}
       </>}
     </>}
-    {!pending && !screen && <PortalSourceLink />}
+    {!pending && !screen && <PortalSourceLink status={p} />}
     {demo && <Text style={s.small}>Preview only · No device changes{pending ? ' · Test PIN 246810' : ''}</Text>}
   </View>;
 }

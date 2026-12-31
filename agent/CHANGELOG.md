@@ -18,6 +18,12 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.153
+
+- **Stream from a supported Steam Machine with Portal beta.38.** In Couchside 2.9.93, open Setup → Prefs → General → Couchside Portal. After pairing a handheld and enabling Host, turn on streaming and restart the Steam Machine once.
+- The host checks streaming at startup and keeps your pairings and sharing choices. If the check fails, the next restart uses standard Gaming Mode. You can still use controller mode.
+- Portal stays optional. Video and audio start when you choose Show game on handheld.
+
 ## 2.9.152
 
 - **Couchside Portal is an optional beta.** In Couchside 2.9.92, open Setup → Add-ons on each supported device to install Portal. Approve the change on that device. Existing pairings and Virtual Controller stay in place.

@@ -4,7 +4,7 @@ import { pairingKey, patchBox } from '../boxConn.ts';
 import { controllerGate } from '../virtualController.ts';
 import {
   canManagePortal, canManagePortalStartup, canVerifyPortal, portalAction, portalApprovalTitle, portalDescription,
-  portalInProgress, portalMessage, portalRequest, portalStatus, portalSummary, type PortalCommand, type PortalStatus,
+  portalInProgress, portalMessage, portalRequest, portalSource, portalStatus, portalSummary, type PortalCommand, type PortalStatus,
 } from '../portalAddon.ts';
 
 const idle: PortalStatus = {
@@ -17,6 +17,39 @@ const active: PortalStatus = { ...idle, role: 'host', installed: true, enabled: 
 const pending: PortalStatus = {
   ...idle, state: 'pending', requested_enabled: true, remote_paused: true, expires_in: 120, retry_after: 150,
 };
+
+test('Portal source matches the installed public beta even when an update is offered', () => {
+  for (const beta of [37, 38, 39, 100]) {
+    const installed = { ...active, version: `0.1.0-beta.${beta}`, update_available: true };
+    assert.deepEqual(portalSource(installed), {
+      url: `https://downloads.couchside.tv/portal/0.1.0-beta.${beta}/Couchside-Portal-source.tar.gz`,
+      label: `Portal beta.${beta} source and licenses`,
+    });
+  }
+});
+
+test('offline, uninstalled, private and malformed versions use the trusted beta.38 archive', () => {
+  const fallback = {
+    url: 'https://downloads.couchside.tv/portal/0.1.0-beta.38/Couchside-Portal-source.tar.gz',
+    label: 'Portal beta.38 source and licenses',
+  };
+  assert.deepEqual(portalSource(), fallback);
+  assert.deepEqual(portalSource(null), fallback);
+  assert.deepEqual(portalSource({ ...idle, version: '0.1.0-beta.37' }), fallback);
+  for (const version of ['', '0.1.0-beta.36', '0.1.0-beta.039', '0.1.0-beta.39/../../other',
+    '0.1.0-beta.39?url=https://example.org', 'https://example.org/0.1.0-beta.39',
+    '0.1.0-beta.39\n', '0.1.0-beta.9007199254740993', '0.2.0-beta.39']) {
+    assert.deepEqual(portalSource({ ...active, version }), fallback);
+  }
+});
+
+test('a startup host with a pending update explains verification and pairing retention first', () => {
+  for (const streaming_startup of ['off', 'pending', 'ready', 'fallback', 'incompatible'] as const) {
+    const description = portalDescription({ ...active, streaming_startup, update_available: true });
+    assert.match(description, /Update Portal to verify streaming.*stay paired/);
+    assert.doesNotMatch(description, /blocks streaming/);
+  }
+});
 
 test('Portal requests always target one bundled add-on and preserve leading zeros', () => {
   assert.deepEqual(portalRequest(), { path: '/api/addons/portal' });
