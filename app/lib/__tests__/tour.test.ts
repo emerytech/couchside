@@ -552,6 +552,6 @@ test('the short tour explains the launch tap, session risk and replay path', () 
   const copy = (anchor: string) => TOUR_STEPS.find(step => step.anchor === anchor)!.body;
   assert.match(copy('launch.grid'), /cover.*details\. Tap Play/);
   assert.match(copy('actions.high'), /Restart Session.*closes.*unsaved work.*Ends your session/);
-  assert.match(copy('setup.tabs'), /Boxes.*Prefs.*Replay the feature tour/);
+  assert.match(copy('setup.tabs'), /Boxes.*Prefs → General.*Couchside Portal.*Replay the feature tour/);
   assert.ok(TOUR_STEPS.every(step => step.body.length <= 140));
 });

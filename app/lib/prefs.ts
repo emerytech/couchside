@@ -616,7 +616,8 @@ export function usePref<K extends keyof Prefs>(key: K): Prefs[K] {
   return useSyncExternalStore(
     subscribe,
     () => prefs[key],
-    () => prefs[key],
+    // Match the static web export during hydration, even if storage loaded first.
+    () => DEFAULTS[key],
   );
 }
 
