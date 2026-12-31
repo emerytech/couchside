@@ -140,7 +140,7 @@ export function portalDescription(p: PortalStatus) {
     case 'pending': return 'Streaming needs one restart. If you’ve already restarted, wait a minute and refresh here. Once ready, choose Remote → Steam Machine on your paired handheld.';
     case 'ready': return 'Streaming is ready. On your paired handheld, choose Remote → Steam Machine. To stream, press L3 + R3 and select “Show game on handheld”.';
     case 'fallback': return 'Portal couldn’t verify streaming. Your next restart will use the standard setup unless you retry.';
-    case 'incompatible': return 'This system version blocks streaming at startup. You can still use your handheld as a controller.';
+    case 'incompatible': return 'Streaming at startup is unavailable. Check that Host is on in Portal, then refresh here. If it’s already on, this system version may not support streaming. You can still use your handheld as a controller.';
   }
   if (p.controller_only && p.available && !p.update_available && canManagePortal(p, false)) {
     return 'Controller only. Stock Gamescope cannot stream video. If hosting is off, choose Host in Portal on your Steam Machine, then refresh here.';

@@ -179,7 +179,7 @@ test('only a capable Steam Machine offers streaming startup, with controls for i
     ['pending', false, true, /already restarted.*wait a minute and refresh.*Remote → Steam Machine.*paired handheld/],
     ['ready', false, true, /Streaming is ready.*paired handheld.*Remote → Steam Machine.*L3 \+ R3.*Show game on handheld/],
     ['fallback', true, true, /couldn’t verify streaming.*standard setup unless you retry/],
-    ['incompatible', false, true, /blocks streaming/],
+    ['incompatible', false, true, /Host is on in Portal.*refresh.*may not support streaming.*controller/],
   ] as const) {
     const host = { ...active, controller_only: streaming_startup !== 'ready', streaming_startup };
     assert.ok(portalStatus(host));
