@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canStartUpdate, manualUpdateHint, updateSummary } from '../agentUpdate.ts';
+import { canStartUpdate, manualUpdateHint, updateHighlight, updateSummary } from '../agentUpdate.ts';
 
 const win = { installed: '0.4.17-win', latest: '0.4.18-win', checked_at: 1, tag: null, notes: null,
   available: true, apply_enabled: true };
@@ -26,5 +26,24 @@ test('a Windows installer already in progress cannot be started again', () => {
     const pending = { ...win, apply_state: { state } };
     assert.equal(canStartUpdate(pending), false);
     assert.match(manualUpdateHint(pending), /Check the installer/);
+  }
+});
+
+test('the current Portal highlight is just the first sentence, without version-specific setup steps', () => {
+  const notes = '- **Couchside Portal is an optional beta.** In Couchside 2.9.92, open Setup → Add-ons.\n- Another change.';
+  assert.equal(updateHighlight(notes), 'Couchside Portal is an optional beta.');
+});
+
+test('headings, wrapped text, linked labels and version numbers stay readable in the preview', () => {
+  assert.equal(updateHighlight('## Mock update 2.9.9\r\n\r\n- A shiny new thing\r\n- A small fix'), 'A shiny new thing');
+  assert.equal(updateHighlight('- **Virtual Controller (Beta)** now detects\n  SteamOS and Bazzite separately. More.'),
+    'Virtual Controller (Beta) now detects SteamOS and Bazzite separately.');
+  assert.equal(updateHighlight('1. Try [Portal](https://example.org) in `2.9.93`! More.'), 'Try Portal in 2.9.93!');
+  assert.equal(updateHighlight('Wake from the couch\n\nMore details'), 'Wake from the couch');
+});
+
+test('no preview for missing notes, structural markup or a bare link', () => {
+  for (const notes of [null, undefined, '', '\n ## Changes\n', '---', 'https://example.org', '<!-- comment -->', '```sh\ncmd']) {
+    assert.equal(updateHighlight(notes), null);
   }
 });
