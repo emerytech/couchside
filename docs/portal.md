@@ -7,7 +7,7 @@ Use a handheld as a controller for your TV or switch to the game on its own scre
 - Couchside 2.9.92 or newer on iPhone or Android. Portal is free for everyone during beta. After beta, Portal will require Couchside Forever Unlock. If you already own it, Portal is included at no extra cost. On Basic, you can manage one paired box at a time.
 - Couchside Linux service 2.9.152 or newer on **both** devices. A standard install includes setup support. The optional package downloads separately after approval.
 - A Steam Deck OLED or Legion Go 2 running SteamOS as the handheld.
-- A Bazzite Deck NVIDIA host in Gaming Mode or the headless setup below. A stock Steam Machine supports controller mode only in this beta. This installer leaves your system compositor alone.
+- A Bazzite Deck NVIDIA host in Gaming Mode or the headless setup below. A stock Steam Machine supports controller mode. Selected test builds also offer [streaming at startup](#steam-machine-streaming-at-startup).
 - The primary desktop user (UID 1000), Steam signed in and a shared private IPv4 subnet. Use a home network you trust. Ethernet on the host is recommended. Weak signals, downloads, interference and Wi-Fi scanning can cause lag, stutters or audio gaps. Stable Wi-Fi is off by default.
 
 ## Install and pair
@@ -23,6 +23,18 @@ On your phone, find **Couchside Portal** under **Setup → Prefs → General**. 
 5. On the handheld choose **Remote** and select the host. Compare both groups of characters on both screens before entering the host's pairing PIN on the handheld. If they differ, cancel. Keep all codes private.
 
 On a supported Bazzite host, tap **Show game on handheld** to stream a running game, or choose a game in **Game Library**. To return to controller mode, click and release **L3 + R3** together, then choose **Play on Host**. The game keeps running. Open **Host vitals** to check performance while you play.
+
+## Steam Machine streaming at startup
+
+Use Couchside 2.9.93 or newer, Linux service 2.9.153 or newer and Portal beta.38 or newer. This optional setting appears on compatible Steam Machines after you pair a handheld and turn on **Host**. The test build uses a separate copy of Gamescope for Gaming Mode. Your SteamOS files stay in place. Allow at least 2 GB of free space.
+
+1. Close games and disconnect Portal. In Couchside on your phone, select the Steam Machine and open **Setup → Prefs → General → Couchside Portal**.
+2. Tap **Turn on streaming at startup** and enter the PIN shown on the TV into your phone. Save any work, then restart the host once when convenient. The setting itself never restarts your computer.
+3. After Steam Home loads, allow a minute for the startup checks. On a paired handheld choose **Remote → Steam Machine**, then **Show game on handheld**. Video and audio only start on request. Each handheld keeps its original sharing permission. A restart does not require another pairing PIN.
+
+If the setting is missing, check that hosting is on and both Portal and the Linux agent are up to date. The current test requires the matching optional component and a verified SteamOS Gamescope build. If a compatibility check fails, controller mode remains available. If the session fails verification, the next boot uses stock Gaming Mode unless you choose **Retry streaming at startup**. Check the host status before changing a pairing.
+
+**Turn off streaming at startup** restores stock Gaming Mode on the next restart and keeps the controller and saved pairings. Disabling Portal also removes its startup setting. In a local terminal, the same choices are available through `couchside portal startup-enable` and `couchside portal startup-disable`.
 
 ## A Bazzite host without a monitor
 
@@ -48,4 +60,4 @@ This preview supports one paired handheld per model on each host. It will not si
 
 ## Source and licenses
 
-[Download the matching Portal beta.37 source, build instructions and license notices](https://downloads.couchside.tv/portal/0.1.0-beta.37/Couchside-Portal-source.tar.gz) for free. The Portal screen also links to this download. For a different installed version, use the source link in its `PORTAL-NOTICE.txt`. The app and Linux service can update independently of the optional add-on.
+The Portal screen links to the source, build instructions and license notices for your installed version. You can also use the link in `PORTAL-NOTICE.txt` or download the source for [beta.38](https://downloads.couchside.tv/portal/0.1.0-beta.38/Couchside-Portal-source.tar.gz) or [beta.37](https://downloads.couchside.tv/portal/0.1.0-beta.37/Couchside-Portal-source.tar.gz) for free. The app and Linux service can update independently of the optional add-on.

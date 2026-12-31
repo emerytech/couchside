@@ -259,6 +259,53 @@ class PortableInstallTests(unittest.TestCase):
         self.model = ("VALVE", "GALILEO")
         self.assertNotIn("controller_only", addon.status())
 
+    def test_startup_is_independent_of_approval_and_disable_keeps_peers(self):
+        self.model = ("VALVE", "FREMONT")
+        addon.apply("enable")
+        addon.put(addon.BASE / "portal_startup.py", b"# fixture")
+        options = {"status": "off"}
+        def action(verb):
+            if verb != "status":
+                options["status"] = {"enable": "pending", "disable": "off"}[verb]
+            return options["status"]
+        with patch.object(addon, "startup", side_effect=action):
+            self.assertNotIn("streaming_startup", addon.status())
+            self.f.enabled = True
+            self.assertNotIn("streaming_startup", addon.status())
+            self.enroll("deck", "paired")
+            self.enroll("deck-oled", "paired")
+            before = self.snapshot()
+            self.assertEqual(addon.status()["streaming_startup"], "off")
+            self.f.stream = True
+            with self.assertRaises(ValueError):
+                addon.apply("startup-enable")
+            self.f.stream = False
+            self.assertEqual(addon.apply("startup-enable")["streaming_startup"], "pending")
+            self.assertEqual(self.snapshot(), before)
+            self.assertTrue(self.f.enabled)
+            self.assertEqual(addon.apply("startup-disable")["streaming_startup"], "off")
+            self.assertEqual(self.snapshot(), before)
+            addon.apply("startup-enable")
+            self.assertFalse(addon.apply("disable")["enabled"])
+            self.assertEqual(options["status"], "off")
+            for name in ("deck", "deck-oled"):
+                path = addon.LIVE / name / "paired"
+                self.assertEqual(path.read_bytes(), before[path])
+
+    def test_startup_never_accepts_handheld_or_changed_receiver(self):
+        addon.apply("enable")
+        with patch.object(addon, "startup", return_value="off") as helper:
+            with self.assertRaises(ValueError):
+                addon.apply("startup-enable")
+            helper.assert_not_called()
+            self.model = ("VALVE", "FREMONT")
+            self.f.enabled = True
+            self.enroll("deck", "paired")
+            addon.put(addon.UNIT, b"local customization")
+            self.assertNotIn("streaming_startup", addon.status())
+            with self.assertRaises(ValueError):
+                addon.apply("startup-enable")
+
     def test_handheld_adds_bazzite_without_touching_existing_pairings(self):
         self.f.bundle("0.1.0-beta.32", portable=True)
         addon.apply("enable")

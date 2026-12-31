@@ -700,33 +700,54 @@ if [ "$UNINSTALL" -eq 1 ]; then
     # Never remove its executable while the launcher or a stream is active.
     PORTAL_DIR="$INSTALL_DIR/portal-beta/installed"
     PORTAL_UNIT="$HOME/.config/systemd/user/couchside-deck.service"
-    if [ -f "$PORTAL_DIR/portal-addon.json" ]; then
-        [ ! -L "$INSTALL_DIR/portal-beta" ] && [ ! -L "$PORTAL_DIR" ] &&
+    # Startup hooks live outside the install tree. Remove only owned hooks,
+    # even when the optional runtime is absent, before deleting their helper.
+    if [ ! -e "$INSTALL_DIR/portal_startup.py" ]; then
+        for hook in "$HOME"/.config/systemd/user/{,gamescope-session.target.wants/}couchside-portal-{prepare,finish}.service \
+                    /run/user/1000/systemd/user/gamescope-session.service.d/99-couchside-portal-boot.conf; do
+            [ ! -e "$hook" ] && [ ! -L "$hook" ] ||
+                die "Portal startup settings need their helper. Update Couchside before uninstalling."
+        done
+    fi
+    if [ -f "$PORTAL_DIR/portal-addon.json" ] || [ -e "$INSTALL_DIR/portal_startup.py" ] ||
+       [ -L "$INSTALL_DIR/portal_startup.py" ]; then
+        [ ! -L "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR/portal-beta" ] && [ ! -L "$PORTAL_DIR" ] &&
             [ ! -L "$PORTAL_DIR/launcher.lock" ] && [ ! -L "$INSTALL_DIR/portal-beta/addon.lock" ] ||
             die "Unexpected Portal installation path. Kept the installation."
         exec 8>>"$INSTALL_DIR/portal-beta/addon.lock"
         flock -n 8 || die "Wait for the Portal update to finish."
-        exec 9>>"$PORTAL_DIR/launcher.lock"
-        flock -n 9 || die "Close Portal before removing Couchside."
-        PORTAL_STREAMS="$(ss -Htn state established '( sport = :19781 or dport = :19781 or sport = :19782 or dport = :19782 )')" ||
-            die "Could not check active Portal connections."
-        [ -z "$PORTAL_STREAMS" ] || die "Disconnect Portal before removing Couchside."
-        if [ -e "$PORTAL_UNIT" ] || [ -L "$PORTAL_UNIT" ]; then
-            [ -f "$PORTAL_UNIT" ] && [ ! -L "$PORTAL_UNIT" ] &&
-                cmp -s "$PORTAL_UNIT" "$PORTAL_DIR/couchside-deck.service" ||
-                die "The Portal service has local changes. Kept the installation."
+        if [ -f "$PORTAL_DIR/portal-addon.json" ]; then
+            exec 9>>"$PORTAL_DIR/launcher.lock"
+            flock -n 9 || die "Close Portal before removing Couchside."
+            PORTAL_STREAMS="$(ss -Htn state established '( sport = :19781 or dport = :19781 or sport = :19782 or dport = :19782 )')" ||
+                die "Could not check active Portal connections."
+            [ -z "$PORTAL_STREAMS" ] || die "Disconnect Portal before removing Couchside."
+            if [ -e "$PORTAL_UNIT" ] || [ -L "$PORTAL_UNIT" ]; then
+                [ -f "$PORTAL_UNIT" ] && [ ! -L "$PORTAL_UNIT" ] &&
+                    cmp -s "$PORTAL_UNIT" "$PORTAL_DIR/couchside-deck.service" ||
+                    die "The Portal service has local changes. Kept the installation."
+            fi
         fi
-        if [ -e "$PORTAL_UNIT" ]; then
-            systemctl --user disable --now couchside-deck.service ||
-                die "Could not stop the Portal receiver. Kept the installation."
-            rm -f "$PORTAL_UNIT"
-            systemctl --user daemon-reload
+        if [ -e "$INSTALL_DIR/portal_startup.py" ] || [ -L "$INSTALL_DIR/portal_startup.py" ]; then
+            [ -f "$INSTALL_DIR/portal_startup.py" ] && [ ! -L "$INSTALL_DIR/portal_startup.py" ] &&
+                [ -O "$INSTALL_DIR/portal_startup.py" ] ||
+                die "Unexpected Portal startup helper. Kept the installation."
+            /usr/bin/python3 -IB "$INSTALL_DIR/portal_startup.py" disable >/dev/null ||
+                die "Could not safely remove Portal startup settings. Kept the installation."
         fi
-        if [ -f "$INSTALL_DIR/portal_shortcut.py" ] && [ ! -L "$INSTALL_DIR/portal_shortcut.py" ]; then
-            /usr/bin/python3 -IB "$INSTALL_DIR/portal_shortcut.py" remove >/dev/null ||
-                note "Keeping a customized Couchside Portal desktop entry."
+        if [ -f "$PORTAL_DIR/portal-addon.json" ]; then
+            if [ -e "$PORTAL_UNIT" ]; then
+                systemctl --user disable --now couchside-deck.service ||
+                    die "Could not stop the Portal receiver. Kept the installation."
+                rm -f "$PORTAL_UNIT"
+                systemctl --user daemon-reload
+            fi
+            if [ -f "$INSTALL_DIR/portal_shortcut.py" ] && [ ! -L "$INSTALL_DIR/portal_shortcut.py" ]; then
+                /usr/bin/python3 -IB "$INSTALL_DIR/portal_shortcut.py" remove >/dev/null ||
+                    note "Keeping a customized Couchside Portal desktop entry."
+            fi
+            note "Remove the Couchside Portal shortcut from Steam if it remains in your library."
         fi
-        note "Remove the Couchside Portal shortcut from Steam if it remains in your library."
     fi
     # Remove the receiver before deleting its service executable. Keep the
     # pairing data for reinstall. Never run the add-on script as root.
@@ -1136,7 +1157,9 @@ fi
 # runtime files and the receiver remain untouched until the user approves.
 _cs_portal_addon() {
     local f assets="" sums="$WORK_DIR/SHA256SUMS" stage="$WORK_DIR/portal-addon"
+    local graphics=0
     local dir="$INSTALL_DIR/portal-beta"
+    local helpers=(portal_addon.py portal_shortcut.py portal_display.py portal_startup.py)
     if [ -e "$dir/installed/controller.pin" ] || [ -L "$dir/installed/controller.pin" ] ||
        { [ -f "$INSTALL_DIR/portal_addon.py" ] && [ ! -L "$INSTALL_DIR/portal_addon.py" ] &&
          grep -q '^PINNED = {[^}]' "$INSTALL_DIR/portal_addon.py"; }; then
@@ -1149,7 +1172,7 @@ _cs_portal_addon() {
         # Never accept this override on a piped or downloaded install.
         assets="${COUCHSIDE_PORTAL_ASSETS:-}"
         [ -n "$assets" ] || return 0
-        for f in portal_addon.py portal_shortcut.py portal_display.py; do
+        for f in "${helpers[@]}"; do
             [ -f "$SCRIPT_DIR/agent/$f" ] && [ ! -L "$SCRIPT_DIR/agent/$f" ] ||
                 die "Invalid Portal helper: $f"
             cp "$SCRIPT_DIR/agent/$f" "$stage/$f"
@@ -1162,25 +1185,41 @@ _cs_portal_addon() {
         # manifest. An older release or interrupted optional download leaves
         # an existing installation alone. The signed catalog pins the separate on-demand download.
         [ -f "$sums" ] || return 0
-        for f in portal_addon.py portal_shortcut.py portal_display.py portal-release.json; do
+        for f in "${helpers[@]}" portal-release.json; do
             awk -v name="$f" '$2==name {n++} END {exit n!=1}' "$sums" || return 0
         done
-        for f in portal_addon.py portal_shortcut.py portal_display.py portal-release.json; do
+        for f in "${helpers[@]}" portal-release.json; do
             if ! curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 15 \
                     --max-filesize 1048576 "${AGENT_BASE}/$f" -o "$stage/$f"; then
                 note "Portal setup files unavailable. Keeping any installed version."
                 return 0
             fi
         done
+        # An optional signed release can cache the reviewed compositor as
+        # private data on Steam Machines. Activation still needs approval.
+        if grep -Eiq '^VALVE[[:space:]]*$' /sys/class/dmi/id/sys_vendor 2>/dev/null &&
+           grep -Eiq '^FREMONT[[:space:]]*$' /sys/class/dmi/id/product_name 2>/dev/null &&
+           awk '$2=="portal-gamescope" {b++} $2=="PORTAL-GAMESCOPE-NOTICE.txt" {n++}
+                END {exit b!=1 || n!=1}' "$sums"; then
+            graphics=1
+            for f in PORTAL-GAMESCOPE-NOTICE.txt portal-gamescope; do
+                if ! curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 \
+                        --max-filesize 8388608 "${AGENT_BASE}/$f" -o "$stage/$f"; then
+                    note "Optional Portal video component unavailable. Keeping any installed version."
+                    graphics=0
+                    break
+                fi
+            done
+        fi
     fi
-    python3 -IB - "$stage" "$INSTALL_DIR" "$sums" "$assets" <<'PORTAL_SETUP' ||
+    python3 -IB - "$stage" "$INSTALL_DIR" "$sums" "$assets" "$graphics" <<'PORTAL_SETUP' ||
 import fcntl, hashlib, json, os, re, shutil, stat, sys, tempfile
 from pathlib import Path
 
 stage, base, sums = map(Path, sys.argv[1:4])
 assets = sys.argv[4]
 root = base / "portal-beta"
-names = ("portal_shortcut.py", "portal_addon.py", "portal_display.py", "portal-release.json")
+names = ("portal_shortcut.py", "portal_display.py", "portal_startup.py", "portal_addon.py", "portal-release.json")
 tar = "Couchside-Portal.tar"
 
 def check(ok):
@@ -1217,6 +1256,17 @@ check(meta["portable"] is True and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-beta\.[
 check(type(meta["size"]) is int and 0 < meta["size"] <= 256 << 20)
 check(all(re.fullmatch("[0-9a-f]{64}", meta[field]) for field in ("archive", "manifest", "key")))
 
+if sys.argv[5] == "1":
+    check(not assets)
+    pins = (
+        ("PORTAL-GAMESCOPE-NOTICE.txt", "f8c5c6e276dfb65bae709e86ec73736b4f87a5b5852a0efd2b7aa0825eba9848"),
+        ("portal-gamescope", "619f302566c225d54f98a0e479b5292c07ebb3ab284e7644ff145e5a1d66537a"),
+    )
+    for name, pin in pins:
+        data[name] = (stage/name).read_bytes()
+        check(hashlib.sha256(data[name]).hexdigest() == expected(name) == pin)
+    names = (*names[:-1], *(name for name, _ in pins), names[-1])
+
 if base.lstat().st_mode & 0o022:
     raise SystemExit("Check ownership of ~/.local/opt/couchside and remove group and other write access before updating.")
 directory(base)
@@ -1232,6 +1282,13 @@ with os.fdopen(os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+
     check(not (root/"installed").is_symlink())
     if os.path.lexists(root/"installed/controller.pin"):
         sys.exit(0)
+    # A private enrollment may have finished while the signed files downloaded.
+    existing = base / "portal_addon.py"
+    if os.path.lexists(existing):
+        regular(existing)
+        check(existing.stat().st_size <= 1 << 20)
+        if re.search(rb"(?m)^PINNED = \{[^}]", existing.read_bytes()):
+            sys.exit(0)
     with tempfile.TemporaryDirectory(dir=base) as tmp:
         tmp = Path(tmp)
         if assets:
@@ -1513,8 +1570,8 @@ confirm_tty() {
 
 case "${1:-help}" in
   portal)
-    if [ "$#" != 2 ] || [[ ! "$2" =~ ^(enable|disable|status|headless)$ ]]; then
-        echo "Usage: couchside portal status|enable|disable|headless" >&2
+    if [ "$#" != 2 ] || [[ ! "$2" =~ ^(enable|disable|status|headless|startup-enable|startup-disable)$ ]]; then
+        echo "Usage: couchside portal status|enable|disable|headless|startup-enable|startup-disable" >&2
         exit 2
     fi
     if [ ! -f "$DIR/portal_addon.py" ] || [ -L "$DIR/portal_addon.py" ]; then
@@ -1525,7 +1582,21 @@ case "${1:-help}" in
         confirm_tty "Start a private Steam display and allow setup from your paired phone? [y/N]" || exit 1
         exec /usr/bin/python3 -IB "$DAEMON" --portal-headless
     fi
-    if [ "$2" != status ]; then
+    if [ "$2" = startup-enable ] || [ "$2" = startup-disable ]; then
+        if [ ! -f "$DIR/portal_startup.py" ] || [ -L "$DIR/portal_startup.py" ]; then
+            echo "Update Couchside to a release with Portal startup support." >&2
+            exit 1
+        fi
+        if [ "$2" = startup-enable ]; then
+            echo "On future boots, compatible Gaming Mode sessions will use a checked local copy of Gamescope in place of stock Gamescope."
+            prompt="Enable Portal streaming at startup on this Steam Machine?"
+        else
+            echo "On future boots, Gaming Mode will use stock Gamescope. Portal stays enabled."
+            prompt="Disable Portal streaming at startup on this Steam Machine?"
+        fi
+        echo "No automatic reboot. Pairings and sharing permissions stay the same."
+        confirm_tty "$prompt [y/N]" || exit 1
+    elif [ "$2" != status ]; then
         confirm_tty "Do you want to $2 Couchside Portal on this device? [y/N]" || exit 1
     fi
     exec /usr/bin/python3 -IB "$DIR/portal_addon.py" "$2"
@@ -2043,6 +2114,7 @@ couchside — manage the Couchside agent on this box
   couchside update          show the release notes, then update on confirm
   couchside update -y       update without the prompt
   couchside portal status|enable|disable|headless   manage the optional Portal beta on supported devices
+  couchside portal startup-enable|startup-disable   choose streaming support for future Steam Machine boots
   couchside virtual-controller --handheld   add the Steam tile and find a PC without a phone
   couchside virtual-controller [USER@]HOST   set up the controller using SSH from the handheld
   couchside allow-updates on|off   let (or stop) the phone app trigger updates

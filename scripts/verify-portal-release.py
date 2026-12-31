@@ -1,6 +1,6 @@
 """Check the optional download and matching source before signing the agent.
 
-The agent receives the signed catalog and the three small helpers. No Portal
+The agent receives the signed catalog and the four setup helpers. No Portal
 archive is uploaded with the base agent or fetched by a phone.
 """
 import argparse
@@ -19,7 +19,7 @@ SOURCE = "Couchside-Portal-source.tar.gz"
 META = "portal-release.json"
 BASE = "https://downloads.couchside.tv/portal/"
 NOTICE = "PORTAL-NOTICE.txt"
-HELPERS = ("portal_addon.py", "portal_shortcut.py", "portal_display.py")
+HELPERS = ("portal_addon.py", "portal_shortcut.py", "portal_display.py", "portal_startup.py")
 NATIVE = {"viewer", "deck/host", "deck/host-nv"}
 CONTROL = ("SHA256SUMS", "SHA256SUMS.sig", "release.pub")
 MIB = 1024 * 1024
@@ -96,7 +96,8 @@ def verify(source, work, live=False):
         if name not in NATIVE:
             require(sources.pop("runtime/" + name)[1] == content, "Mismatched runtime source")
     for name in HELPERS:
-        require(sources.pop("agent/" + name)[1] == read(work/name, MIB), "Mismatched " + name)
+        source_file = sources.pop("agent/" + name, None)
+        require(source_file is not None and source_file[1] == read(work/name, MIB), "Missing or mismatched " + name)
     require(set(sources) == {"README.md", "controller-notice.txt", "portal-notice.txt",
                              "rebuild.py", "host.patch", "viewer.patch"}, "Unexpected source contents")
     if live:

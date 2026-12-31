@@ -9,7 +9,8 @@ import { PORTAL_FREE_BETA } from '@/lib/basicRemote';
 import { connFromBox, pairingKey } from '@/lib/boxConn';
 import { hapticLight, hapticWarning } from '@/lib/haptics';
 import {
-  canManagePortal, canVerifyPortal, portalAction, portalDescription, portalInProgress, portalMessage, portalStatus,
+  canManagePortal, canManagePortalStartup, canVerifyPortal, portalAction, portalApprovalTitle,
+  portalDescription, portalInProgress, portalMessage, portalSource, portalStatus,
   type PortalCommand, type PortalStatus,
 } from '@/lib/portalAddon';
 import {
@@ -73,17 +74,18 @@ function PortalAccessNote() {
 }
 
 // Keep the corresponding source available even before pairing or when the host is offline.
-function PortalSourceLink() {
+function PortalSourceLink({ status }: { status?: PortalStatus | null }) {
   const t = useTheme();
   const s = useThemedStyles(styles);
+  const source = portalSource(status);
   const [failed, setFailed] = useState(false);
   return <>
     <Pressable accessibilityRole="link" style={[s.row, { minHeight: 44 }]} onPress={() => {
       setFailed(false);
-      void Linking.openURL('https://downloads.couchside.tv/portal/0.1.0-beta.37/Couchside-Portal-source.tar.gz')
+      void Linking.openURL(source.url)
         .catch(() => setFailed(true));
     }}>
-      <Text style={[s.body, { color: t.accent }]}>Portal beta.37 source and licenses</Text>
+      <Text style={[s.body, { color: t.accent }]}>{source.label}</Text>
     </Pressable>
     {failed && <Text accessibilityRole="alert" style={s.warn}>Could not open the source download in your browser.</Text>}
   </>;
@@ -283,6 +285,8 @@ function PortalDevice({ box }: { box: Box }) {
     // One request at a time. A tap supersedes a poll. Never retry a write.
     async function run(cmd?: PortalCommand) {
       if (posting || !submit.current) return;
+      if (cmd && 'startup' in cmd && (!latest || typeof cmd.startup !== 'boolean' ||
+          !canManagePortalStartup(latest, cmd.startup))) return;
       clearTimeout(timer);
       gate.retire();
       const current = gate.begin()!;
@@ -384,7 +388,7 @@ function PortalDevice({ box }: { box: Box }) {
   const name = demo ? (p?.role === 'host' ? 'Steam Machine' : 'Legion Go 2') : box.name || box.host;
   const pending = p && canVerifyPortal(p);
   const headless = nativeSetup && p?.headless === true && p.role === 'host' && p.supported;
-  const primary = p && !headless && canManagePortal(p, true);
+  const primary = !!p && !headless && canManagePortal(p, true);
   const disable = p && !headless && canManagePortal(p, false);
   const ready = headless && headlessAllowed(p, 'authorize');
   const canSubmit = ready && !writing && /^[0-9]{8}$/.test(code);
@@ -393,8 +397,10 @@ function PortalDevice({ box }: { box: Box }) {
   const message = p ? portalMessage(p) : '';
   const button = (label: string, cmd: PortalCommand, secondary = false) => {
     const disabled = writing || ('pin' in cmd && !/^[0-9]{6}$/.test(pin));
+    const action = 'pin' in cmd ? 'confirm' : 'startup' in cmd ? (cmd.startup ? 'startup-enable' : 'startup-disable')
+      : cmd.enabled ? 'enable' : 'disable';
     return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled}
-      testID={'portal-addon-' + ('pin' in cmd ? 'confirm' : cmd.enabled ? 'enable' : 'disable')}
+      testID={'portal-addon-' + action}
       style={({ pressed }) => [s.button, secondary && s.secondary, (pressed || disabled) && s.dim]}
       onPress={() => submit.current?.(cmd)}>
       <Text style={[s.buttonText, secondary && { color: t.text }]}>{label}</Text>
@@ -426,7 +432,10 @@ function PortalDevice({ box }: { box: Box }) {
     {!!notice && <Text accessibilityLiveRegion="polite" style={s.body}>{notice}</Text>}
     {p && <>
       {pending ? <>
-        <Text style={s.heading}>{portalAction(p, !!p.requested_enabled)} Portal?</Text>
+        <Text style={s.heading}>{portalApprovalTitle(p)}</Text>
+        {p.requested_startup !== undefined && <Text style={s.small}>
+          Portal stays on. The change takes effect the next time you restart your Steam Machine.
+        </Text>}
         <Text style={s.body}>Enter the six-digit PIN shown on {name}.</Text>
         <TextInput testID="portal-addon-pin" accessibilityLabel="Six-digit PIN from device"
           value={pin} onChangeText={v => { setPin(v.replace(/[^0-9]/g, '').slice(0, 6)); setIncorrect(false); }}
@@ -528,6 +537,9 @@ function PortalDevice({ box }: { box: Box }) {
         </View>}
         {!screen && (primary || disable) && <>
           {primary && button(portalAction(p, true) + ' Portal', { enabled: true })}
+          {canManagePortalStartup(p, true) && button(p.streaming_startup === 'fallback'
+            ? 'Retry streaming at startup' : 'Turn on streaming at startup', { enabled: true, startup: true }, primary)}
+          {canManagePortalStartup(p, false) && button('Turn off streaming at startup', { enabled: true, startup: false }, true)}
           {disable && button('Disable Portal', { enabled: false }, true)}
           <Text style={s.small}>Changes require a PIN shown on {name}. Remote viewing and input pause during approval.</Text>
         </>}
@@ -544,14 +556,16 @@ function PortalDevice({ box }: { box: Box }) {
               <Text style={s.body}>On the same home network, choose Host on the gaming computer and Remote on the handheld.</Text>
               <Text style={s.body}>If shown, compare the codes on both screens. Only continue if they match. Enter the host’s pairing PIN on the handheld.</Text>
             </>}
-            <Text style={s.body}>Click both sticks together (L3 + R3) to open the menu.{!p.controller_only && ' On supported hosts, turn on “Show game on handheld” to stream.'}</Text>
-            <Text style={s.body}>This beta supports Steam Deck OLED and Legion Go 2 handhelds. Bazzite Deck NVIDIA hosts support streaming in Gaming Mode. A stock Steam Machine supports controller mode only.</Text>
+            <Text style={s.body}>Click both sticks together (L3 + R3) to open the menu.{(!p.controller_only || p.streaming_startup === 'ready') && ' On supported hosts, turn on “Show game on handheld” to stream.'}</Text>
+            <Text style={s.body}>This beta supports Steam Deck OLED and Legion Go 2 handhelds. {p.streaming_startup
+              ? 'On Steam Machine, streaming at startup adds video support. You choose when to start a stream.'
+              : 'Bazzite Deck NVIDIA hosts support streaming in Gaming Mode. A stock Steam Machine supports controller mode only.'}</Text>
             <Text style={s.body}>For smoother play, use a strong 5 or 6 GHz Wi-Fi signal on the handheld. If the host also uses Wi-Fi, check its signal too. Try pausing large downloads.</Text>
           </>}
         </>}
       </>}
     </>}
-    {!pending && !screen && <PortalSourceLink />}
+    {!pending && !screen && <PortalSourceLink status={p} />}
     {demo && <Text style={s.small}>Preview only · No device changes{pending ? ' · Test PIN 246810' : ''}</Text>}
   </View>;
 }
