@@ -72,6 +72,23 @@ function PortalAccessNote() {
   </Text>;
 }
 
+// Keep the corresponding source available even before pairing or when the host is offline.
+function PortalSourceLink() {
+  const t = useTheme();
+  const s = useThemedStyles(styles);
+  const [failed, setFailed] = useState(false);
+  return <>
+    <Pressable accessibilityRole="link" style={[s.row, { minHeight: 44 }]} onPress={() => {
+      setFailed(false);
+      void Linking.openURL('https://downloads.couchside.tv/portal/0.1.0-beta.37/Couchside-Portal-source.tar.gz')
+        .catch(() => setFailed(true));
+    }}>
+      <Text style={[s.body, { color: t.accent }]}>Portal beta.37 source and licenses</Text>
+    </Pressable>
+    {failed && <Text accessibilityRole="alert" style={s.warn}>Could not open the source download in your browser.</Text>}
+  </>;
+}
+
 export function PortalAddonCard() {
   const { ready, activeBox } = useBoxes();
   const s = useThemedStyles(styles);
@@ -83,6 +100,7 @@ export function PortalAddonCard() {
       <Text style={s.body}>{activeBox
         ? 'Pair this device again in Boxes using its secure QR code or PIN to manage Portal.'
         : 'Pair a handheld or gaming PC in Boxes, then select it here to install Portal.'}</Text>
+      <PortalSourceLink />
     </View>;
   }
   // A re-pair, even with the same device ID, retires all requests and the input field.
@@ -529,16 +547,11 @@ function PortalDevice({ box }: { box: Box }) {
             <Text style={s.body}>Click both sticks together (L3 + R3) to open the menu.{!p.controller_only && ' On supported hosts, turn on “Show game on handheld” to stream.'}</Text>
             <Text style={s.body}>This beta supports Steam Deck OLED and Legion Go 2 handhelds. Bazzite Deck NVIDIA hosts support streaming in Gaming Mode. A stock Steam Machine supports controller mode only.</Text>
             <Text style={s.body}>For smoother play, use a strong 5 or 6 GHz Wi-Fi signal on the handheld. If the host also uses Wi-Fi, check its signal too. Try pausing large downloads.</Text>
-            <Pressable accessibilityRole="link" onPress={() => {
-              void Linking.openURL('https://downloads.couchside.tv/portal/0.1.0-beta.37/Couchside-Portal-source.tar.gz')
-                .catch(() => setNotice('Could not open the source download in your browser.'));
-            }}>
-              <Text style={[s.body, { color: t.accent }]}>Portal beta.37 source and licenses</Text>
-            </Pressable>
           </>}
         </>}
       </>}
     </>}
+    {!pending && !screen && <PortalSourceLink />}
     {demo && <Text style={s.small}>Preview only · No device changes{pending ? ' · Test PIN 246810' : ''}</Text>}
   </View>;
 }

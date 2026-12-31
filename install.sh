@@ -369,7 +369,8 @@ Controller (Beta) Steam shortcut. To add it later, run
 couchside virtual-controller --handheld
 
 When a release includes Couchside Portal (Beta), select each supported
-SteamOS device in the Couchside app and open Setup → Add-ons. Portal downloads
+SteamOS device in the Couchside app and open Setup → Prefs → General → Couchside Portal
+(Setup → Add-ons in version 2.9.92). Portal downloads
 after you approve the installation. To check availability, run couchside portal status.
 
 The Couchside Player add-on (EXPERIMENTAL: streaming services on the TV, driven

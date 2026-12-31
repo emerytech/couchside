@@ -1276,10 +1276,19 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
   // Apply the same permission check to both navigation and deep links.
   const [selectedTab, setTab] = useState<SetupPage>('boxes');
   const tab = canOpenSetupPage(selectedTab, basic || !entitlementReady) ? selectedTab : 'boxes';
+  const params = useLocalSearchParams<{ tab?: string; section?: string; padRequest?: string; padGallery?: string }>();
+  const router = useRouter();
+  const portalLink = params.tab === 'addons' || (params.tab === 'prefs' && params.section === 'portal');
+  const selectCategory = useCallback((next: SetupTab) => {
+    // Consume the link on user navigation, once the router is mounted. A second
+    // visit to the same link then reopens Portal without losing Prefs search.
+    if (portalLink) router.setParams({ tab: undefined, section: undefined });
+    setTab(next);
+  }, [portalLink, router]);
   const closePortal = useCallback(() => {
     Keyboard.dismiss();
-    setTab('prefs');
-  }, []);
+    selectCategory('prefs');
+  }, [selectCategory]);
   useFocusEffect(useCallback(() => {
     if (tab !== 'portal' || Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -1289,10 +1298,6 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
     return () => sub.remove();
   }, [tab, closePortal]));
 
-  // Select locally; clearing params during cold startup used to navigate before
-  // the root navigator mounted. Re-apply on focus and every new activation.
-  const params = useLocalSearchParams<{ tab?: string; section?: string; padRequest?: string; padGallery?: string }>();
-  const router = useRouter();
   const licenseActivation = useLicenseActivation();
   // Release the in-memory key when the user leaves activation; never persist it.
   useFocusEffect(useCallback(() => () => resetLicenseActivation(), []));
@@ -1304,12 +1309,12 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
   // Older Setup links should land on Portal once, without reopening it on Back.
   useEffect(() => {
     if (IS_DIRECT_BUILD && licenseActivation?.key) return;
-    if (params.tab === 'addons' || (params.tab === 'prefs' && params.section === 'portal')) {
+    if (portalLink) {
       setTab('portal');
     } else if (params.tab === 'prefs') {
       setTab('prefs');
     }
-  }, [params.tab, params.section]);
+  }, [params.tab, params.section, portalLink]);
 
   // Let the feature tour scroll a section into view before spotlighting it.
   // DELIBERATELY the body ScrollView, never the Logs FlatList: Logs renders
@@ -1397,7 +1402,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
       style={styles.screen}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={styles.header}>
-        <CategoryTabs basic={basic} tab={tab === 'portal' ? 'prefs' : tab} onTab={next => { finishPadSettingsRequest(); setTab(next); }} />
+        <CategoryTabs basic={basic} tab={tab === 'portal' ? 'prefs' : tab} onTab={next => { finishPadSettingsRequest(); selectCategory(next); }} />
       </View>
       {/* The unlock is a one-time purchase buried under the Account category,
           and during the trial nothing else points at it — App Review could not
@@ -1407,7 +1412,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
         <Pressable
           onPress={() => {
             hapticLight();
-            setTab('account');
+            selectCategory('account');
           }}
           style={({ pressed }) => [styles.unlockRow, boxes.length > 0 && styles.unlockCompact, pressed && styles.pressed]}
           accessibilityRole="button" accessibilityLabel="Trial status and unlock options">

@@ -46,4 +46,6 @@ This preview supports one paired handheld per model on each host. It will not si
 - To update or disable, exit Portal on both devices and close running games. Select each device in **Setup → Boxes** and open **Couchside Portal** to approve the change. Disable keeps pairings and downloaded files. You can remove an unused Steam shortcut separately.
 - For feedback, include the phone app, service and Portal versions, host GPU and OS, handheld model, connection type and what you expected to see. Omit PINs, pairing links, private keys and account details.
 
-The matching source and notices are linked from the Portal card. The app and Linux service can update independently of the optional add-on.
+## Source and licenses
+
+[Download the matching Portal beta.37 source, build instructions and license notices](https://downloads.couchside.tv/portal/0.1.0-beta.37/Couchside-Portal-source.tar.gz) for free. The Portal screen also links to this download. For a different installed version, use the source link in its `PORTAL-NOTICE.txt`. The app and Linux service can update independently of the optional add-on.
