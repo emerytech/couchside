@@ -1,6 +1,30 @@
 import type { UpdateCheck } from './api';
 import { isWindowsAgent } from './setupPhase.ts';
 
+/** The first release-note sentence doubles as a preview. Keep the full changelog intact. */
+export function updateHighlight(notes: string | null | undefined): string | null {
+  if (typeof notes !== 'string') return null;
+  const paragraph: string[] = [];
+  for (const raw of notes.slice(0, 2048).split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || /^#{1,6}\s|^[-*_]{3,}$/.test(line)) {
+      if (paragraph.length) break;
+      continue;
+    }
+    if (line.startsWith('<') || line.startsWith('~~~') || line.startsWith('```')) break;
+    const item = /^(?:[-+*]|\d+[.)])\s+/;
+    if (paragraph.length && item.test(line)) break;
+    paragraph.push(line.replace(item, ''));
+  }
+  const text = paragraph.join(' ')
+    .replace(/!?\[([^\]\n]+)\]\([^)\n]*\)/g, '$1')
+    .replace(/\*\*|__|`/g, '')
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/\s+/g, ' ').trim();
+  if (!/[\p{L}\p{N}]/u.test(text)) return null;
+  return text.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? text;
+}
+
 export function updateSummary(status?: UpdateCheck | null): string {
   if (!status) return 'Service updates';
   if (status.disabled) return 'Update checks are off on this computer.';

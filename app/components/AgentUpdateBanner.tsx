@@ -12,7 +12,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
-import { canStartUpdate, manualUpdateHint, updateSummary } from '@/lib/agentUpdate';
+import { canStartUpdate, manualUpdateHint, updateHighlight, updateSummary } from '@/lib/agentUpdate';
 import { isWindowsAgent } from '@/lib/setupPhase';
 import { usePoll } from '@/hooks/usePoll';
 import { api, hostKey, UpdateCheck } from '@/lib/api';
@@ -195,6 +195,7 @@ function ComputerUpdates() {
     );
   }
 
+  const highlight = updateHighlight(check.notes);
   return (
     <View style={styles.card}>
       <View style={styles.header}>
@@ -226,6 +227,8 @@ function ComputerUpdates() {
               hapticLight();
               setExpanded((v) => !v);
             }}
+            accessibilityRole="button"
+            accessibilityState={{ expanded }}
             style={styles.notesToggle}>
             <Ionicons
               name={expanded ? 'chevron-up' : 'chevron-down'}
@@ -237,6 +240,12 @@ function ComputerUpdates() {
           {expanded && <Text style={styles.notes}>{check.notes}</Text>}
         </>
       ) : null}
+
+      {!msg && !expanded && highlight && (
+        <Text style={styles.highlight} numberOfLines={1} ellipsizeMode="tail">
+          {highlight}
+        </Text>
+      )}
 
       {msg ? (
         <>
@@ -297,6 +306,7 @@ const makeStyles = (t: Palette) => StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   title: { color: t.text, fontSize: 14, fontWeight: '700', flex: 1 },
   sub: { color: t.textDim, fontSize: 12, fontFamily: mono },
+  highlight: { color: t.text, fontSize: 14, fontWeight: '600' },
   notesToggle: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   notesToggleText: { color: t.blue, fontSize: 13, fontWeight: '600' },
   notes: { color: t.textDim, fontSize: 12, lineHeight: 18, fontFamily: mono },
