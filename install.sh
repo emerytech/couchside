@@ -368,6 +368,10 @@ On supported handhelds the first interactive install offers a Virtual
 Controller (Beta) Steam shortcut. To add it later, run
 couchside virtual-controller --handheld
 
+When a release includes Couchside Portal (Beta), select each supported
+SteamOS device in the Couchside app and open Setup → Add-ons. Portal downloads
+after you approve the installation. To check availability, run couchside portal status.
+
 The Couchside Player add-on (EXPERIMENTAL: streaming services on the TV, driven
 from your phone) is asked about on a terminal and, when it cannot ask, is left
 exactly as it already is — never added silently. Set COUCHSIDE_PLAYER=1/0 (or
@@ -691,6 +695,38 @@ _cs_bazzite_uhid() {
 # --uninstall
 # ---------------------------------------------------------------------------
 if [ "$UNINSTALL" -eq 1 ]; then
+    # The private Portal receiver runs independently of the system agent.
+    # Never remove its executable while the launcher or a stream is active.
+    PORTAL_DIR="$INSTALL_DIR/portal-beta/installed"
+    PORTAL_UNIT="$HOME/.config/systemd/user/couchside-deck.service"
+    if [ -f "$PORTAL_DIR/portal-addon.json" ]; then
+        [ ! -L "$INSTALL_DIR/portal-beta" ] && [ ! -L "$PORTAL_DIR" ] &&
+            [ ! -L "$PORTAL_DIR/launcher.lock" ] && [ ! -L "$INSTALL_DIR/portal-beta/addon.lock" ] ||
+            die "Unexpected Portal installation path. Kept the installation."
+        exec 8>>"$INSTALL_DIR/portal-beta/addon.lock"
+        flock -n 8 || die "Wait for the Portal update to finish."
+        exec 9>>"$PORTAL_DIR/launcher.lock"
+        flock -n 9 || die "Close Portal before removing Couchside."
+        PORTAL_STREAMS="$(ss -Htn state established '( sport = :19781 or dport = :19781 or sport = :19782 or dport = :19782 )')" ||
+            die "Could not check active Portal connections."
+        [ -z "$PORTAL_STREAMS" ] || die "Disconnect Portal before removing Couchside."
+        if [ -e "$PORTAL_UNIT" ] || [ -L "$PORTAL_UNIT" ]; then
+            [ -f "$PORTAL_UNIT" ] && [ ! -L "$PORTAL_UNIT" ] &&
+                cmp -s "$PORTAL_UNIT" "$PORTAL_DIR/couchside-deck.service" ||
+                die "The Portal service has local changes. Kept the installation."
+        fi
+        if [ -e "$PORTAL_UNIT" ]; then
+            systemctl --user disable --now couchside-deck.service ||
+                die "Could not stop the Portal receiver. Kept the installation."
+            rm -f "$PORTAL_UNIT"
+            systemctl --user daemon-reload
+        fi
+        if [ -f "$INSTALL_DIR/portal_shortcut.py" ] && [ ! -L "$INSTALL_DIR/portal_shortcut.py" ]; then
+            /usr/bin/python3 -IB "$INSTALL_DIR/portal_shortcut.py" remove >/dev/null ||
+                note "Keeping a customized Couchside Portal desktop entry."
+        fi
+        note "Remove the Couchside Portal shortcut from Steam if it remains in your library."
+    fi
     # Remove the receiver before deleting its service executable. Keep the
     # pairing data for reinstall. Never run the add-on script as root.
     VC_DIR="$INSTALL_DIR/wifi-pad"
@@ -1094,6 +1130,148 @@ if ! grep -q '^\[Service\]' "$WORK_DIR/couchside.service" 2>/dev/null; then
     die "downloaded couchside.service is missing/invalid (no [Service] section), aborting."
 fi
 
+# Portal gaming add-on. Separate from the remote-desktop helper above. Install
+# only its local approval helpers and metadata. Steam shortcuts, credentials,
+# runtime files and the receiver remain untouched until the user approves.
+_cs_portal_addon() {
+    local f assets="" sums="$WORK_DIR/SHA256SUMS" stage="$WORK_DIR/portal-addon"
+    local dir="$INSTALL_DIR/portal-beta"
+    if [ -e "$dir/installed/controller.pin" ] || [ -L "$dir/installed/controller.pin" ] ||
+       { [ -f "$INSTALL_DIR/portal_addon.py" ] && [ ! -L "$INSTALL_DIR/portal_addon.py" ] &&
+         grep -q '^PINNED = {[^}]' "$INSTALL_DIR/portal_addon.py"; }; then
+        note "Keeping this device's existing private Portal registration."
+        return 0
+    fi
+    mkdir -m 0700 "$stage"
+    if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/agent/couchsided.py" ]; then
+        # An explicit checkout source can seed the matching offline tar.
+        # Never accept this override on a piped or downloaded install.
+        assets="${COUCHSIDE_PORTAL_ASSETS:-}"
+        [ -n "$assets" ] || return 0
+        for f in portal_addon.py portal_shortcut.py portal_display.py; do
+            [ -f "$SCRIPT_DIR/agent/$f" ] && [ ! -L "$SCRIPT_DIR/agent/$f" ] ||
+                die "Invalid Portal helper: $f"
+            cp "$SCRIPT_DIR/agent/$f" "$stage/$f"
+        done
+        [ -f "$assets/portal-release.json" ] && [ ! -L "$assets/portal-release.json" ] ||
+            die "Missing Portal release metadata"
+        cp "$assets/portal-release.json" "$stage/portal-release.json"
+    else
+        # Only consider the complete set in the already verified release
+        # manifest. An older release or interrupted optional download leaves
+        # an existing installation alone. The signed catalog pins the separate on-demand download.
+        [ -f "$sums" ] || return 0
+        for f in portal_addon.py portal_shortcut.py portal_display.py portal-release.json; do
+            awk -v name="$f" '$2==name {n++} END {exit n!=1}' "$sums" || return 0
+        done
+        for f in portal_addon.py portal_shortcut.py portal_display.py portal-release.json; do
+            if ! curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 15 \
+                    --max-filesize 1048576 "${AGENT_BASE}/$f" -o "$stage/$f"; then
+                note "Portal setup files unavailable. Keeping any installed version."
+                return 0
+            fi
+        done
+    fi
+    python3 -IB - "$stage" "$INSTALL_DIR" "$sums" "$assets" <<'PORTAL_SETUP' ||
+import fcntl, hashlib, json, os, re, shutil, stat, sys, tempfile
+from pathlib import Path
+
+stage, base, sums = map(Path, sys.argv[1:4])
+assets = sys.argv[4]
+root = base / "portal-beta"
+names = ("portal_shortcut.py", "portal_addon.py", "portal_display.py", "portal-release.json")
+tar = "Couchside-Portal.tar"
+
+def check(ok):
+    if not ok:
+        raise SystemExit("Invalid Portal release or installation path")
+
+def regular(path):
+    st = path.lstat()
+    check(stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and st.st_nlink == 1)
+
+def directory(path):
+    st = path.lstat()
+    check(stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o022)
+
+data = {name: (stage/name).read_bytes() for name in names}
+if not assets:
+    rows = [line.split() for line in sums.read_text().splitlines()]
+    def expected(name):
+        matches = [row for row in rows if len(row) > 1 and row[1] == name]
+        check(len(matches) == 1 and len(matches[0]) == 2)
+        return matches[0][0]
+    for name, content in data.items():
+        check(hashlib.sha256(content).hexdigest() == expected(name))
+for name in names[:-1]:
+    check(0 < len(data[name]) <= 1 << 20)
+    compile(data[name], name, "exec")
+# The old per-device provisioner fills in this dictionary. A portable
+# installer must never ship a helper already bound to a specific device.
+check(re.search(rb"(?m)^PINNED = \{\}(?:[ \t]+#.*)?$", data["portal_addon.py"]))
+check(len(data[names[-1]]) <= 2048)
+meta = json.loads(data[names[-1]])
+check(set(meta) == {"archive", "key", "manifest", "size", "version", "portable"})
+check(meta["portable"] is True and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+", meta["version"]))
+check(type(meta["size"]) is int and 0 < meta["size"] <= 256 << 20)
+check(all(re.fullmatch("[0-9a-f]{64}", meta[field]) for field in ("archive", "manifest", "key")))
+
+if base.lstat().st_mode & 0o022:
+    raise SystemExit("Check ownership of ~/.local/opt/couchside and remove group and other write access before updating.")
+directory(base)
+root.mkdir(mode=0o700, exist_ok=True)
+directory(root)
+check(stat.S_IMODE(root.stat().st_mode) == 0o700)
+lock = root / "addon.lock"
+if os.path.lexists(lock):
+    regular(lock)
+    check(not lock.stat().st_mode & 0o022)
+with os.fdopen(os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b") as fd:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    check(not (root/"installed").is_symlink())
+    if os.path.lexists(root/"installed/controller.pin"):
+        sys.exit(0)
+    with tempfile.TemporaryDirectory(dir=base) as tmp:
+        tmp = Path(tmp)
+        if assets:
+            source = Path(assets)/tar
+            check(stat.S_ISREG(source.lstat().st_mode) and source.stat().st_size == meta["size"])
+            archive = root / ("bundle-" + meta["archive"] + ".tar")
+            digest = hashlib.sha256()
+            with source.open("rb") as src, (tmp/tar).open("xb") as dst:
+                for chunk in iter(lambda: src.read(262144), b""):
+                    digest.update(chunk)
+                    dst.write(chunk)
+            check(digest.hexdigest() == meta["archive"])
+            (tmp/tar).chmod(0o600)
+            if os.path.lexists(archive):
+                regular(archive)
+            (tmp/tar).replace(archive)
+        # Publish metadata last. Restore previous helpers on any failure.
+        for name in names:
+            if os.path.lexists(base/name):
+                regular(base/name)
+            (tmp/name).write_bytes(data[name])
+            (tmp/name).chmod(0o600)
+        replaced = []
+        try:
+            for name in names:
+                old = tmp/(name + ".old")
+                if (base/name).exists():
+                    shutil.copy2(base/name, old)
+                replaced.append((base/name, old))
+                (tmp/name).replace(base/name)
+        except Exception:
+            for current, old in reversed(replaced):
+                if old.exists():
+                    old.replace(current)
+                else:
+                    current.unlink(missing_ok=True)
+            raise
+PORTAL_SETUP
+        die "Portal setup files could not be installed. Check the release and close any active update."
+}
+
 # ---------------------------------------------------------------------------
 # (c) Install the daemon to ~/.local/opt/couchside
 # ---------------------------------------------------------------------------
@@ -1104,7 +1282,8 @@ for cue in ignition deactivation deactivation-menu; do
 done
 
 say "Installing daemon to $INSTALL_DIR"
-mkdir -p "$INSTALL_DIR"
+( umask go-w; mkdir -p "$INSTALL_DIR" )
+_cs_portal_addon
 install -m 0755 "$WORK_DIR/couchsided.py" "$INSTALL_DIR/couchsided.py"
 # Refresh the opt-in remote-desktop module helper (only reached when the box
 # already had it — REFRESH_PORTAL, and only if it survived the signed-manifest
@@ -1249,6 +1428,645 @@ if [ "$CAN_PRIVILEGE" -eq 0 ]; then
         fi
     fi
 fi
+
+# ---------------------------------------------------------------------------
+# couchside CLI: a one-word manager on PATH so updating never needs the full
+# curl one-liner again. `couchside update` re-runs THIS installer, which pulls
+# the latest agent + Decky plugin, re-verifies, and restarts — an in-place
+# upgrade. ~/.local/bin is on PATH under systemd user sessions (SteamOS/Bazzite
+# included); if it isn't, we note it.
+CLI_DIR="${HOME}/.local/bin"
+CLI="${CLI_DIR}/couchside"
+# Refresh the unprivileged command on phone upgrades too. Keep shell
+# startup changes in the interactive installation below.
+say "Installing the couchside command ($CLI)"
+mkdir -p "$CLI_DIR"
+# Keep the release verifier local so the opt-in command never pipes a fresh
+# installer into a shell. These are public keys and the two functions above.
+{
+    declare -p AGENT_BASE RELEASE_PUBKEY_PEM RELEASE_PUBKEY_PEM_BACKUP
+    declare -f verify_release_sig virtual_controller_setup
+    echo 'virtual_controller_setup "$@"'
+} > "$INSTALL_DIR/virtual-controller-setup.sh"
+cat > "$CLI" <<'CLIEOF'
+#!/usr/bin/env bash
+# couchside — manage the Couchside agent on this box.
+set -u
+INSTALL_URL="https://couchside.tv/install.sh"
+RELEASE_API="https://api.github.com/repos/emerytech/couchside/releases/latest"
+# The AGENT version of the latest release (a signed release asset). This is the
+# right number to compare against — the release TAG is the APP version, a
+# separate numbering scheme, so tag-vs-agent looks mismatched. Same asset the
+# box-side update check (couchsided.py) uses.
+AGENT_VER_URL="https://github.com/emerytech/couchside/releases/latest/download/agent-version.txt"
+DIR="${HOME}/.local/opt/couchside"
+DAEMON="${DIR}/couchsided.py"
+# THE config the agent actually reads. The unit's ExecStart carries
+# `--config <this>` (install.sh CONFIG_FILE -> couchside.service), and
+# couchsided.py's load_config() opens exactly that path with no fallback.
+#
+# ONE variable for every verb that edits or REPORTS config, because the
+# alternative already failed: `allow-launchers` had the pre-2.9 /etc path
+# hardcoded, so the write and its own status grep agreed with each other and
+# with nothing else. Turning it on did nothing, and status then said "on".
+CFG="/var/lib/couchside/config.json"
+
+# Restart the agent so a config edit actually TAKES EFFECT.
+#
+# The argv here is not free-form: the sudoers grant install.sh writes is
+# EXACT-argument, allowing only
+#     /usr/bin/systemctl restart --no-block couchside.service
+# (spelled as a passwordless rule in the sudoers block above -- deliberately not
+# quoted verbatim here, because tests/test_readme_sudo_grants.py counts those
+# rules textually and a comment that looks like one is counted as a real grant),
+# so `sudo systemctl restart couchside` (what these verbs used to run) does
+# NOT match it, demands a password, and with 2>/dev/null attached fails
+# SILENTLY. Measured on a real box 2026-08-16: `couchside allow-launchers on`
+# wrote the config correctly, reported success, and the agent went on serving
+# the old value because the restart never happened. Same for allow-updates and
+# tls, where `tls off` left HTTPS up while telling the user it was off.
+#
+# -n so it can never hang waiting on a password, the granted argv verbatim, and
+# a LOUD message when neither path works -- the silence is what hid this.
+_restart_agent() {
+    sudo -n systemctl restart --no-block couchside.service 2>/dev/null && return 0
+    systemctl --user restart couchside 2>/dev/null && return 0
+    echo "warning: could not restart the agent, so this change is NOT live yet." >&2
+    echo "         Run:  sudo systemctl restart couchside" >&2
+    return 1
+}
+
+# Ask a yes/no question on the CONTROLLING TERMINAL, never stdin, so it works
+# when this script is piped and can never be answered by a piped "y". Returns
+# 0 = yes, 1 = anything else, 2 = no terminal at all. The caller decides what
+# 2 means; for an opt-in it must be "fail closed", never "default to yes".
+# Factored out of the /dev/tty read so tests/test_decky_optin.sh can stub the
+# FUNCTION after eval'ing the shipped text (the `sudo() { "$@"; }` precedent)
+# instead of rewriting it.
+confirm_tty() {
+    local ans=""
+    printf '%s ' "$1"
+    read -r ans </dev/tty 2>/dev/null || { echo; echo "No terminal for the prompt — rerun from an interactive shell."; return 2; }
+    case "$ans" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}
+
+case "${1:-help}" in
+  portal)
+    if [ "$#" != 2 ] || [[ ! "$2" =~ ^(enable|disable|status|headless)$ ]]; then
+        echo "Usage: couchside portal status|enable|disable|headless" >&2
+        exit 2
+    fi
+    if [ ! -f "$DIR/portal_addon.py" ] || [ -L "$DIR/portal_addon.py" ]; then
+        echo "Update Couchside to a release with Portal support on this device." >&2
+        exit 1
+    fi
+    if [ "$2" = headless ]; then
+        confirm_tty "Start a private Steam display and allow setup from your paired phone? [y/N]" || exit 1
+        exec /usr/bin/python3 -IB "$DAEMON" --portal-headless
+    fi
+    if [ "$2" != status ]; then
+        confirm_tty "Do you want to $2 Couchside Portal on this device? [y/N]" || exit 1
+    fi
+    exec /usr/bin/python3 -IB "$DIR/portal_addon.py" "$2"
+    ;;
+  virtual-controller)
+    shift
+    if [ "$#" = 1 ] && [ "$1" = --handheld ]; then
+        exec python3 -IB "$DAEMON" --handheld-launcher open
+    fi
+    exec bash "$DIR/virtual-controller-setup.sh" "$@"
+    ;;
+  update|upgrade)
+    yes=0; force=0
+    for a in "$@"; do
+      case "$a" in
+        -y|--yes) yes=1 ;;
+        -f|--force|--reinstall) force=1 ;;
+      esac
+    done
+    installed="$(grep -m1 '^VERSION' "$DAEMON" 2>/dev/null | cut -d'"' -f2 || echo unknown)"
+    echo "Couchside agent — installed ${installed}"
+
+    # Latest AGENT version, from the signed release asset (NOT the release tag,
+    # which is the app version). Best-effort: empty on a failed fetch.
+    latest="$(curl -fsSL -m 10 "$AGENT_VER_URL" 2>/dev/null | tr -d '[:space:]')"
+
+    # Release tag + notes for the human-readable preview (tab-separated so we can
+    # reassemble and splice in the agent version). Best-effort.
+    info="$(curl -fsSL -m 10 -H 'Accept: application/vnd.github+json' "$RELEASE_API" 2>/dev/null \
+      | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin)
+    tag=d.get("tag_name") or "?"
+    body=(d.get("body") or "").strip() or "(no release notes published)"
+    print(tag+"\t"+body)
+except Exception:
+    sys.exit(1)' 2>/dev/null)"
+    tag="${info%%$'\t'*}"; body="${info#*$'\t'}"
+    [ -n "$tag" ] || tag="?"
+
+    # Decide whether a NEWER agent is actually published. Compare agent-to-agent
+    # as integer tuples (2.9.10 > 2.9.9). If we couldn't fetch the latest version,
+    # fall through and let the user decide (best-effort, as before).
+    available=1
+    if [ -n "$latest" ] && [ "$installed" != "unknown" ]; then
+      if python3 - "$installed" "$latest" <<'PY'
+import re, sys
+def t(s): return tuple(int(x) for x in re.findall(r'\d+', s))
+sys.exit(0 if t(sys.argv[2]) > t(sys.argv[1]) else 1)
+PY
+      then available=1; else available=0; fi
+    fi
+
+    verline="Latest release: ${tag}"
+    [ -n "$latest" ] && verline="${verline} (agent ${latest})"
+
+    # Already current is NOT the same as healthy. An OS update can take the
+    # installer's root-owned files out of /etc while the agent binary in $HOME
+    # stays current (SteamOS dropped /etc/couchside, the udev rules and
+    # modules-load on a real Deck while the agent kept running). The full
+    # installer rewrites every one of them, so a damaged box must not be told
+    # "Nothing to update" -- it reinstalls instead. Readable as this user: the
+    # token is ours, the rest are world-readable.
+    lost=""
+    for p in /etc/couchside/token /etc/udev/rules.d/99-couchside-uinput.rules \
+             /etc/modules-load.d/couchside-uinput.conf \
+             /etc/udev/rules.d/99-couchside-rtc.rules; do
+      [ -s "$p" ] || lost="$lost $p"
+    done
+    if [ -n "$lost" ] && [ "$force" -ne 1 ]; then
+      echo
+      echo "This box's installation is damaged -- missing:$lost"
+      echo "(an OS update can remove these). Re-running the installer to restore them;"
+      echo "that needs your password unless passwordless sudo is set up on this box."
+      force=1
+    fi
+
+    # Already current (and not forced): say so plainly and stop. No misleading
+    # prompt, no needless reinstall.
+    if [ "$available" -eq 0 ] && [ "$force" -ne 1 ]; then
+      echo
+      echo "$verline"
+      echo "You're on the latest agent (${installed}). Nothing to update."
+      echo "Re-run with --force to reinstall the current version anyway."
+      exit 0
+    fi
+
+    # An update is available (or --force). Show the notes BEFORE confirming.
+    echo
+    echo "$verline"
+    if [ -n "$body" ]; then
+      echo
+      echo "Changes:"
+      printf '%s\n' "$body"
+    else
+      echo "(could not fetch release notes; you can still proceed)"
+    fi
+    echo
+
+    if [ "$yes" -ne 1 ]; then
+      printf 'Update now? [y/N] '
+      # Read from the terminal. If there's no tty (piped / non-interactive),
+      # DON'T block on stdin — default to cancel; use `couchside update -y`.
+      ans=""
+      read -r ans </dev/tty 2>/dev/null || { echo; echo "No terminal for the prompt — re-run as: couchside update -y"; exit 0; }
+      case "$ans" in y|Y|yes|YES) ;; *) echo "Cancelled."; exit 0 ;; esac
+    fi
+    # On a Decky box the Couchside plugin owns the agent; the installer is
+    # Decky-aware (it refreshes the plugin and leaves the standalone service
+    # dormant for the plugin to run), so `couchside update` still does the right
+    # thing — it just updates the plugin rather than the standalone service.
+    # UNLESS the owner turned the panel off: the installer remembers that in
+    # /var/lib/couchside/no-decky-panel and runs the standalone service, so say
+    # that instead of promising a plugin update. The plugin line needs Decky
+    # Loader itself AND our panel on disk -- a bare ~/homebrew/plugins is left
+    # behind by Decky's own uninstaller and proves neither.
+    if [ -e /var/lib/couchside/no-decky-panel ]; then
+      echo "The Couchside panel for Decky Loader is OFF on this box — updating the standalone agent."
+      echo "(Want the panel back?  curl -fsSL ${INSTALL_URL} | bash -s -- --decky)"
+    elif [ -d "$HOME/homebrew/plugins/Couchside" ] \
+         && { [ -f /etc/systemd/system/plugin_loader.service ] || [ -e "$HOME/homebrew/services/PluginLoader" ]; }; then
+      echo "Decky Loader detected — updating the Couchside plugin (it owns the agent on this box)."
+    fi
+    echo "Updating from ${INSTALL_URL} ..."
+    # A box installed with --no-sudoers has a (g1) manifest that names
+    # token_canonical but no sudoers_grant. Carry the flag into the re-run so a
+    # damage-triggered reinstall never installs the grant the owner declined.
+    # Read as this user (the manifest is ours); no manifest -> no flags.
+    flags=""
+    m=/var/lib/couchside/install-manifest
+    if [ -f "$m" ] && [ ! -L "$m" ] && grep -qx token_canonical "$m" 2>/dev/null \
+       && ! grep -qx sudoers_grant "$m" 2>/dev/null; then
+      flags=" -s -- --no-sudoers"
+      echo "(installed with --no-sudoers; keeping that)"
+    fi
+    # exec so THIS couchside process is replaced by the updater: the installer
+    # overwrites this very script, and a still-running bash would then read the
+    # new file's bytes at its old offset and error out. exec frees our file.
+    exec bash -c "curl -fsSL '$INSTALL_URL' | bash$flags"
+    ;;
+  pair)
+    exec "${DIR}/couchside-pair"
+    ;;
+  version|-v|--version)
+    grep -m1 '^VERSION' "$DAEMON" 2>/dev/null | cut -d'"' -f2 || echo "unknown"
+    ;;
+  status)
+    systemctl --user status couchside.service 2>/dev/null \
+      || systemctl status couchside.service 2>/dev/null || true
+    ;;
+  allow-updates)
+    # Opt-in: let the phone app trigger an update (POST /api/update/apply).
+    # OFF by default. Must be set HERE on the box (not by the app), so the
+    # capability only exists when you consciously enable it. Edits config.json
+    # (user-owned state dir) + restarts the agent — no sudo: the desktop user
+    # owns the state dir, and a sudo write would re-root the file the agent must
+    # itself be able to rewrite.
+    case "${2:-}" in
+      on|off)
+        val="false"; [ "$2" = "on" ] && val="true"
+        python3 - "$val" "$CFG" <<'PY' || { echo "failed to update config" >&2; exit 1; }
+import json, os, sys
+val = sys.argv[1] == "true"
+p = sys.argv[2]
+try:
+    with open(p) as f: d = json.load(f)
+    if not isinstance(d, dict): d = {}
+except Exception:
+    d = {}
+d["allow_app_update"] = val
+os.makedirs(os.path.dirname(p), exist_ok=True)
+tmp = p + ".tmp"
+with open(tmp, "w") as f: json.dump(d, f, indent=2)
+os.replace(tmp, p)
+PY
+        _restart_agent
+        echo "App-triggered updates: ${2}"
+        ;;
+      ""|status)
+        grep -q '"allow_app_update"[[:space:]]*:[[:space:]]*true' "$CFG" 2>/dev/null \
+          && echo "App-triggered updates: on" || echo "App-triggered updates: off"
+        ;;
+      *) echo "usage: couchside allow-updates on|off" >&2; exit 2 ;;
+    esac
+    ;;
+  allow-system-updates)
+    # OPT-IN, root-touching: grant the agent passwordless sudo for the FIXED
+    # update wrapper(s), so the phone app can update system flatpaks. OFF by
+    # default. Must be run HERE on the box — the app can never enable this
+    # itself. The grant names exact root-owned wrapper paths, never the package
+    # managers, so a token holder can trigger these updates and nothing else.
+    WRAP="/etc/couchside/couchside-flatpak-update"
+    OSWRAP="/etc/couchside/couchside-os-update"
+    UPD_SUDOERS="/etc/sudoers.d/zz-couchside-updates"
+    case "${2:-}" in
+      on)
+        # At least one wrapper must exist (flatpak and/or OS, depending on
+        # what this box has). Grant only the ones present.
+        [ -x "$WRAP" ] || [ -x "$OSWRAP" ] || { echo "error: no update wrapper installed — re-run install.sh first" >&2; exit 1; }
+        echo "This grants the Couchside agent (and so anyone holding this box's"
+        echo "pairing token) the ability to run SYSTEM updates as root, via fixed"
+        echo "root-owned scripts that accept no arbitrary arguments:"
+        echo
+        [ -x "$WRAP" ]   && echo "    $WRAP   (flatpak apps)"
+        [ -x "$OSWRAP" ] && echo "    $OSWRAP   (OS image, staged for next boot)"
+        echo
+        echo "It cannot install new software or run arbitrary commands — only"
+        echo "update what is already installed, from already-trusted sources."
+        echo "Turn it off anytime:  couchside allow-system-updates off"
+        echo
+        printf 'Enable? [y/N] '
+        ans=""
+        read -r ans </dev/tty 2>/dev/null || { echo; echo "No terminal for the prompt — rerun from an interactive shell."; exit 1; }
+        case "$ans" in y|Y|yes|YES) ;; *) echo "Cancelled."; exit 0 ;; esac
+        tmpf="$(mktemp)"
+        cat > "$tmpf" <<GRANT
+# couchside OPT-IN (couchside allow-system-updates): let the agent run exactly
+# these fixed, root-owned, zero-argument update wrappers without a password.
+# Remove with: couchside allow-system-updates off
+$([ -x "$WRAP" ]   && echo "$(id -un) ALL=(root) NOPASSWD: $WRAP")
+$([ -x "$OSWRAP" ] && echo "$(id -un) ALL=(root) NOPASSWD: $OSWRAP")
+GRANT
+        sudo visudo -cf "$tmpf" || { rm -f "$tmpf"; echo "sudoers validation failed — nothing installed" >&2; exit 1; }
+        sudo install -m 0440 -o root -g root "$tmpf" "$UPD_SUDOERS"
+        rm -f "$tmpf"
+        echo "System updates from the app: on"
+        ;;
+      off)
+        sudo rm -f "$UPD_SUDOERS"
+        echo "System updates from the app: off"
+        ;;
+      ""|status)
+        sudo test -e "$UPD_SUDOERS" 2>/dev/null \
+          && echo "System updates from the app: on" \
+          || echo "System updates from the app: off"
+        ;;
+      *) echo "usage: couchside allow-system-updates on|off" >&2; exit 2 ;;
+    esac
+    ;;
+  allow-ports)
+    # OPT-IN: let the phone app install / remove Couchside-Ports (game ports
+    # from the frozen catalogue the agent ships). OFF by default and set HERE on
+    # the box — the app can never enable it itself. UNLIKE allow-decky this
+    # touches NO root: ports install as the desktop user (~/Applications + user
+    # Steam shortcuts), so the only artefact is a marker file whose existence IS
+    # the consent. The agent only ever runs the FROZEN bootstrap URL of a port
+    # the owner installed; a port ships the engine only and the player always
+    # supplies their own game dump — no game data is ever downloaded.
+    PORTS_MARKER="/etc/couchside/allow-ports"
+    case "${2:-}" in
+      on)
+        echo "Couchside-Ports installs a game PORT onto this box: the agent downloads"
+        echo "the port's engine (an AppImage) from its pinned GitHub release over TLS and"
+        echo "runs its installer AS YOUR DESKTOP USER (no root). Game ports ship the engine"
+        echo "ONLY — you always supply your own legally-dumped game files; nothing copies a"
+        echo "game for you."
+        echo
+        echo "Turning this on lets the Couchside app (and so anyone holding this box's"
+        echo "pairing token) install or remove any port in the catalogue the agent ships."
+        echo "Turn it off anytime:  couchside allow-ports off"
+        echo
+        confirm_tty 'Enable? [y/N]'; rc=$?
+        [ "$rc" -eq 2 ] && exit 1
+        [ "$rc" -eq 0 ] || { echo "Cancelled."; exit 0; }
+        sudo mkdir -p /etc/couchside
+        tmpf="$(mktemp)"
+        printf '# Written by `couchside allow-ports on`. While this file exists the Couchside\n# app may install/remove game ports (engine-only) from the agent catalogue.\n# Remove with: couchside allow-ports off\n' > "$tmpf"
+        sudo install -m 0644 -o root -g root "$tmpf" "$PORTS_MARKER"
+        rm -f "$tmpf"
+        echo "Port installs from the app: on"
+        ;;
+      off)
+        sudo rm -f "$PORTS_MARKER"
+        echo "Port installs from the app: off"
+        ;;
+      ""|status)
+        if sudo test -e "$PORTS_MARKER" 2>/dev/null; then
+          echo "Port installs from the app: on"
+        else
+          echo "Port installs from the app: off"
+        fi
+        ;;
+      *) echo "usage: couchside allow-ports on|off|status" >&2; exit 2 ;;
+    esac
+    ;;
+  allow-decky)
+    # OPT-IN, root-touching: let the phone app install / repair / remove Decky
+    # Loader and install its store plugins. OFF by default and must be run
+    # HERE on the box — the app can never enable this itself, and no flag or
+    # environment variable enables it non-interactively. Two artefacts, both
+    # written only here: a sudoers grant on the two EXACT `systemctl start`
+    # argvs for the pinned oneshot units (the wrapper they run gets NO grant of
+    # its own), and the marker file that the helper, the units'
+    # ConditionPathExists= and the wrapper itself all check. Deliberately NOT
+    # folded into allow-system-updates: that one promises it "cannot install
+    # new software", and this one is exactly that.
+    DECKY_WRAP="/etc/couchside/couchside-decky-loader"
+    DECKY_UNIT_TMPL="/etc/systemd/system/couchside-decky-loader@.service"
+    DECKY_MARKER="/etc/couchside/allow-decky"
+    DECKY_DECLINED="/etc/couchside/decky-optin-declined"
+    DECKY_SUDOERS="/etc/sudoers.d/zz-couchside-decky"
+    case "${2:-}" in
+      on)
+        [ -x "$DECKY_WRAP" ] && [ -f "$DECKY_UNIT_TMPL" ] || { echo "error: the Decky Loader manager is not installed — re-run install.sh first" >&2; exit 1; }
+        # The material fact FIRST, in this wording (project_decky-manager.md §5).
+        echo "Decky Loader runs as root from your home directory. On a Decky box, anyone"
+        echo "who can act as your desktop user — including a paired phone, through the"
+        echo "gamepad — can become root. That is Decky's design, not something Couchside"
+        echo "can wall off."
+        echo
+        echo "Turning this on lets the Couchside app (and so anyone holding this box's"
+        echo "pairing token):"
+        echo
+        echo "  * install, repair or remove Decky Loader as a ROOT service, downloaded"
+        echo "    from GitHub over TLS — Decky publishes NO checksum for it, so TLS plus"
+        echo "    a pinned download host is the only verification there is;"
+        echo "  * install plugins from Decky's curated store. Decky Loader sha256-checks"
+        echo "    each one against the store's hash, but plugins run as your user or,"
+        echo "    when a plugin is flagged for it, AS ROOT."
+        echo
+        echo "The root work is one fixed procedure (/etc/couchside/couchside-decky-loader,"
+        echo "root-owned, install|uninstall only) started through a pinned systemd unit."
+        echo "Turn it off anytime:  couchside allow-decky off"
+        echo
+        confirm_tty 'Enable? [y/N]'; rc=$?
+        [ "$rc" -eq 2 ] && exit 1
+        [ "$rc" -eq 0 ] || { echo "Cancelled."; exit 0; }
+        tmpf="$(mktemp)"
+        cat > "$tmpf" <<GRANT
+# couchside OPT-IN (couchside allow-decky): let the agent START exactly these
+# two pinned oneshot units (install / uninstall Decky Loader) without a
+# password. The wrapper they run has NO grant of its own, so this can never
+# run it with any other argument. Remove with: couchside allow-decky off
+$([ -f "$DECKY_UNIT_TMPL" ] && echo "$(id -un) ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block couchside-decky-loader@install.service")
+$([ -f "$DECKY_UNIT_TMPL" ] && echo "$(id -un) ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block couchside-decky-loader@uninstall.service")
+GRANT
+        sudo visudo -cf "$tmpf" || { rm -f "$tmpf"; echo "sudoers validation failed — nothing installed" >&2; exit 1; }
+        sudo install -m 0440 -o root -g root "$tmpf" "$DECKY_SUDOERS"
+        # The marker: root-owned 0644 so the agent (the desktop user) can see it
+        # but never write it. Its existence IS the consent.
+        printf '# Written by `couchside allow-decky on`. While this file exists the Couchside\n# app may install/repair/remove Decky Loader and its plugins on this box.\n# Remove with: couchside allow-decky off\n' > "$tmpf"
+        sudo install -m 0644 -o root -g root "$tmpf" "$DECKY_MARKER"
+        rm -f "$tmpf"
+        sudo rm -f "$DECKY_DECLINED"
+        echo "Decky management from the app: on"
+        ;;
+      off)
+        sudo rm -f "$DECKY_SUDOERS" "$DECKY_MARKER"
+        echo "Decky management from the app: off"
+        ;;
+      ""|status)
+        if sudo test -e "$DECKY_MARKER" 2>/dev/null; then
+          echo "Decky management from the app: on"
+        else
+          echo "Decky management from the app: off"
+        fi
+        [ -x "$DECKY_WRAP" ] && [ -f "$DECKY_UNIT_TMPL" ] \
+          || echo "(the Decky Loader manager is not installed — re-run install.sh before turning it on)"
+        ;;
+      *) echo "usage: couchside allow-decky on|off|status" >&2; exit 2 ;;
+    esac
+    ;;
+  allow-launchers)
+    # Opt-in: let the phone app CREATE custom launchers (POST /api/launchers).
+    # OFF by default. A launcher's argv is run verbatim as the desktop user, so
+    # remote creation is arbitrary user-level command exec for any token holder.
+    # Must be set HERE on the box, not by the app. Triggering launchers you
+    # already defined is unaffected; this only gates minting new ones remotely.
+    case "${2:-}" in
+      on|off)
+        val="false"; [ "$2" = "on" ] && val="true"
+        # NO sudo, same as allow-updates above: the desktop user owns the state
+        # dir, and a sudo write would os.replace() the file into root ownership
+        # — after which the agent (which runs as that user) can no longer rewrite
+        # it, and every TV pairing / launcher edit 500s. This verb used to shell
+        # out with sudo AND at the wrong path; both halves are the fix.
+        python3 - "$val" "$CFG" <<'PY' || { echo "failed to update config" >&2; exit 1; }
+import json, os, sys
+val = sys.argv[1] == "true"
+p = sys.argv[2]
+try:
+    with open(p) as f: d = json.load(f)
+    if not isinstance(d, dict): d = {}
+except Exception:
+    d = {}
+d["allow_app_launchers"] = val
+os.makedirs(os.path.dirname(p), exist_ok=True)
+tmp = p + ".tmp"
+with open(tmp, "w") as f: json.dump(d, f, indent=2)
+os.replace(tmp, p)
+PY
+        _restart_agent
+        echo "App-created launchers: ${2}  (${CFG})"
+        ;;
+      ""|status)
+        # Print the file that was read. A status line that names its source
+        # cannot silently report on a config nothing loads, which is exactly
+        # how this verb lied for as long as it did.
+        grep -q '"allow_app_launchers"[[:space:]]*:[[:space:]]*true' "$CFG" 2>/dev/null \
+          && echo "App-created launchers: on  (${CFG})" \
+          || echo "App-created launchers: off  (${CFG})"
+        ;;
+      *) echo "usage: couchside allow-launchers on|off" >&2; exit 2 ;;
+    esac
+    ;;
+  new-token)
+    # Revocation: mint a NEW bearer token, invalidating every paired phone at
+    # once. This is the remedy for a lost/stolen phone or a token that leaked
+    # (scrollback, screenshot, screen share): the agent has ONE shared token,
+    # so cutting off one device means rotating it for all of them. The token
+    # itself is never printed (same rule as the install banner, KI-022) — the
+    # new QR carries it to the camera and nowhere else.
+    TOKEN_FILE="/etc/couchside/token"
+    echo "This mints a NEW pairing token and restarts the agent."
+    echo "EVERY paired phone stops working until it re-pairs (scan the new QR"
+    echo "or PIN-pair again from the app's Setup tab)."
+    printf 'Continue? [y/N] '
+    ans=""
+    read -r ans </dev/tty 2>/dev/null || { echo; echo "No terminal for the prompt — rerun from an interactive shell."; exit 1; }
+    case "$ans" in y|Y|yes|YES) ;; *) echo "Cancelled."; exit 0 ;; esac
+    if command -v openssl >/dev/null 2>&1; then
+      new="$(openssl rand -hex 24)"
+    else
+      new="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+    fi
+    # Canonical first: the agent reads /etc/couchside/token before anything
+    # else, so this write IS the revocation. Recreate the directory if an OS
+    # update removed it.
+    sudo mkdir -p "$(dirname "$TOKEN_FILE")"
+    printf '%s\n' "$new" | sudo tee "$TOKEN_FILE" >/dev/null || { echo "failed to write $TOKEN_FILE" >&2; exit 1; }
+    sudo chmod 600 "$TOKEN_FILE"
+    sudo chown "$(id -un)" "$TOKEN_FILE"
+    # Mirror (the agent's fallback if the file above is ever lost). The agent
+    # also re-syncs it on start, so a failure here is not fatal.
+    STATE_TOKEN="/var/lib/couchside/token"
+    if sudo test -d "$(dirname "$STATE_TOKEN")"; then
+      { printf '%s\n' "$new" | sudo tee "$STATE_TOKEN" >/dev/null && sudo chmod 600 "$STATE_TOKEN" && sudo chown "$(id -un)" "$STATE_TOKEN"; } \
+        || echo "note: could not update $STATE_TOKEN (the agent re-syncs it on restart)" >&2
+    fi
+    # Restart so the auth gate compares against the NEW token (the agent loads
+    # it at startup; without this the old token would still authorize).
+    _restart_agent
+    echo "New token minted. Old pairings are now invalid."
+    echo "Show the new pairing QR on this box's screen with:  couchside pair"
+    ;;
+  tls)
+    # On-wire encryption (agent >= 2.9.88 defaults ON: HTTPS beside plaintext,
+    # dual-listen). This flips config.json's tls.enabled and restarts the
+    # agent. Config lives in the user-owned state dir, so no sudo — same as
+    # allow-updates. Uses the hoisted $CFG (one source of truth for all verbs).
+    case "${2:-status}" in
+      on|off)
+        if [ "$2" = "off" ]; then
+          echo "NOTE: a phone that already pinned this box's certificate FAILS"
+          echo "CLOSED rather than silently downgrading to plaintext — after"
+          echo "turning TLS off, such a phone will show the box as unreachable"
+          echo "until you remove and re-pair it."
+        fi
+        val="false"; [ "$2" = "on" ] && val="true"
+        python3 - "$val" "$CFG" <<'PY' || { echo "failed to update config" >&2; exit 1; }
+import json, os, sys
+val = sys.argv[1] == "true"
+p = sys.argv[2]
+try:
+    with open(p) as f: d = json.load(f)
+    if not isinstance(d, dict): d = {}
+except Exception:
+    d = {}
+tls = d.get("tls")
+if not isinstance(tls, dict): tls = {}
+tls["enabled"] = val
+d["tls"] = tls
+os.makedirs(os.path.dirname(p), exist_ok=True)
+tmp = p + ".tmp"
+with open(tmp, "w") as f: json.dump(d, f, indent=2)
+os.replace(tmp, p)
+PY
+        _restart_agent
+        echo "TLS (HTTPS listener): ${2}"
+        ;;
+      status)
+        # LIVE state, not the config's opinion: /api/ping advertises tls_port
+        # only while the HTTPS listener is actually up (a box without openssl
+        # degrades closed to plaintext even with tls.enabled true).
+        PORT="$(python3 - "$CFG" <<'PY' 2>/dev/null || echo 8787
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        print(json.load(f).get("port") or 8787)
+except Exception:
+    print(8787)
+PY
+)"
+        ping="$(curl -fsS --max-time 3 "http://127.0.0.1:${PORT}/api/ping" 2>/dev/null)"
+        if [ -z "$ping" ]; then
+          echo "agent not reachable on 127.0.0.1:${PORT} — is the service running?"
+          exit 1
+        fi
+        printf '%s' "$ping" | python3 -c 'import json,sys
+d = json.load(sys.stdin)
+p = d.get("tls_port")
+if p:
+    print("TLS: on — HTTPS listener on port %s" % p)
+    print("  cert sha256: %s" % d.get("tls_fp", "?"))
+    print("  spki sha256: %s" % d.get("tls_spki", "?"))
+else:
+    print("TLS: off — plaintext only")'
+        ;;
+      *) echo "usage: couchside tls on|off|status" >&2; exit 2 ;;
+    esac
+    ;;
+  help|-h|--help|"")
+    cat <<USAGE
+couchside — manage the Couchside agent on this box
+  couchside update          show the release notes, then update on confirm
+  couchside update -y       update without the prompt
+  couchside portal status|enable|disable|headless   manage the optional Portal beta on supported devices
+  couchside virtual-controller --handheld   add the Steam tile and find a PC without a phone
+  couchside virtual-controller [USER@]HOST   set up the controller using SSH from the handheld
+  couchside allow-updates on|off   let (or stop) the phone app trigger updates
+  couchside allow-system-updates on|off   let the app run system package updates (root, via fixed wrappers)
+  couchside allow-decky on|off|status     let the app install/manage Decky Loader + plugins (root; shows what it grants first)
+  couchside allow-launchers on|off let (or stop) the phone app create launchers
+  couchside allow-ports on|off|status     let the app install/remove game ports (engine-only; you supply your own game dump)
+  couchside new-token       mint a new pairing token (revokes EVERY paired phone)
+  couchside tls on|off|status      the HTTPS listener (on by default; status shows
+                            the live cert fingerprints)
+  couchside pair            show the pairing QR on this box's screen
+  couchside version         print the installed agent version
+  couchside status          show the agent service status
+Decky Loader panel off (remembered across updates) / back on:
+  curl -fsSL https://couchside.tv/install.sh | bash -s -- --no-decky   (or --decky)
+USAGE
+    ;;
+  *)
+    echo "couchside: unknown command '${1}'  (try: couchside help)" >&2
+    exit 2
+    ;;
+esac
+CLIEOF
+chmod +x "$CLI"
+note "wrote $CLI"
 
 # ---------------------------------------------------------------------------
 # (c2) Detached update fast-path — restart without a password, or finish clean
@@ -2565,623 +3383,6 @@ PAIREOF
 chmod +x "$PAIR_SCRIPT"
 note "wrote $PAIR_SCRIPT"
 
-# ---------------------------------------------------------------------------
-# couchside CLI: a one-word manager on PATH so updating never needs the full
-# curl one-liner again. `couchside update` re-runs THIS installer, which pulls
-# the latest agent + Decky plugin, re-verifies, and restarts — an in-place
-# upgrade. ~/.local/bin is on PATH under systemd user sessions (SteamOS/Bazzite
-# included); if it isn't, we note it.
-CLI_DIR="${HOME}/.local/bin"
-CLI="${CLI_DIR}/couchside"
-say "Installing the couchside command ($CLI)"
-mkdir -p "$CLI_DIR"
-# Keep the release verifier local so the opt-in command never pipes a fresh
-# installer into a shell. These are public keys and the two functions above.
-{
-    declare -p AGENT_BASE RELEASE_PUBKEY_PEM RELEASE_PUBKEY_PEM_BACKUP
-    declare -f verify_release_sig virtual_controller_setup
-    echo 'virtual_controller_setup "$@"'
-} > "$INSTALL_DIR/virtual-controller-setup.sh"
-cat > "$CLI" <<'CLIEOF'
-#!/usr/bin/env bash
-# couchside — manage the Couchside agent on this box.
-set -u
-INSTALL_URL="https://couchside.tv/install.sh"
-RELEASE_API="https://api.github.com/repos/emerytech/couchside/releases/latest"
-# The AGENT version of the latest release (a signed release asset). This is the
-# right number to compare against — the release TAG is the APP version, a
-# separate numbering scheme, so tag-vs-agent looks mismatched. Same asset the
-# box-side update check (couchsided.py) uses.
-AGENT_VER_URL="https://github.com/emerytech/couchside/releases/latest/download/agent-version.txt"
-DIR="${HOME}/.local/opt/couchside"
-DAEMON="${DIR}/couchsided.py"
-# THE config the agent actually reads. The unit's ExecStart carries
-# `--config <this>` (install.sh CONFIG_FILE -> couchside.service), and
-# couchsided.py's load_config() opens exactly that path with no fallback.
-#
-# ONE variable for every verb that edits or REPORTS config, because the
-# alternative already failed: `allow-launchers` had the pre-2.9 /etc path
-# hardcoded, so the write and its own status grep agreed with each other and
-# with nothing else. Turning it on did nothing, and status then said "on".
-CFG="/var/lib/couchside/config.json"
-
-# Restart the agent so a config edit actually TAKES EFFECT.
-#
-# The argv here is not free-form: the sudoers grant install.sh writes is
-# EXACT-argument, allowing only
-#     /usr/bin/systemctl restart --no-block couchside.service
-# (spelled as a passwordless rule in the sudoers block above -- deliberately not
-# quoted verbatim here, because tests/test_readme_sudo_grants.py counts those
-# rules textually and a comment that looks like one is counted as a real grant),
-# so `sudo systemctl restart couchside` (what these verbs used to run) does
-# NOT match it, demands a password, and with 2>/dev/null attached fails
-# SILENTLY. Measured on a real box 2026-08-16: `couchside allow-launchers on`
-# wrote the config correctly, reported success, and the agent went on serving
-# the old value because the restart never happened. Same for allow-updates and
-# tls, where `tls off` left HTTPS up while telling the user it was off.
-#
-# -n so it can never hang waiting on a password, the granted argv verbatim, and
-# a LOUD message when neither path works -- the silence is what hid this.
-_restart_agent() {
-    sudo -n systemctl restart --no-block couchside.service 2>/dev/null && return 0
-    systemctl --user restart couchside 2>/dev/null && return 0
-    echo "warning: could not restart the agent, so this change is NOT live yet." >&2
-    echo "         Run:  sudo systemctl restart couchside" >&2
-    return 1
-}
-
-# Ask a yes/no question on the CONTROLLING TERMINAL, never stdin, so it works
-# when this script is piped and can never be answered by a piped "y". Returns
-# 0 = yes, 1 = anything else, 2 = no terminal at all. The caller decides what
-# 2 means; for an opt-in it must be "fail closed", never "default to yes".
-# Factored out of the /dev/tty read so tests/test_decky_optin.sh can stub the
-# FUNCTION after eval'ing the shipped text (the `sudo() { "$@"; }` precedent)
-# instead of rewriting it.
-confirm_tty() {
-    local ans=""
-    printf '%s ' "$1"
-    read -r ans </dev/tty 2>/dev/null || { echo; echo "No terminal for the prompt — rerun from an interactive shell."; return 2; }
-    case "$ans" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
-}
-
-case "${1:-help}" in
-  virtual-controller)
-    shift
-    if [ "$#" = 1 ] && [ "$1" = --handheld ]; then
-        exec python3 -IB "$DAEMON" --handheld-launcher open
-    fi
-    exec bash "$DIR/virtual-controller-setup.sh" "$@"
-    ;;
-  update|upgrade)
-    yes=0; force=0
-    for a in "$@"; do
-      case "$a" in
-        -y|--yes) yes=1 ;;
-        -f|--force|--reinstall) force=1 ;;
-      esac
-    done
-    installed="$(grep -m1 '^VERSION' "$DAEMON" 2>/dev/null | cut -d'"' -f2 || echo unknown)"
-    echo "Couchside agent — installed ${installed}"
-
-    # Latest AGENT version, from the signed release asset (NOT the release tag,
-    # which is the app version). Best-effort: empty on a failed fetch.
-    latest="$(curl -fsSL -m 10 "$AGENT_VER_URL" 2>/dev/null | tr -d '[:space:]')"
-
-    # Release tag + notes for the human-readable preview (tab-separated so we can
-    # reassemble and splice in the agent version). Best-effort.
-    info="$(curl -fsSL -m 10 -H 'Accept: application/vnd.github+json' "$RELEASE_API" 2>/dev/null \
-      | python3 -c 'import json,sys
-try:
-    d=json.load(sys.stdin)
-    tag=d.get("tag_name") or "?"
-    body=(d.get("body") or "").strip() or "(no release notes published)"
-    print(tag+"\t"+body)
-except Exception:
-    sys.exit(1)' 2>/dev/null)"
-    tag="${info%%$'\t'*}"; body="${info#*$'\t'}"
-    [ -n "$tag" ] || tag="?"
-
-    # Decide whether a NEWER agent is actually published. Compare agent-to-agent
-    # as integer tuples (2.9.10 > 2.9.9). If we couldn't fetch the latest version,
-    # fall through and let the user decide (best-effort, as before).
-    available=1
-    if [ -n "$latest" ] && [ "$installed" != "unknown" ]; then
-      if python3 - "$installed" "$latest" <<'PY'
-import re, sys
-def t(s): return tuple(int(x) for x in re.findall(r'\d+', s))
-sys.exit(0 if t(sys.argv[2]) > t(sys.argv[1]) else 1)
-PY
-      then available=1; else available=0; fi
-    fi
-
-    verline="Latest release: ${tag}"
-    [ -n "$latest" ] && verline="${verline} (agent ${latest})"
-
-    # Already current is NOT the same as healthy. An OS update can take the
-    # installer's root-owned files out of /etc while the agent binary in $HOME
-    # stays current (SteamOS dropped /etc/couchside, the udev rules and
-    # modules-load on a real Deck while the agent kept running). The full
-    # installer rewrites every one of them, so a damaged box must not be told
-    # "Nothing to update" -- it reinstalls instead. Readable as this user: the
-    # token is ours, the rest are world-readable.
-    lost=""
-    for p in /etc/couchside/token /etc/udev/rules.d/99-couchside-uinput.rules \
-             /etc/modules-load.d/couchside-uinput.conf \
-             /etc/udev/rules.d/99-couchside-rtc.rules; do
-      [ -s "$p" ] || lost="$lost $p"
-    done
-    if [ -n "$lost" ] && [ "$force" -ne 1 ]; then
-      echo
-      echo "This box's installation is damaged -- missing:$lost"
-      echo "(an OS update can remove these). Re-running the installer to restore them;"
-      echo "that needs your password unless passwordless sudo is set up on this box."
-      force=1
-    fi
-
-    # Already current (and not forced): say so plainly and stop. No misleading
-    # prompt, no needless reinstall.
-    if [ "$available" -eq 0 ] && [ "$force" -ne 1 ]; then
-      echo
-      echo "$verline"
-      echo "You're on the latest agent (${installed}). Nothing to update."
-      echo "Re-run with --force to reinstall the current version anyway."
-      exit 0
-    fi
-
-    # An update is available (or --force). Show the notes BEFORE confirming.
-    echo
-    echo "$verline"
-    if [ -n "$body" ]; then
-      echo
-      echo "Changes:"
-      printf '%s\n' "$body"
-    else
-      echo "(could not fetch release notes; you can still proceed)"
-    fi
-    echo
-
-    if [ "$yes" -ne 1 ]; then
-      printf 'Update now? [y/N] '
-      # Read from the terminal. If there's no tty (piped / non-interactive),
-      # DON'T block on stdin — default to cancel; use `couchside update -y`.
-      ans=""
-      read -r ans </dev/tty 2>/dev/null || { echo; echo "No terminal for the prompt — re-run as: couchside update -y"; exit 0; }
-      case "$ans" in y|Y|yes|YES) ;; *) echo "Cancelled."; exit 0 ;; esac
-    fi
-    # On a Decky box the Couchside plugin owns the agent; the installer is
-    # Decky-aware (it refreshes the plugin and leaves the standalone service
-    # dormant for the plugin to run), so `couchside update` still does the right
-    # thing — it just updates the plugin rather than the standalone service.
-    # UNLESS the owner turned the panel off: the installer remembers that in
-    # /var/lib/couchside/no-decky-panel and runs the standalone service, so say
-    # that instead of promising a plugin update. The plugin line needs Decky
-    # Loader itself AND our panel on disk -- a bare ~/homebrew/plugins is left
-    # behind by Decky's own uninstaller and proves neither.
-    if [ -e /var/lib/couchside/no-decky-panel ]; then
-      echo "The Couchside panel for Decky Loader is OFF on this box — updating the standalone agent."
-      echo "(Want the panel back?  curl -fsSL ${INSTALL_URL} | bash -s -- --decky)"
-    elif [ -d "$HOME/homebrew/plugins/Couchside" ] \
-         && { [ -f /etc/systemd/system/plugin_loader.service ] || [ -e "$HOME/homebrew/services/PluginLoader" ]; }; then
-      echo "Decky Loader detected — updating the Couchside plugin (it owns the agent on this box)."
-    fi
-    echo "Updating from ${INSTALL_URL} ..."
-    # A box installed with --no-sudoers has a (g1) manifest that names
-    # token_canonical but no sudoers_grant. Carry the flag into the re-run so a
-    # damage-triggered reinstall never installs the grant the owner declined.
-    # Read as this user (the manifest is ours); no manifest -> no flags.
-    flags=""
-    m=/var/lib/couchside/install-manifest
-    if [ -f "$m" ] && [ ! -L "$m" ] && grep -qx token_canonical "$m" 2>/dev/null \
-       && ! grep -qx sudoers_grant "$m" 2>/dev/null; then
-      flags=" -s -- --no-sudoers"
-      echo "(installed with --no-sudoers; keeping that)"
-    fi
-    # exec so THIS couchside process is replaced by the updater: the installer
-    # overwrites this very script, and a still-running bash would then read the
-    # new file's bytes at its old offset and error out. exec frees our file.
-    exec bash -c "curl -fsSL '$INSTALL_URL' | bash$flags"
-    ;;
-  pair)
-    exec "${DIR}/couchside-pair"
-    ;;
-  version|-v|--version)
-    grep -m1 '^VERSION' "$DAEMON" 2>/dev/null | cut -d'"' -f2 || echo "unknown"
-    ;;
-  status)
-    systemctl --user status couchside.service 2>/dev/null \
-      || systemctl status couchside.service 2>/dev/null || true
-    ;;
-  allow-updates)
-    # Opt-in: let the phone app trigger an update (POST /api/update/apply).
-    # OFF by default. Must be set HERE on the box (not by the app), so the
-    # capability only exists when you consciously enable it. Edits config.json
-    # (user-owned state dir) + restarts the agent — no sudo: the desktop user
-    # owns the state dir, and a sudo write would re-root the file the agent must
-    # itself be able to rewrite.
-    case "${2:-}" in
-      on|off)
-        val="false"; [ "$2" = "on" ] && val="true"
-        python3 - "$val" "$CFG" <<'PY' || { echo "failed to update config" >&2; exit 1; }
-import json, os, sys
-val = sys.argv[1] == "true"
-p = sys.argv[2]
-try:
-    with open(p) as f: d = json.load(f)
-    if not isinstance(d, dict): d = {}
-except Exception:
-    d = {}
-d["allow_app_update"] = val
-os.makedirs(os.path.dirname(p), exist_ok=True)
-tmp = p + ".tmp"
-with open(tmp, "w") as f: json.dump(d, f, indent=2)
-os.replace(tmp, p)
-PY
-        _restart_agent
-        echo "App-triggered updates: ${2}"
-        ;;
-      ""|status)
-        grep -q '"allow_app_update"[[:space:]]*:[[:space:]]*true' "$CFG" 2>/dev/null \
-          && echo "App-triggered updates: on" || echo "App-triggered updates: off"
-        ;;
-      *) echo "usage: couchside allow-updates on|off" >&2; exit 2 ;;
-    esac
-    ;;
-  allow-system-updates)
-    # OPT-IN, root-touching: grant the agent passwordless sudo for the FIXED
-    # update wrapper(s), so the phone app can update system flatpaks. OFF by
-    # default. Must be run HERE on the box — the app can never enable this
-    # itself. The grant names exact root-owned wrapper paths, never the package
-    # managers, so a token holder can trigger these updates and nothing else.
-    WRAP="/etc/couchside/couchside-flatpak-update"
-    OSWRAP="/etc/couchside/couchside-os-update"
-    UPD_SUDOERS="/etc/sudoers.d/zz-couchside-updates"
-    case "${2:-}" in
-      on)
-        # At least one wrapper must exist (flatpak and/or OS, depending on
-        # what this box has). Grant only the ones present.
-        [ -x "$WRAP" ] || [ -x "$OSWRAP" ] || { echo "error: no update wrapper installed — re-run install.sh first" >&2; exit 1; }
-        echo "This grants the Couchside agent (and so anyone holding this box's"
-        echo "pairing token) the ability to run SYSTEM updates as root, via fixed"
-        echo "root-owned scripts that accept no arbitrary arguments:"
-        echo
-        [ -x "$WRAP" ]   && echo "    $WRAP   (flatpak apps)"
-        [ -x "$OSWRAP" ] && echo "    $OSWRAP   (OS image, staged for next boot)"
-        echo
-        echo "It cannot install new software or run arbitrary commands — only"
-        echo "update what is already installed, from already-trusted sources."
-        echo "Turn it off anytime:  couchside allow-system-updates off"
-        echo
-        printf 'Enable? [y/N] '
-        ans=""
-        read -r ans </dev/tty 2>/dev/null || { echo; echo "No terminal for the prompt — rerun from an interactive shell."; exit 1; }
-        case "$ans" in y|Y|yes|YES) ;; *) echo "Cancelled."; exit 0 ;; esac
-        tmpf="$(mktemp)"
-        cat > "$tmpf" <<GRANT
-# couchside OPT-IN (couchside allow-system-updates): let the agent run exactly
-# these fixed, root-owned, zero-argument update wrappers without a password.
-# Remove with: couchside allow-system-updates off
-$([ -x "$WRAP" ]   && echo "$(id -un) ALL=(root) NOPASSWD: $WRAP")
-$([ -x "$OSWRAP" ] && echo "$(id -un) ALL=(root) NOPASSWD: $OSWRAP")
-GRANT
-        sudo visudo -cf "$tmpf" || { rm -f "$tmpf"; echo "sudoers validation failed — nothing installed" >&2; exit 1; }
-        sudo install -m 0440 -o root -g root "$tmpf" "$UPD_SUDOERS"
-        rm -f "$tmpf"
-        echo "System updates from the app: on"
-        ;;
-      off)
-        sudo rm -f "$UPD_SUDOERS"
-        echo "System updates from the app: off"
-        ;;
-      ""|status)
-        sudo test -e "$UPD_SUDOERS" 2>/dev/null \
-          && echo "System updates from the app: on" \
-          || echo "System updates from the app: off"
-        ;;
-      *) echo "usage: couchside allow-system-updates on|off" >&2; exit 2 ;;
-    esac
-    ;;
-  allow-ports)
-    # OPT-IN: let the phone app install / remove Couchside-Ports (game ports
-    # from the frozen catalogue the agent ships). OFF by default and set HERE on
-    # the box — the app can never enable it itself. UNLIKE allow-decky this
-    # touches NO root: ports install as the desktop user (~/Applications + user
-    # Steam shortcuts), so the only artefact is a marker file whose existence IS
-    # the consent. The agent only ever runs the FROZEN bootstrap URL of a port
-    # the owner installed; a port ships the engine only and the player always
-    # supplies their own game dump — no game data is ever downloaded.
-    PORTS_MARKER="/etc/couchside/allow-ports"
-    case "${2:-}" in
-      on)
-        echo "Couchside-Ports installs a game PORT onto this box: the agent downloads"
-        echo "the port's engine (an AppImage) from its pinned GitHub release over TLS and"
-        echo "runs its installer AS YOUR DESKTOP USER (no root). Game ports ship the engine"
-        echo "ONLY — you always supply your own legally-dumped game files; nothing copies a"
-        echo "game for you."
-        echo
-        echo "Turning this on lets the Couchside app (and so anyone holding this box's"
-        echo "pairing token) install or remove any port in the catalogue the agent ships."
-        echo "Turn it off anytime:  couchside allow-ports off"
-        echo
-        confirm_tty 'Enable? [y/N]'; rc=$?
-        [ "$rc" -eq 2 ] && exit 1
-        [ "$rc" -eq 0 ] || { echo "Cancelled."; exit 0; }
-        sudo mkdir -p /etc/couchside
-        tmpf="$(mktemp)"
-        printf '# Written by `couchside allow-ports on`. While this file exists the Couchside\n# app may install/remove game ports (engine-only) from the agent catalogue.\n# Remove with: couchside allow-ports off\n' > "$tmpf"
-        sudo install -m 0644 -o root -g root "$tmpf" "$PORTS_MARKER"
-        rm -f "$tmpf"
-        echo "Port installs from the app: on"
-        ;;
-      off)
-        sudo rm -f "$PORTS_MARKER"
-        echo "Port installs from the app: off"
-        ;;
-      ""|status)
-        if sudo test -e "$PORTS_MARKER" 2>/dev/null; then
-          echo "Port installs from the app: on"
-        else
-          echo "Port installs from the app: off"
-        fi
-        ;;
-      *) echo "usage: couchside allow-ports on|off|status" >&2; exit 2 ;;
-    esac
-    ;;
-  allow-decky)
-    # OPT-IN, root-touching: let the phone app install / repair / remove Decky
-    # Loader and install its store plugins. OFF by default and must be run
-    # HERE on the box — the app can never enable this itself, and no flag or
-    # environment variable enables it non-interactively. Two artefacts, both
-    # written only here: a sudoers grant on the two EXACT `systemctl start`
-    # argvs for the pinned oneshot units (the wrapper they run gets NO grant of
-    # its own), and the marker file that the helper, the units'
-    # ConditionPathExists= and the wrapper itself all check. Deliberately NOT
-    # folded into allow-system-updates: that one promises it "cannot install
-    # new software", and this one is exactly that.
-    DECKY_WRAP="/etc/couchside/couchside-decky-loader"
-    DECKY_UNIT_TMPL="/etc/systemd/system/couchside-decky-loader@.service"
-    DECKY_MARKER="/etc/couchside/allow-decky"
-    DECKY_DECLINED="/etc/couchside/decky-optin-declined"
-    DECKY_SUDOERS="/etc/sudoers.d/zz-couchside-decky"
-    case "${2:-}" in
-      on)
-        [ -x "$DECKY_WRAP" ] && [ -f "$DECKY_UNIT_TMPL" ] || { echo "error: the Decky Loader manager is not installed — re-run install.sh first" >&2; exit 1; }
-        # The material fact FIRST, in this wording (project_decky-manager.md §5).
-        echo "Decky Loader runs as root from your home directory. On a Decky box, anyone"
-        echo "who can act as your desktop user — including a paired phone, through the"
-        echo "gamepad — can become root. That is Decky's design, not something Couchside"
-        echo "can wall off."
-        echo
-        echo "Turning this on lets the Couchside app (and so anyone holding this box's"
-        echo "pairing token):"
-        echo
-        echo "  * install, repair or remove Decky Loader as a ROOT service, downloaded"
-        echo "    from GitHub over TLS — Decky publishes NO checksum for it, so TLS plus"
-        echo "    a pinned download host is the only verification there is;"
-        echo "  * install plugins from Decky's curated store. Decky Loader sha256-checks"
-        echo "    each one against the store's hash, but plugins run as your user or,"
-        echo "    when a plugin is flagged for it, AS ROOT."
-        echo
-        echo "The root work is one fixed procedure (/etc/couchside/couchside-decky-loader,"
-        echo "root-owned, install|uninstall only) started through a pinned systemd unit."
-        echo "Turn it off anytime:  couchside allow-decky off"
-        echo
-        confirm_tty 'Enable? [y/N]'; rc=$?
-        [ "$rc" -eq 2 ] && exit 1
-        [ "$rc" -eq 0 ] || { echo "Cancelled."; exit 0; }
-        tmpf="$(mktemp)"
-        cat > "$tmpf" <<GRANT
-# couchside OPT-IN (couchside allow-decky): let the agent START exactly these
-# two pinned oneshot units (install / uninstall Decky Loader) without a
-# password. The wrapper they run has NO grant of its own, so this can never
-# run it with any other argument. Remove with: couchside allow-decky off
-$([ -f "$DECKY_UNIT_TMPL" ] && echo "$(id -un) ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block couchside-decky-loader@install.service")
-$([ -f "$DECKY_UNIT_TMPL" ] && echo "$(id -un) ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block couchside-decky-loader@uninstall.service")
-GRANT
-        sudo visudo -cf "$tmpf" || { rm -f "$tmpf"; echo "sudoers validation failed — nothing installed" >&2; exit 1; }
-        sudo install -m 0440 -o root -g root "$tmpf" "$DECKY_SUDOERS"
-        # The marker: root-owned 0644 so the agent (the desktop user) can see it
-        # but never write it. Its existence IS the consent.
-        printf '# Written by `couchside allow-decky on`. While this file exists the Couchside\n# app may install/repair/remove Decky Loader and its plugins on this box.\n# Remove with: couchside allow-decky off\n' > "$tmpf"
-        sudo install -m 0644 -o root -g root "$tmpf" "$DECKY_MARKER"
-        rm -f "$tmpf"
-        sudo rm -f "$DECKY_DECLINED"
-        echo "Decky management from the app: on"
-        ;;
-      off)
-        sudo rm -f "$DECKY_SUDOERS" "$DECKY_MARKER"
-        echo "Decky management from the app: off"
-        ;;
-      ""|status)
-        if sudo test -e "$DECKY_MARKER" 2>/dev/null; then
-          echo "Decky management from the app: on"
-        else
-          echo "Decky management from the app: off"
-        fi
-        [ -x "$DECKY_WRAP" ] && [ -f "$DECKY_UNIT_TMPL" ] \
-          || echo "(the Decky Loader manager is not installed — re-run install.sh before turning it on)"
-        ;;
-      *) echo "usage: couchside allow-decky on|off|status" >&2; exit 2 ;;
-    esac
-    ;;
-  allow-launchers)
-    # Opt-in: let the phone app CREATE custom launchers (POST /api/launchers).
-    # OFF by default. A launcher's argv is run verbatim as the desktop user, so
-    # remote creation is arbitrary user-level command exec for any token holder.
-    # Must be set HERE on the box, not by the app. Triggering launchers you
-    # already defined is unaffected; this only gates minting new ones remotely.
-    case "${2:-}" in
-      on|off)
-        val="false"; [ "$2" = "on" ] && val="true"
-        # NO sudo, same as allow-updates above: the desktop user owns the state
-        # dir, and a sudo write would os.replace() the file into root ownership
-        # — after which the agent (which runs as that user) can no longer rewrite
-        # it, and every TV pairing / launcher edit 500s. This verb used to shell
-        # out with sudo AND at the wrong path; both halves are the fix.
-        python3 - "$val" "$CFG" <<'PY' || { echo "failed to update config" >&2; exit 1; }
-import json, os, sys
-val = sys.argv[1] == "true"
-p = sys.argv[2]
-try:
-    with open(p) as f: d = json.load(f)
-    if not isinstance(d, dict): d = {}
-except Exception:
-    d = {}
-d["allow_app_launchers"] = val
-os.makedirs(os.path.dirname(p), exist_ok=True)
-tmp = p + ".tmp"
-with open(tmp, "w") as f: json.dump(d, f, indent=2)
-os.replace(tmp, p)
-PY
-        _restart_agent
-        echo "App-created launchers: ${2}  (${CFG})"
-        ;;
-      ""|status)
-        # Print the file that was read. A status line that names its source
-        # cannot silently report on a config nothing loads, which is exactly
-        # how this verb lied for as long as it did.
-        grep -q '"allow_app_launchers"[[:space:]]*:[[:space:]]*true' "$CFG" 2>/dev/null \
-          && echo "App-created launchers: on  (${CFG})" \
-          || echo "App-created launchers: off  (${CFG})"
-        ;;
-      *) echo "usage: couchside allow-launchers on|off" >&2; exit 2 ;;
-    esac
-    ;;
-  new-token)
-    # Revocation: mint a NEW bearer token, invalidating every paired phone at
-    # once. This is the remedy for a lost/stolen phone or a token that leaked
-    # (scrollback, screenshot, screen share): the agent has ONE shared token,
-    # so cutting off one device means rotating it for all of them. The token
-    # itself is never printed (same rule as the install banner, KI-022) — the
-    # new QR carries it to the camera and nowhere else.
-    TOKEN_FILE="/etc/couchside/token"
-    echo "This mints a NEW pairing token and restarts the agent."
-    echo "EVERY paired phone stops working until it re-pairs (scan the new QR"
-    echo "or PIN-pair again from the app's Setup tab)."
-    printf 'Continue? [y/N] '
-    ans=""
-    read -r ans </dev/tty 2>/dev/null || { echo; echo "No terminal for the prompt — rerun from an interactive shell."; exit 1; }
-    case "$ans" in y|Y|yes|YES) ;; *) echo "Cancelled."; exit 0 ;; esac
-    if command -v openssl >/dev/null 2>&1; then
-      new="$(openssl rand -hex 24)"
-    else
-      new="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
-    fi
-    # Canonical first: the agent reads /etc/couchside/token before anything
-    # else, so this write IS the revocation. Recreate the directory if an OS
-    # update removed it.
-    sudo mkdir -p "$(dirname "$TOKEN_FILE")"
-    printf '%s\n' "$new" | sudo tee "$TOKEN_FILE" >/dev/null || { echo "failed to write $TOKEN_FILE" >&2; exit 1; }
-    sudo chmod 600 "$TOKEN_FILE"
-    sudo chown "$(id -un)" "$TOKEN_FILE"
-    # Mirror (the agent's fallback if the file above is ever lost). The agent
-    # also re-syncs it on start, so a failure here is not fatal.
-    STATE_TOKEN="/var/lib/couchside/token"
-    if sudo test -d "$(dirname "$STATE_TOKEN")"; then
-      { printf '%s\n' "$new" | sudo tee "$STATE_TOKEN" >/dev/null && sudo chmod 600 "$STATE_TOKEN" && sudo chown "$(id -un)" "$STATE_TOKEN"; } \
-        || echo "note: could not update $STATE_TOKEN (the agent re-syncs it on restart)" >&2
-    fi
-    # Restart so the auth gate compares against the NEW token (the agent loads
-    # it at startup; without this the old token would still authorize).
-    _restart_agent
-    echo "New token minted. Old pairings are now invalid."
-    echo "Show the new pairing QR on this box's screen with:  couchside pair"
-    ;;
-  tls)
-    # On-wire encryption (agent >= 2.9.88 defaults ON: HTTPS beside plaintext,
-    # dual-listen). This flips config.json's tls.enabled and restarts the
-    # agent. Config lives in the user-owned state dir, so no sudo — same as
-    # allow-updates. Uses the hoisted $CFG (one source of truth for all verbs).
-    case "${2:-status}" in
-      on|off)
-        if [ "$2" = "off" ]; then
-          echo "NOTE: a phone that already pinned this box's certificate FAILS"
-          echo "CLOSED rather than silently downgrading to plaintext — after"
-          echo "turning TLS off, such a phone will show the box as unreachable"
-          echo "until you remove and re-pair it."
-        fi
-        val="false"; [ "$2" = "on" ] && val="true"
-        python3 - "$val" "$CFG" <<'PY' || { echo "failed to update config" >&2; exit 1; }
-import json, os, sys
-val = sys.argv[1] == "true"
-p = sys.argv[2]
-try:
-    with open(p) as f: d = json.load(f)
-    if not isinstance(d, dict): d = {}
-except Exception:
-    d = {}
-tls = d.get("tls")
-if not isinstance(tls, dict): tls = {}
-tls["enabled"] = val
-d["tls"] = tls
-os.makedirs(os.path.dirname(p), exist_ok=True)
-tmp = p + ".tmp"
-with open(tmp, "w") as f: json.dump(d, f, indent=2)
-os.replace(tmp, p)
-PY
-        _restart_agent
-        echo "TLS (HTTPS listener): ${2}"
-        ;;
-      status)
-        # LIVE state, not the config's opinion: /api/ping advertises tls_port
-        # only while the HTTPS listener is actually up (a box without openssl
-        # degrades closed to plaintext even with tls.enabled true).
-        PORT="$(python3 - "$CFG" <<'PY' 2>/dev/null || echo 8787
-import json, sys
-try:
-    with open(sys.argv[1]) as f:
-        print(json.load(f).get("port") or 8787)
-except Exception:
-    print(8787)
-PY
-)"
-        ping="$(curl -fsS --max-time 3 "http://127.0.0.1:${PORT}/api/ping" 2>/dev/null)"
-        if [ -z "$ping" ]; then
-          echo "agent not reachable on 127.0.0.1:${PORT} — is the service running?"
-          exit 1
-        fi
-        printf '%s' "$ping" | python3 -c 'import json,sys
-d = json.load(sys.stdin)
-p = d.get("tls_port")
-if p:
-    print("TLS: on — HTTPS listener on port %s" % p)
-    print("  cert sha256: %s" % d.get("tls_fp", "?"))
-    print("  spki sha256: %s" % d.get("tls_spki", "?"))
-else:
-    print("TLS: off — plaintext only")'
-        ;;
-      *) echo "usage: couchside tls on|off|status" >&2; exit 2 ;;
-    esac
-    ;;
-  help|-h|--help|"")
-    cat <<USAGE
-couchside — manage the Couchside agent on this box
-  couchside update          show the release notes, then update on confirm
-  couchside update -y       update without the prompt
-  couchside virtual-controller --handheld   add the Steam tile and find a PC without a phone
-  couchside virtual-controller [USER@]HOST   set up the controller using SSH from the handheld
-  couchside allow-updates on|off   let (or stop) the phone app trigger updates
-  couchside allow-system-updates on|off   let the app run system package updates (root, via fixed wrappers)
-  couchside allow-decky on|off|status     let the app install/manage Decky Loader + plugins (root; shows what it grants first)
-  couchside allow-launchers on|off let (or stop) the phone app create launchers
-  couchside allow-ports on|off|status     let the app install/remove game ports (engine-only; you supply your own game dump)
-  couchside new-token       mint a new pairing token (revokes EVERY paired phone)
-  couchside tls on|off|status      the HTTPS listener (on by default; status shows
-                            the live cert fingerprints)
-  couchside pair            show the pairing QR on this box's screen
-  couchside version         print the installed agent version
-  couchside status          show the agent service status
-Decky Loader panel off (remembered across updates) / back on:
-  curl -fsSL https://couchside.tv/install.sh | bash -s -- --no-decky   (or --decky)
-USAGE
-    ;;
-  *)
-    echo "couchside: unknown command '${1}'  (try: couchside help)" >&2
-    exit 2
-    ;;
-esac
-CLIEOF
-chmod +x "$CLI"
-note "wrote $CLI"
 # Ensure ~/.local/bin is on PATH so `couchside` runs by name. Bazzite already
 # has it; SteamOS's `deck` user often doesn't — append to ~/.bashrc once so a
 # new terminal (or SSH) session picks it up. Idempotent.

@@ -5,6 +5,11 @@ export const basicSessionActions: ReadonlySet<string> = new Set([
   'restart-session', 'switch-desktop', 'return-gamemode',
 ]);
 
+// Portal manages the active box only. It does not grant access to other paired boxes.
+export function canShowSetupTab(tab: string, basic: boolean): boolean {
+  return !basic || tab === 'boxes' || tab === 'addons' || tab === 'account';
+}
+
 /** Resolve the live surface without writing over the box's saved layout. */
 export function effectivePadMode(saved: PadMode, basic: boolean, keyboardMode: boolean): PadMode {
   if (basic) return 'trackpad';

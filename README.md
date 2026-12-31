@@ -132,6 +132,10 @@ Choose the device in the phone app, then open **Setup → Account → Couchside 
 
 If your service predates this feature, update it from **Setup → Account** when available. On older devices with a certificate error and a plugin below 0.2.111, use **Game Mode fallback** or the [manual recovery instructions for 0.2.111](https://github.com/emerytech/couchside-decky/releases/tag/v0.2.111). The manual ZIP uses HTTPS and skips Couchside’s automatic signature check. Skip this fallback if you have 0.2.111 or newer.
 
+## Couchside Portal (optional beta)
+
+With Couchside 2.9.92 and Linux service 2.9.152 or later, open **Setup → Add-ons → Couchside Portal** on your phone. Select the host and handheld in turn and approve each installation. The add-on stays off until you choose to install it. [See supported hardware, headless setup, pairing and recovery](docs/portal.md).
+
 ## Virtual Controller (Beta) for SteamOS and Bazzite
 
 Use a handheld as a virtual Steam Controller on a Steam Machine over Wi-Fi or paired Bluetooth. The **Legion Go 2** has been tested on hardware. Legion Go, Go S, ROG Ally, Ally X and Steam Deck LCD/OLED support is experimental. You can use it without Decky Loader or a physical receiver.

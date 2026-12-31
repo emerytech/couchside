@@ -1,5 +1,5 @@
-Service updates are easier on SteamOS and Bazzite. Open Setup → Account, choose Update now and leave Couchside open. The service can now restart through the installed Couchside helper when an older restart permission is missing. Your device stays on.
+Couchside Portal is now an optional beta in Setup → Add-ons. Use your Steam Deck OLED or Legion Go 2 as a controller with trackpads, or stream games from a supported Bazzite Deck NVIDIA host. Stock Steam Machine hosts support controller mode only.
 
-The app shows the running version after it reconnects, even if you checked for updates manually.
+Install Couchside service 2.9.152 or later on each device. Select each in the app to approve its Portal install, then pair the handheld with the host. Headless Bazzite hosts can authorize setup from a terminal.
 
-You can also update the Couchside plugin for Decky from Setup → Account, including when a certificate error blocks the plugin’s own updater. With service 2.9.147 or later, your device verifies the signed update. Enter the Game Mode PIN if prompted, then choose Restart Decky to refresh Quick Access.
+Your phone manages the add-on. Games run on the host and stream to your handheld over your home network. For best results, connect the host to Ethernet.

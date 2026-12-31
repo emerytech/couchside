@@ -8,6 +8,8 @@ import { isPinMismatchError, isPinnedTimeoutError, pinnedRequest, type PinnedRes
 import { raceIpFirst, ttlMemo } from './boxRoute.ts';
 import { connIsPinned } from './boxConn';
 import type { ControllerCommand } from './virtualController';
+import { portalRequest, type PortalCommand } from './portalAddon';
+import { headlessRequest, type SetupCommand, type SetupGrant } from './portalHeadless';
 import type { PanelCommand, PanelReply, PanelStatus } from './couchsidePlugin';
 import { isDeclaredTooLarge, isUsableBodySize } from './responseCap';
 import { ensureImageTicket, getImageTicket, mintUploadTicket } from './ticket.ts';
@@ -2686,6 +2688,29 @@ export type PortActionResult = {
 };
 
 export const api = {
+  portalAddon(settings: ConnSettings, command: PortalCommand | undefined,
+    current: () => boolean): Promise<unknown> {
+    if (!connIsPinned(settings) || !settings.token) throw new Error('Secure pairing required.');
+    const { path, body } = portalRequest(command);
+    // Keep requests and PIN verification on the address that answered status.
+    // As with Virtual Controller, a write is never retried.
+    return request(settings, path, {
+      method: body ? 'POST' : 'GET', body, current, timeoutMs: 12000, fastPath: !!body,
+    });
+  },
+
+  async portalHeadless(settings: ConnSettings, command: SetupCommand, current: () => boolean,
+    grant?: SetupGrant): Promise<unknown> {
+    const { path, body } = headlessRequest(settings, command, grant);
+    // The pinned transport checks ownership again immediately before writing.
+    // A pending cancellation can only end the original session after blur.
+    const valid = command.action === 'authorize' ? current : command.action === 'cancel'
+      ? () => current() && Date.now() < grant!.expires
+      : () => current() && grant!.valid(settings);
+    if (!valid()) throw new Error('Setup is no longer active.');
+    return request(settings, path, { method: 'POST', body, current: valid, timeoutMs: 12000, fastPath: true });
+  },
+
   virtualController(settings: ConnSettings, body: ControllerCommand | undefined,
     current: () => boolean): Promise<unknown> {
     if (!connIsPinned(settings) || !settings.token) throw new Error('Secure pairing required.');

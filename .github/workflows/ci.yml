@@ -1230,6 +1230,12 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: Portal install, upgrade, headless authorization and controller consent
+        env:
+          PYTHONPATH: tests
+        run: |
+          python3 -B -m unittest test_addon_confirmation test_portal_addon_install test_portal_app_install test_portal_display test_portal_headless test_portal_installer_assets test_portal_portable_install test_portal_shortcut test_portal_release
+          node --experimental-strip-types --test app/lib/__tests__/{portalAddon,portalHeadless,basicRemote}.test.ts
       # The ONLY automated check the drag-stroke geometry can have. React Native
       # Web emits mouse events, never touch events, so onTouchMove never fires
       # in the web harness and the trail path cannot be driven there at all --
