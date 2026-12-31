@@ -222,8 +222,10 @@ function PortalDevice({ box }: { box: Box }) {
         return;
       }
       if (cmd.action === 'pair') setScreen({ state: 'waiting' });
-      setup.current = startHeadless(connFromBox(target.current), cmd,
-        (conn, action, live) => api.portalHeadless(conn, action, live, access),
+      const destination = connFromBox(target.current);
+      const cancel = cmd.action === 'pair' ? access.cancellation(destination) : undefined;
+      setup.current = startHeadless(destination, cmd,
+        (conn, action, live) => api.portalHeadless(conn, action, live, action.action === 'cancel' ? cancel : access),
         view => { if (current()) setScreen(view); },
         result => {
           if (!current()) return;

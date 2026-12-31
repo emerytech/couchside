@@ -9,7 +9,7 @@ import { raceIpFirst, ttlMemo } from './boxRoute.ts';
 import { connIsPinned } from './boxConn';
 import type { ControllerCommand } from './virtualController';
 import { portalRequest, type PortalCommand } from './portalAddon';
-import { headlessRequest, type SetupCommand, type SetupGrant } from './portalHeadless';
+import { headlessRequest, type SetupCommand, type RequestGrant } from './portalHeadless';
 import type { PanelCommand, PanelReply, PanelStatus } from './couchsidePlugin';
 import { isDeclaredTooLarge, isUsableBodySize } from './responseCap';
 import { ensureImageTicket, getImageTicket, mintUploadTicket } from './ticket.ts';
@@ -2700,7 +2700,7 @@ export const api = {
   },
 
   async portalHeadless(settings: ConnSettings, command: SetupCommand, current: () => boolean,
-    grant?: SetupGrant): Promise<unknown> {
+    grant?: RequestGrant): Promise<unknown> {
     const { path, body } = headlessRequest(settings, command, grant);
     // The pinned transport checks ownership again immediately before writing.
     // A pending cancellation can only end the original session after blur.

@@ -34,22 +34,38 @@ export function setupGrant(value: unknown, conn: ConnSettings, started: number) 
   if (Date.now() >= expires) return null;
   let proof = r.proof;
   const { host, port, pinModulus, tlsPort, token } = conn;
-  function valid(target: ConnSettings) {
-    return !!proof && Date.now() < expires && secureControllerBox(target) &&
+  function matches(target: ConnSettings) {
+    return Date.now() < expires && secureControllerBox(target) &&
       target.host === host && target.port === port && target.pinModulus === pinModulus &&
       target.tlsPort === tlsPort && target.token === token;
   }
+  function valid(target: ConnSettings) { return !!proof && matches(target); }
   return {
     expires, valid,
     clear() { proof = ''; },
     forHost(target: ConnSettings) { return valid(target) ? proof : null; },
+    // Only a pending pair may retain a one-shot cancellation on blur. It
+    // cannot authorize a second action, a poll or another host.
+    cancellation(target: ConnSettings) {
+      let pending = valid(target) ? proof : '';
+      return {
+        expires, valid: () => false,
+        forHost(other: ConnSettings, cmd?: SetupCommand) {
+          if (cmd?.action !== 'cancel' || !validSession(cmd.session) || !matches(other)) return null;
+          const once = pending;
+          pending = '';
+          return once || null;
+        },
+      };
+    },
   };
 }
 export type SetupGrant = NonNullable<ReturnType<typeof setupGrant>>;
+export type RequestGrant = SetupGrant | ReturnType<SetupGrant['cancellation']>;
 
 // The code is exchanged exactly once, and never sent with a proof. No dynamic
 // URLs, shell arguments or extra fields from the host or handheld are accepted.
-export function headlessRequest(conn: ConnSettings, cmd: SetupCommand, grant?: SetupGrant) {
+export function headlessRequest(conn: ConnSettings, cmd: SetupCommand, grant?: RequestGrant) {
   if (!secureControllerBox(conn)) throw new Error('Secure pairing required.');
   const path = '/api/addons/headless';
   const { action } = cmd;
@@ -57,7 +73,7 @@ export function headlessRequest(conn: ConnSettings, cmd: SetupCommand, grant?: S
     if (typeof cmd.code !== 'string' || !/^[0-9]{8}$/.test(cmd.code)) throw new Error('Expected eight digits.');
     return { path, body: { action, code: cmd.code } };
   }
-  const proof = grant?.forHost(conn);
+  const proof = grant?.forHost(conn, cmd);
   if (!validSession(proof)) throw new Error('Local setup permission required.');
   if (action === 'install' || action === 'disable') return { path, body: { action, proof } };
   if (action === 'pair' && (cmd.profile === 'deck' || cmd.profile === 'deck-oled') && typeof cmd.steam === 'boolean') {

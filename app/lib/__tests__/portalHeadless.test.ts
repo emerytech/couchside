@@ -125,6 +125,25 @@ test('backgrounding even before a session arrives cancels it without publishing 
   assert.deepEqual(f.results, []);
 });
 
+test('a late session after blur can only be cancelled once on the original paired host', async () => {
+  const access = setupGrant(issued, conn, Date.now())!;
+  const cleanup = access.cancellation(conn);
+  const sent: unknown[] = [];
+  const op = startHeadless(conn, pair, async (target, command) => {
+    sent.push(headlessRequest(target, command, command.action === 'cancel' ? cleanup : access).body);
+    return waiting;
+  }, () => assert.fail('retired screen changed'), () => assert.fail('retired operation reported a result'));
+  op.retire();
+  access.clear();
+  assert.throws(() => headlessRequest(conn, cancel, access));
+  assert.throws(() => headlessRequest({ ...conn, host: 'other.local' }, cancel, cleanup));
+  for (const cmd of [pair, poll, {action:'install'}, {action:'disable'}] as const)
+    assert.throws(() => headlessRequest(conn, cmd, cleanup));
+  await tick();
+  assert.deepEqual(sent, [{ ...pair, proof:issued.proof }, { ...cancel, proof:issued.proof }]);
+  assert.throws(() => headlessRequest(conn, cancel, cleanup));
+});
+
 test('invalid session, changed challenge, failure and expiry all retire the credentials', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const bad = fixture([{ ...waiting, session: 'a' }]);
