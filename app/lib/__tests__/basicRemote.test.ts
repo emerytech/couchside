@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { basicSessionActions, effectivePadMode, usableBoxes, checkPairingLimit, BoxLimitError } from '../basicRemote.ts';
+import { canShowSetupTab, basicSessionActions, effectivePadMode, usableBoxes, checkPairingLimit, BoxLimitError } from '../basicRemote.ts';
 
 test('expiry projects existing box layouts onto the mouse and keeps the saved choice available on unlock', () => {
   for (const saved of ['gamepad', 'swipe', 'trackpad', 'move', 'menus', 'remote', 'tvnav', 'note'] as const) {
@@ -26,4 +26,11 @@ test('expiry keeps the active box, preserves the saved fleet and allows same-box
   assert.deepEqual(usableBoxes(fleet, 'living-room', false), fleet);
   checkPairingLimit(false, 'living-room', 'desk');
   checkPairingLimit(false, 'living-room');
+});
+
+test('Basic can reach Add-ons and keeps the existing one-box limit', () => {
+  const tabs = ['boxes', 'prefs', 'addons', 'logs', 'account'];
+  assert.deepEqual(tabs.filter(tab => canShowSetupTab(tab, true)), ['boxes', 'addons', 'account']);
+  assert.deepEqual(tabs.filter(tab => canShowSetupTab(tab, false)), tabs);
+  assert.throws(() => checkPairingLimit(true, 'desktop', 'handheld'), BoxLimitError);
 });

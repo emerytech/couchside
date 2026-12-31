@@ -1,5 +1,6 @@
 import { PadPresetSheet } from '@/components/PadPresetSheet';
 import { padPresetLabel } from '@/lib/padPresets';
+import { canShowSetupTab } from '@/lib/basicRemote';
 import { blockTabSwipe } from '@/lib/tabSwipe';
 import { resetLicenseActivation } from '@/lib/licenseActivation';
 import { useLicenseActivation } from '@/hooks/useLicenseActivation';
@@ -33,6 +34,7 @@ import { NewsletterCard } from '@/components/NewsletterCard';
 import { SystemUpdatesCard } from '@/components/SystemUpdatesCard';
 import { DeckyCard } from '@/components/DeckyCard';
 import { PortsCard } from '@/components/PortsCard';
+import { PortalAddonCard } from '@/components/PortalAddonCard';
 import { Gated } from '@/components/Gated';
 import { LogsPanel } from '@/components/LogsPanel';
 import { QrView } from '@/components/QrView';
@@ -778,10 +780,11 @@ export function NavPref({
 type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
 
 /** The category tabs across the top of the setup screen. */
-type SetupTab = 'boxes' | 'prefs' | 'logs' | 'account';
+type SetupTab = 'boxes' | 'prefs' | 'addons' | 'logs' | 'account';
 const SETUP_TABS: { key: SetupTab; label: string; icon: IoniconName }[] = [
   { key: 'boxes', label: 'Boxes', icon: 'hardware-chip-outline' },
   { key: 'prefs', label: 'Prefs', icon: 'options-outline' },
+  { key: 'addons', label: 'Add-ons', icon: 'layers-outline' },
   { key: 'logs', label: 'Logs', icon: 'reader-outline' },
   { key: 'account', label: 'Account', icon: 'card-outline' },
 ];
@@ -791,14 +794,14 @@ function CategoryTabs({ tab, onTab, basic }: { basic: boolean; tab: SetupTab; on
   const styles = useThemedStyles(makeStyles);
   const { width, fontScale } = useWindowDimensions();
   // Leave room for the widest label ("Account") plus its icon and gap.
-  // The four-tab row spends 50pt on header insets, borders and spacing.
-  const stacked = !basic && (width - 50) / 4 < 26 + 52 * fontScale;
+  const visible = SETUP_TABS.filter(t => canShowSetupTab(t.key, basic));
+  const stacked = (width - 54) / visible.length < 26 + 52 * fontScale;
   const inactive = readableTint(pal.textFaint, pal.inset);
   return (
     // TourAnchor REPLACES the bar's View and inherits styles.tabBar, so the row
     // is the same box it always was — see components/TourAnchor.tsx.
     <TourAnchor id="setup.tabs" style={styles.tabBar}>
-      {SETUP_TABS.filter(t => !basic || t.key === 'boxes' || t.key === 'account').map((t) => {
+      {visible.map((t) => {
         const active = t.key === tab;
         const seg = (
           <Pressable
@@ -1253,9 +1256,9 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
   // Keep first-time setup visible; mounted fleet tiles poll only while expanded.
   const fleetOpen = boxes.length === 0 || !fleetCollapsed;
 
-  // Active category tab (Boxes / Preferences / Account).
+  // Apply the same permission check to both navigation and deep links.
   const [selectedTab, setTab] = useState<SetupTab>('boxes');
-  const tab = basic && (selectedTab === 'prefs' || selectedTab === 'logs') ? 'boxes' : selectedTab;
+  const tab = canShowSetupTab(selectedTab, basic) ? selectedTab : 'boxes';
 
   // Select locally; clearing params during cold startup used to navigate before
   // the root navigator mounted. Re-apply on focus and every new activation.
@@ -1267,6 +1270,8 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
   useFocusEffect(useCallback(() => {
     if (params.tab === 'account' || (IS_DIRECT_BUILD && licenseActivation?.key)) {
       setTab('account');
+    } else if (params.tab === 'addons') {
+      setTab('addons');
     }
   }, [params.tab, licenseActivation?.id]));
 
@@ -2615,6 +2620,8 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
             {prefNoMatch && <PrefNoMatches query={prefQuery.trim()} />}
           </PrefFilterCtx.Provider>
         )}
+
+        {tab === 'addons' && <PortalAddonCard />}
 
         {tab === 'account' && (
           <>

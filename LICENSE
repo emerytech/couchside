@@ -1,7 +1,9 @@
 Couchside is licensed by directory:
 
   - The agent, installer, brand assets, docs, scripts and other files outside
-    app/ and virtual-controller/ are licensed under the MIT License below.
+    app/ and virtual-controller/ are licensed under the MIT License below,
+    except for agent/portal_shortcut.py, which is under GNU AGPL version
+    3 only. See virtual-controller/LICENSE.
   - The optional standalone SteamOS add-on in virtual-controller/ is licensed
     under GNU AGPL version 3 only. See virtual-controller/LICENSE and
     virtual-controller/NOTICE for attribution and source information.

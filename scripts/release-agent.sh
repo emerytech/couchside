@@ -11,6 +11,10 @@
 # compromised repo/CI/account cannot forge a release.
 #
 #   scripts/release-agent.sh v2.8.6
+#   COUCHSIDE_PORTAL_ASSETS=/path/to/clean-assets scripts/release-agent.sh <tag>
+#
+# Portal is optional. Only a portable bundle signed with this release key can
+# join a release. Never pass a lab registration or an installed device folder.
 #
 # Uploads to the release: couchsided.py, couchside.service, qr.py,
 # couchside-screensaver.sh, couchside-player.sh, the optional controller
@@ -60,9 +64,13 @@ done
 # now states both, shows what the tag currently serves, and asks.
 agent_ver_preview="$(grep -m1 '^VERSION' "$agent/couchsided.py" | cut -d'"' -f2)"
 win_ver_preview="$(grep -m1 '^VERSION' "$agent/win/couchsided-win.py" | cut -d'"' -f2)"
+if [ -z "${COUCHSIDE_STAGE_DIR:-}" ]; then
 published="$(curl -fsSL --max-time 10 "https://github.com/$REPO/releases/download/$tag/agent-version.txt" 2>/dev/null | head -1 || true)"
 echo "==> this will publish agent $agent_ver_preview (windows $win_ver_preview) onto release $tag"
 echo "==> release $tag currently serves agent: ${published:-<none/unreadable>}"
+if [ -n "${COUCHSIDE_PORTAL_ASSETS:-}" ]; then
+    echo "==> includes the optional Couchside Portal metadata and setup helpers"
+fi
 if [ "${published:-}" = "$agent_ver_preview" ]; then
     echo "==> NOTE: that is the SAME version — this run would republish identical-version assets."
 fi
@@ -71,6 +79,10 @@ if [ -t 0 ]; then
     printf '==> continue? [y/N] '
     read -r _ans
     case "$_ans" in y|Y|yes|YES) ;; *) echo "aborted (nothing uploaded)"; exit 1 ;; esac
+fi
+
+else
+    echo "==> local staging only, no GitHub changes"
 fi
 
 # Pick an openssl that supports Ed25519 one-shot signing (-rawin).
@@ -90,6 +102,29 @@ for f in "${files[@]}"; do cp "$agent/$f" "$tmp/$f"; done
 # Sign it with the same manifest as the installer.
 python3 -I "$here/package-virtual-controller.py" "$tmp/Couchside-Virtual-Controller.tar.gz"
 files+=(Couchside-Virtual-Controller.tar.gz)
+
+# Portal add-on (distinct from the older remote desktop socket module).
+# Sign only the helpers and catalog. The package and corresponding source
+# stay on the download origin. Refuse a live release until both are verified.
+if [ -n "${COUCHSIDE_PORTAL_ASSETS:-}" ]; then
+    for f in portal_addon.py portal_shortcut.py portal_display.py; do
+        [ -f "$agent/$f" ] && [ ! -L "$agent/$f" ] || { echo "error: invalid agent/$f" >&2; exit 2; }
+        cp "$agent/$f" "$tmp/$f"
+        python3 -I -m py_compile "$tmp/$f"
+    done
+    grep -Eq '^PINNED = \{\}([[:blank:]]+#.*)?$' "$tmp/portal_addon.py" ||
+        { echo "error: expected a portable Portal helper without a device registration" >&2; exit 2; }
+    verify_flags=(--offline)
+    if [ -z "${COUCHSIDE_STAGE_DIR:-}" ]; then verify_flags=(--live); fi
+    . "$here/release-keys.sh"
+    release_pubkeys "$root/install.sh" > "$tmp/installer-keys"
+    PORTAL_OPENSSL="$ossl" python3 -IBS "$here/verify-portal-release.py" \
+        "$COUCHSIDE_PORTAL_ASSETS" "$tmp" "${verify_flags[@]}"
+    files+=(portal_addon.py portal_shortcut.py portal_display.py portal-release.json)
+elif [[ "$tag" == agent-v* || "$tag" == v[0-9]* ]]; then
+    echo "Set COUCHSIDE_PORTAL_ASSETS to a verified portable release directory." >&2
+    exit 2
+fi
 
 for cue in ignition deactivation deactivation-menu; do
     cp "$agent/crimson-saber/$cue.wav" "$tmp/$cue.wav"
@@ -248,6 +283,16 @@ if [ ! -s "$notes_file" ]; then
 fi
 echo "==> release notes for $ver:"
 sed 's/^/    | /' "$notes_file"
+
+# Set COUCHSIDE_STAGE_DIR to a new directory for an offline signed rehearsal.
+if [ -n "${COUCHSIDE_STAGE_DIR:-}" ]; then
+    mkdir -m 0700 "$COUCHSIDE_STAGE_DIR"
+    for f in "${files[@]}" SHA256SUMS SHA256SUMS.sig notes.md; do
+        cp "$tmp/$f" "$COUCHSIDE_STAGE_DIR/$f"
+    done
+    echo "Signed staging complete. Nothing uploaded."
+    exit 0
+fi
 
 # Ensure a release exists for the tag (create from the tag if not), then set the
 # body UNCONDITIONALLY — re-running after an agent bump must refresh the notes,

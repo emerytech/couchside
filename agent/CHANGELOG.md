@@ -18,6 +18,12 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.152
+
+- **Couchside Portal is an optional beta.** In Couchside 2.9.92, open Setup → Add-ons on each supported device to install Portal. Approve the change on that device. Existing pairings and Virtual Controller stay in place.
+- Use a Steam Deck OLED or Legion Go 2 as a controller. Stream games from a supported Bazzite Deck NVIDIA host, including a headless host with a private Steam display. Stock Steam Machine hosts support controller mode only.
+- Headless hosts can authorize a paired phone for 15 minutes. Run `couchside portal headless` in the host terminal, then enter the code under Add-ons. Steam Home sharing requires a separate choice.
+
 ## 2.9.151
 
 - **Signed Decky updates.** Couchside now prepares a matching signed Decky plugin after each Linux agent release. Once the plugin is available, open Couchside in Quick Access and confirm the update. Your pairings, settings and controller mappings stay the same.

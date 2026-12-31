@@ -112,7 +112,7 @@ export const TOUR_STEPS: TourStep[] = [
     tab: 'setup',
     anchor: 'setup.tabs',
     title: 'Manage your PCs',
-    body: 'Add or switch PCs in Boxes. To see this again, go to Prefs and tap Replay the feature tour.',
+    body: 'Add or switch PCs in Boxes. Find Portal in Add-ons. To see this again, go to Prefs and tap Replay the feature tour.',
   },
 ];
 

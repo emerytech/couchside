@@ -1,0 +1,47 @@
+# Couchside Portal beta
+
+Use a handheld as a controller for your TV or switch to the game on its own screen. The same game keeps running on the host. Your phone manages installation and pairing. This beta does not stream games to phones.
+
+## What you need
+
+- Couchside 2.9.92 or newer on iPhone or Android. Basic can pair with one box at a time.
+- Couchside Linux service 2.9.152 or newer on **both** devices. A standard install includes setup support. The optional package downloads separately after approval.
+- A Steam Deck OLED or Legion Go 2 running SteamOS as the handheld.
+- A Bazzite Deck NVIDIA host in Gaming Mode or the headless setup below. A stock Steam Machine supports controller mode only in this beta. This installer leaves your system compositor alone.
+- The primary desktop user (UID 1000), Steam signed in and a shared private IPv4 subnet. Use a home network you trust. Ethernet on the host is recommended. Weak signals, downloads, interference and Wi-Fi scanning can cause lag, stutters or audio gaps. Stable Wi-Fi is off by default.
+
+## Install and pair
+
+**Using Basic?** When switching devices, choose **Setup → Boxes → Replace paired box → Remove box**, then pair your phone with the next device. This removes the previous box from your phone. Portal stays installed on that device.
+
+1. Close games and exit Portal. **Install on the handheld first.** On your phone, open **Setup → Boxes** and pair with or select the handheld. Open **Setup → Add-ons → Couchside Portal** and tap **Install Portal**.
+2. Enter the handheld’s six-digit approval PIN on the phone within two minutes. Remote viewing and controls pause until approval or expiry. Accept Steam’s shortcut prompt if it appears. Check **Library → Non-Steam** for Couchside Portal. If the tile is missing, use Desktop Mode to add it from Applications to Steam.
+3. When the handheld’s Portal card shows **On**, switch your phone to the host under **Setup → Boxes**. On Basic, use **Replace paired box** to pair with the host. For a host with a display, repeat the installation using its own approval PIN. For a host without a monitor, [follow the headless instructions](#a-bazzite-host-without-a-monitor) instead.
+4. Open Portal on both devices. On the host choose **Host** and your handheld. **Games only** limits the view to supported games. **Steam Home and games**, where available, also exposes Steam menus, notifications and the Store. Only grant that access to a trusted handheld.
+5. On the handheld choose **Remote** and select the host. Compare both groups of characters on both screens before entering the host's pairing PIN on the handheld. If they differ, cancel. Keep all codes private.
+
+Once paired, use **Show game on handheld** or **Library** on a streaming host. Click and release **L3 + R3** together for the wheel. **Play on TV** returns to controller mode. **Host vitals** lets you keep controlling the host while watching performance.
+
+## A Bazzite host without a monitor
+
+Before disconnecting any displays, [install Portal on the handheld](#install-and-pair) and pair your phone with the Bazzite host. On Basic, use **Setup → Boxes → Replace paired box → Remove box**, then pair with the host. Keep the host selected throughout setup.
+
+Sign in to Steam on the Bazzite Deck NVIDIA host, then exit Steam normally and disconnect all monitors. Keep the desktop session running. The private Steam display is temporary and does not start at boot.
+
+Use the standard Plasma Wayland desktop. It must reserve X displays `:0` and `:1`, leaving `:2` and `:3` free for Portal. If the layout is unsupported, Portal stops before launching Steam. Use a connected display in Gaming Mode instead.
+
+1. In a trusted interactive terminal on the host, run `couchside portal headless`. If the command is missing after a plugin-only install, use `/usr/bin/python3 -IB "$HOME/.local/opt/couchside/couchsided.py" --portal-headless`. Leave the terminal open.
+2. In **Setup → Add-ons** on the paired phone, refresh Portal. Enter the eight-digit terminal code within two minutes and tap **Approve setup**. This authorizes setup on this phone for up to 15 minutes. Keep Add-ons open. Leaving the screen or changing devices clears the phone's permission.
+3. Tap **Install Portal** or **Update Portal** and confirm. When it is on, choose the correct handheld and sharing option. Start pairing on the phone first. On the handheld select **Remote → Bazzite**. Compare the two groups before revealing the pairing PIN on the phone, then enter it on the handheld.
+4. Reconnect an already paired handheld directly. You do not need another pairing for each game. After a host logout or reboot, start the private display again from the host terminal. A new pairing requires approval again.
+
+This preview supports one paired handheld per model on each host. It will not silently replace a paired device. A failed display check can mean Steam is already open, another session is active, or the private display is unavailable. Save your game, exit the conflicting session normally and retry. If Steam needs you to sign in or resolve a prompt, use the host desktop first.
+
+## Troubleshooting and rollback
+
+- If Add-ons is missing, check the phone app version. If Portal is unavailable, check the service version on both devices, the model, the connection lock, Steam login and free space. Allow roughly 500 MB of free space per device.
+- If discovery fails, check that both devices are on the same subnet and guest isolation is off. A restrictive host firewall can block discovery and pairing (UDP and TCP 19779), service connections (TCP 19778 and 19781) or video (UDP 19777). Keep the firewall on. Restrict any exceptions to the trusted local network. Never forward these ports to the internet.
+- To update or disable, exit Portal on both devices and close running games. Select each device in **Setup → Boxes** and approve the change under **Setup → Add-ons**. Disable keeps pairings and downloaded files. You can remove an unused Steam shortcut separately.
+- For feedback, include the phone app, service and Portal versions, host GPU and OS, handheld model, connection type and what you expected to see. Omit PINs, pairing links, private keys and account details.
+
+The matching source and notices are linked from the Portal card. The app and Linux service can update independently of the optional add-on.

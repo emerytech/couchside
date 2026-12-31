@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 APP_NAME = "couchside-agent"
-VERSION = "2.9.151"
+VERSION = "2.9.152"
 UID = os.getuid()
 XDG_RUNTIME_DIR = "/run/user/%d" % UID
 
@@ -31234,6 +31234,785 @@ def render_pair_page(token, port):
 # ---------------------------------------------------------------------------
 
 
+# Optional Portal installation runs as the logged-in desktop user. A live
+# challenge exists only in this process, never in a URL, file or command line.
+_ADDON_LOCK = threading.RLock()
+_ADDON_CONDITION = threading.Condition(_ADDON_LOCK)
+_ADDON_ACTIVE = set()
+_ADDON_REQUEST = None
+_ADDON_MOCK_ENABLED = False
+_ADDON_TTL = 120
+_ADDON_COOLDOWN = 150
+_ADDON_ATTEMPTS = 5
+_PORTAL_PRIVATE = False
+_PORTAL_DRAIN_FAILED = False
+_PORTAL_PRIVACY_PATH = os.path.join(XDG_RUNTIME_DIR, "couchside-portal-privacy.sock")
+_PORTAL_HEARTBEAT = 8
+_HEADLESS_SETUP = None
+_HEADLESS_PATH = os.path.join(XDG_RUNTIME_DIR, "couchside-portal-display")
+_HEADLESS_CHALLENGE = None
+_HEADLESS_PERMISSION = None
+_HEADLESS_LIFETIME = 900
+
+
+def _headless_now():
+    # Count suspend time on Linux. A sleeping box must not extend a grant.
+    return time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+
+
+def _headless_screen():
+    try:
+        folder = os.lstat(_HEADLESS_PATH)
+        screen = os.lstat(os.path.join(_HEADLESS_PATH, "gamescope-0"))
+        if (stat.S_ISDIR(folder.st_mode) and folder.st_uid == UID
+                and stat.S_IMODE(folder.st_mode) == 0o700
+                and stat.S_ISSOCK(screen.st_mode) and screen.st_uid == UID):
+            return folder.st_ino, screen.st_ino, screen.st_ctime_ns
+    except OSError:
+        pass
+    return None
+
+
+def _headless_grant(source):
+    """A single, in-memory capability bound to the active display and phone."""
+    with _ADDON_LOCK:
+        grant = _HEADLESS_PERMISSION
+        if (grant and grant["source"] == source and _headless_now() < grant["until"]
+                and _headless_screen() == grant["screen"]):
+            return grant["digest"]
+    return None
+
+
+def _headless_window(client):
+    """Only a local same-uid terminal can open this window, never an HTTP request."""
+    global _HEADLESS_CHALLENGE, _HEADLESS_PERMISSION
+    snapshot = _portal_snapshot(False)
+    screen = _headless_screen()
+    if (not screen or not snapshot.get("headless") or snapshot["busy"]
+            or not snapshot["supported"] or snapshot["role"] != "host"):
+        return
+    req = dict(code="%08d" % secrets.randbelow(100000000), screen=screen,
+               until=_headless_now() + _ADDON_TTL, attempts=_ADDON_ATTEMPTS, done=False)
+    with _ADDON_LOCK:
+        _HEADLESS_PERMISSION = None
+        _HEADLESS_CHALLENGE = req
+    try:
+        client.sendall(req["code"].encode("ascii"))
+        while _headless_now() < req["until"]:
+            if (select.select([client], [], [], .2)[0] or screen != _headless_screen()
+                    or _other_remote_active()):
+                break
+            with _ADDON_LOCK:
+                if req["done"] or not req["attempts"]:
+                    break
+        client.sendall(b"Y" if req["done"] else b"N")
+    finally:
+        with _ADDON_CONDITION:
+            _HEADLESS_CHALLENGE = None
+            req["code"] = None
+            _ADDON_CONDITION.notify_all()
+
+
+def _headless_authorize(code, source):
+    global _HEADLESS_PERMISSION
+    denied = {"error": "Use the current code from the host terminal."}, 403
+    if not isinstance(code, str) or not re.fullmatch("[0-9]{8}", code):
+        return denied
+    with _ADDON_CONDITION:
+        req = _HEADLESS_CHALLENGE
+        if (not _PORTAL_PRIVATE or not req or req["done"] or req["attempts"] <= 0
+                or _headless_now() >= req["until"] or _headless_screen() != req["screen"]
+                or _other_remote_active()):
+            return denied
+        req["attempts"] -= 1
+        if not hmac.compare_digest(req["code"], code):
+            return denied
+        req["done"] = True
+        proof = secrets.token_hex(32)
+        grant = dict(source=source, screen=req["screen"], until=_headless_now() + _HEADLESS_LIFETIME,
+                     digest=hashlib.sha256(proof.encode()).hexdigest())
+        _HEADLESS_PERMISSION = grant
+        # Do not race the first install against this approval's privacy barrier.
+        if not _ADDON_CONDITION.wait_for(lambda: not _PORTAL_PRIVATE, timeout=3) or _HEADLESS_PERMISSION is not grant:
+            if _HEADLESS_PERMISSION is grant:
+                _HEADLESS_PERMISSION = None
+            return denied
+        return dict(state="authorized", proof=proof, expires_in=_HEADLESS_LIFETIME), 200
+
+
+def _headless_terminal():
+    """Interactive installer only. The code never travels through argv, files or logs."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty() and sys.platform.startswith("linux")):
+        print("Open an interactive terminal on the host to set up Portal.", file=sys.stderr)
+        return 1
+    try:
+        helper = os.path.join(os.path.dirname(os.path.realpath(__file__)), "portal_display.py")
+        info = os.lstat(helper)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != UID or info.st_mode & 0o022:
+            raise ValueError
+        print("Checking the private Steam display. Leave games and streams closed.", flush=True)
+        started = subprocess.run(["/usr/bin/python3", "-IB", helper, "start"], env=_vc_env(),
+                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=110)
+        status = json.loads(started.stdout)
+        if started.returncode or not isinstance(status, dict) or status.get("ready") is not True:
+            print(status.get("detail", "Steam is unavailable.") if isinstance(status, dict)
+                  else "Steam is unavailable.", file=sys.stderr)
+            return 1
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(12)
+            client.connect(_PORTAL_PRIVACY_PATH)
+            if struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] != UID:
+                raise ValueError
+            client.sendall(b"H")
+            code = client.makefile("rb", buffering=0)
+            with code:
+                digits = b""
+                while len(digits) < 8:
+                    part = code.read(8 - len(digits))
+                    if not part:
+                        raise ValueError
+                    digits += part
+                if not re.fullmatch(b"[0-9]{8}", digits):
+                    raise ValueError
+                print("Open Couchside on your paired phone, then Setup → Add-ons → Portal.\n"
+                      "Refresh and enter this code within two minutes to allow 15 minutes of setup.\n"
+                      "Keep this terminal open. Press Ctrl+C to cancel.\n", flush=True)
+                client.settimeout(_ADDON_TTL + 4)
+                try:
+                    print("Setup code  " + digits.decode(), end="", flush=True)
+                    confirmed = code.read(1) == b"Y"
+                finally:
+                    print("\r" + " " * 28 + "\r", end="", flush=True)
+                print("Approved. Continue in Add-ons on that phone." if confirmed else
+                      "Code expired or cancelled. Run couchside portal headless to try again.")
+                return 0 if confirmed else 1
+    except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
+        print("Setup stopped. Check the Couchside service, Steam Home and active streams, then retry.", file=sys.stderr)
+        return 1
+
+
+def _headless_process(profile, steam):
+    helper = os.path.join(os.path.dirname(os.path.realpath(__file__)), "portal_addon.py")
+    env = dict(HOME=os.path.expanduser("~"), PATH="/usr/bin:/bin", DISPLAY=":2",
+               XDG_RUNTIME_DIR=XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS="unix:path=" + XDG_RUNTIME_DIR + "/bus")
+    return subprocess.Popen(["/usr/bin/python3", "-IB", helper, "host-headless",
+                             profile, "steam" if steam else "games"], env=env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            bufsize=0)
+
+
+def _headless_pair(req, active, profile, steam):
+    """Use the same input barrier as the local window. No secrets in argv or logs."""
+    global _PORTAL_PRIVATE
+    proc = None
+    result = "failed"
+    try:
+        _drain_remote_sockets(active)
+        with _ADDON_CONDITION:
+            if not _ADDON_CONDITION.wait_for(lambda: not _ADDON_ACTIVE, timeout=5) or _PORTAL_DRAIN_FAILED:
+                return
+        if _addon_in_use() or _headless_grant(req["source"]) != req["grant"] or req["cancel"]:
+            return
+        proc = _headless_process(profile, steam)
+        buffer = b""
+        check = ""
+        while True:
+            now = time.monotonic()
+            if (req["cancel"] or now >= req["deadline"] or now - req["last"] > 10
+                    or _headless_grant(req["source"]) != req["grant"] or _other_remote_active()):
+                result = "expired"
+                break
+            if not select.select([proc.stdout], [], [], .3)[0]:
+                continue
+            chunk = os.read(proc.stdout.fileno(), 256)
+            if not chunk or len(buffer) > 128:
+                break
+            buffer += chunk
+            while b"\n" in buffer:
+                raw, buffer = buffer.split(b"\n", 1)
+                line = raw.decode("ascii")
+                if line == "WAITING" and not check:
+                    continue
+                if not check and re.fullmatch("CHECK [A-F0-9]{4} [A-F0-9]{4}", line):
+                    check = line[6:]
+                elif check and re.fullmatch("PIN [0-9]{6}", line) and req["state"] == "waiting":
+                    with _ADDON_LOCK:
+                        req.update(state="code", check=check, pin=line[4:])
+                elif line == "PAIRED" and req["state"] == "code":
+                    if proc.wait(timeout=2) == 0:
+                        result = "paired"
+                    return
+                elif line == "EXPIRED":
+                    result = "expired"
+                    return
+                else:
+                    return
+    except (ValueError, OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        try:
+            if proc:
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                proc.stdout.close()
+        finally:
+            with _ADDON_CONDITION:
+                req.update(state=result, pin=None, check=None)
+                _PORTAL_PRIVATE = False
+                _ADDON_CONDITION.notify_all()
+
+
+def _headless_action(body, source):
+    global _HEADLESS_SETUP, _PORTAL_PRIVATE, _ADDON_REQUEST, _PORTAL_DRAIN_FAILED
+    if body.get("action") == "authorize" and set(body) == {"action", "code"}:
+        return _headless_authorize(body["code"], source)
+    grant = _headless_grant(source)
+    proof = body.get("proof")
+    if (not grant or not isinstance(proof, str) or not re.fullmatch("[a-fA-F0-9]{64}", proof)
+            or not hmac.compare_digest(grant, hashlib.sha256(proof.lower().encode()).hexdigest())):
+        return {"error": "Local setup authorization required."}, 403
+    action = body.get("action")
+    fields = set(body) - {"action", "proof"}
+    if action in ("poll", "cancel") and fields == {"session"}:
+        session = body["session"]
+        with _ADDON_LOCK:
+            req = _HEADLESS_SETUP
+            if (not req or source != req["source"] or grant != req["grant"]
+                    or not isinstance(session, str) or not re.fullmatch("[a-f0-9]{64}", session)
+                    or not hmac.compare_digest(req["session"], session)):
+                return {"error": "Unknown setup session."}, 403
+            now = time.monotonic()
+            if action == "cancel" or req["cancel"] or now >= req["deadline"] or now - req["last"] > 10:
+                req["cancel"] = True
+                return {"state": "expired"}, 200
+            req["last"] = now
+            if req["state"] == "code":
+                return dict(state="code", check=req["check"], pin=req["pin"]), 200
+            return {"state": req["state"]}, 200
+    install = action == "install" and not fields
+    disable = action == "disable" and not fields
+    if not (install or disable) and not (action == "pair" and fields == {"profile", "steam"}
+                            and body["profile"] in ("deck", "deck-oled") and type(body["steam"]) is bool):
+        return {"error": "Invalid setup request."}, 400
+    snapshot = _portal_snapshot(False)
+    if (snapshot["role"] != "host" or not snapshot.get("headless") or _addon_check(snapshot, not disable)
+            or (not install and not (snapshot["installed"] and snapshot["enabled"]))
+            or (install and snapshot["enabled"] and not snapshot["update_available"])):
+        return {"error": "Portal setup unavailable."}, 409
+    with _ADDON_CONDITION:
+        if (_remote_paused() or (_ADDON_REQUEST and _ADDON_REQUEST["state"] == "installing")
+                or grant != _headless_grant(source)):
+            return {"error": "Portal setup unavailable."}, 409
+        now = time.monotonic()
+        if install or disable:
+            existing = _addon_existing()
+            if existing:
+                return existing
+            req = dict(enabled=install, state="installing", snapshot=snapshot, source=source, grant=grant,
+                       attempts=0, created=now, deadline=now, pin=None, nonce=None)
+            _ADDON_REQUEST = req
+            try:
+                threading.Thread(target=_addon_apply, args=(req, False), daemon=True).start()
+            except RuntimeError:
+                req.update(state="failed", failure="Could not start installation.")
+                return {"error": req["failure"]}, 503
+            return {"state": "installing"}, 202
+        req = dict(source=source, grant=grant, session=secrets.token_hex(32), state="waiting",
+                   last=now, deadline=now + _ADDON_TTL, cancel=False)
+        _HEADLESS_SETUP = req
+        _PORTAL_DRAIN_FAILED = False
+        _PORTAL_PRIVATE = True
+        try:
+            threading.Thread(target=_headless_pair, daemon=True, args=(
+                req, list(_ADDON_ACTIVE), body["profile"], body["steam"])).start()
+        except RuntimeError:
+            _PORTAL_PRIVATE = False
+            _HEADLESS_SETUP = None
+            return {"error": "Could not start pairing."}, 503
+        return {"state": "waiting", "session": req["session"]}, 202
+
+
+def _addon_expire():
+    # Called by a daemon timer AND every gate. Recovery needs no phone/browser
+    # polling, and restart discards the volatile challenge (never the permission).
+    with _ADDON_LOCK:
+        req = _ADDON_REQUEST
+        if req and req["state"] in ("preparing", "pending") and time.monotonic() >= req["deadline"]:
+            req["state"] = "expired"
+            req["pin"] = None
+
+
+def addon_paused():
+    with _ADDON_LOCK:
+        _addon_expire()
+        return bool(_ADDON_REQUEST and _ADDON_REQUEST["state"] in ("preparing", "pending"))
+
+
+def _remote_paused():
+    with _ADDON_LOCK:
+        return _PORTAL_PRIVATE or addon_paused()
+
+
+def _addon_drain_failed():
+    # The local CLI and Portal window hold privacy without an add-on request.
+    # A WebRTC teardown error must block those approvals as well.
+    global _PORTAL_DRAIN_FAILED
+    with _ADDON_CONDITION:
+        if _PORTAL_PRIVATE:
+            _PORTAL_DRAIN_FAILED = True
+        if addon_paused():
+            _ADDON_REQUEST.update(state="failed", pin=None, failure="Remote session did not close.")
+        _ADDON_CONDITION.notify_all()
+
+
+def _drain_remote_sockets(active):
+    for handler in active:
+        if handler.path.startswith("/ws/") or getattr(handler, "_approval_body_pending", False):
+            try:
+                handler.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def _portal_privacy_session(client):
+    """Local Portal window or host terminal. Only the terminal may request a setup code.
+    The window waits for acknowledgment before rendering any sensitive UI.
+    EOF releases the gate on close or crash, timeout covers a stalled UI.
+    """
+    global _PORTAL_PRIVATE, _PORTAL_DRAIN_FAILED
+    client.settimeout(1)
+    mode = client.recv(1)
+    if mode not in (b"P", b"H"):
+        return
+    with _ADDON_CONDITION:
+        if _remote_paused() or (_ADDON_REQUEST and _ADDON_REQUEST["state"] == "installing"):
+            return
+        active = list(_ADDON_ACTIVE)
+        _PORTAL_DRAIN_FAILED = False
+        _PORTAL_PRIVATE = True
+    try:
+        _drain_remote_sockets(active)
+        with _ADDON_CONDITION:
+            if not _ADDON_CONDITION.wait_for(lambda: not _ADDON_ACTIVE, timeout=5) or _PORTAL_DRAIN_FAILED:
+                return
+        if _other_remote_active():
+            return
+        if mode == b"H":
+            return _headless_window(client)
+        client.sendall(b"Y")
+        client.settimeout(_PORTAL_HEARTBEAT)
+        pin_deadline = None
+        while True:
+            if pin_deadline is not None:
+                left = pin_deadline - time.monotonic()
+                if left <= 0:
+                    return
+                client.settimeout(left)
+            message = client.recv(1)
+            if not message:
+                return
+            if _other_remote_active():
+                # Revoke the window first. Keep input paused until it unmaps.
+                client.shutdown(socket.SHUT_WR)
+                while client.recv(1):
+                    pass
+                return
+            if message == b"S" and pin_deadline is None:
+                # A frozen UI can leave a valid PIN on screen. Only after
+                # authorizing display, cover the PIN's entire remaining life.
+                # The normal exit/crash path is still immediate via EOF.
+                pin_deadline = time.monotonic() + 122
+                client.sendall(b"Y")
+            elif message != b".":
+                return
+    finally:
+        with _ADDON_CONDITION:
+            _PORTAL_PRIVATE = False
+            _ADDON_CONDITION.notify_all()
+
+
+def _portal_privacy_server():
+    # Only the packaged agent and the local, same-user Portal UI cooperate.
+    # A stale socket from a previous boot/process contains no authorization.
+    path = _PORTAL_PRIVACY_PATH
+    runtime = os.lstat(os.path.dirname(path))
+    if not stat.S_ISDIR(runtime.st_mode) or runtime.st_uid != UID or runtime.st_mode & 0o077:
+        raise OSError("Unsafe Portal runtime directory")
+    if os.path.lexists(path):
+        old = os.lstat(path)
+        if not stat.S_ISSOCK(old.st_mode) or old.st_uid != UID:
+            raise OSError("Unsafe Portal socket")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(.25)
+            try:
+                probe.connect(path)
+            except ConnectionRefusedError:
+                os.unlink(path)
+            else:
+                raise OSError("Portal privacy socket already in use")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(path)
+        os.chmod(path, 0o600)
+        listener.listen(1)
+        listener.settimeout(3)
+        while True:
+            try:
+                client, _ = listener.accept()
+            except socket.timeout:
+                if not os.path.exists(path):
+                    return  # Runtime directory removed at logout.
+                continue
+            with client:
+                try:
+                    _, uid, _ = struct.unpack("3i", client.getsockopt(
+                        socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+                    if uid == UID:
+                        _portal_privacy_session(client)
+                except OSError:
+                    pass  # Closed, stalled, or interrupted. No grant survives.
+
+
+def _portal_privacy_watch():
+    # The system service can start before the desktop login creates /run/user.
+    while True:
+        try:
+            _portal_privacy_server()
+        except OSError:
+            pass  # No listener means the UI cannot display an approval.
+        time.sleep(2)
+
+
+def addon_remote_guard(method):
+    """Drain existing remote handlers BEFORE a PIN can be rendered. Closing
+    sockets alone is insufficient: cleanup must release held keys and streams.
+    All other controls are paused too, preventing action/menu routes bypassing
+    the input gate. Safe status/verification routes cannot capture or inject.
+    """
+    def guarded(self):
+        try:
+            path = urlparse(self.path).path.rstrip("/")
+        except ValueError:
+            path = ""
+        command = getattr(self, "command", "")
+        safe = ((command == "GET" and path in (
+                    "/api/ping", "/api/status", "/api/addons/portal", "/api/pair/status",
+                    "/api/tls/cert", "/addons/confirm", "/api/addons/local-status"))
+                or (command == "POST" and path in (
+                    "/api/addons/request", "/api/addons/verify", "/api/addons/confirm", "/api/addons/headless")))
+        if safe:
+            return method(self)
+        with _ADDON_CONDITION:
+            paused = _remote_paused()
+            if not paused:
+                _ADDON_ACTIVE.add(self)
+        if paused:
+            # Never hold the privacy/timer lock across network IO.
+            self.close_connection = True
+            self._send(423, {"error": "Remote viewing and controls are paused for local add-on confirmation.",
+                             "confirmation_pending": True}, time.monotonic())
+            return
+        try:
+            return method(self)
+        finally:
+            with _ADDON_CONDITION:
+                _ADDON_ACTIVE.discard(self)
+                _ADDON_CONDITION.notify_all()
+    return guarded
+
+
+def _portal_command(action):
+    """Only the packaged Python helper adjacent to this agent, never a URL,
+    executable, path, command line or environment value from the request.
+    """
+    if action not in ("status", "enable", "disable") or not sys.platform.startswith("linux"):
+        raise ValueError("Portal is unavailable on this computer.")
+    directory = os.path.dirname(os.path.realpath(__file__))
+    helper = os.path.join(directory, "portal_addon.py")
+    for path, expected in ((directory, stat.S_ISDIR), (helper, stat.S_ISREG)):
+        st = os.lstat(path)
+        if (not expected(st.st_mode) or st.st_uid not in (0, os.getuid())
+                or st.st_mode & 0o022):
+            raise ValueError("Untrusted Portal package.")
+    run = subprocess.run(["/usr/bin/python3", "-IB", helper, action],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, env=_vc_env(),
+                         timeout=5 if action == "status" else 240)
+    if run.returncode or len(run.stdout) > 16384:
+        raise ValueError("Portal could not complete this operation.")
+    data = json.loads(run.stdout)
+    # Only expose the declared fields, even if the helper changes in a later update.
+    return _portal_fields(data)
+
+
+def _portal_fields(data):
+    flags = ("supported", "installed", "enabled", "available", "busy", "update_available")
+    if (not isinstance(data, dict) or any(type(data.get(k)) is not bool for k in flags)
+            or data.get("role") not in ("host", "handheld", "")
+            or not isinstance(data.get("detail"), str) or not isinstance(data.get("version"), str)):
+        raise ValueError("Invalid Portal status.")
+    result = {k: data[k] for k in flags + ("role", "version", "detail")}
+    if result["supported"] and result["role"] == "host":
+        for key in ("headless", "controller_only"):
+            if data.get(key) is True:
+                result[key] = True
+    return result
+
+
+def _other_remote_active():
+    """Independent receivers and approvals outside the HTTP handler gate."""
+    with _PANEL_LOCK:
+        panel = time.monotonic() < _PANEL_PIN.get("until", 0)
+    ports = {19781, 19782, 48762}
+    return (panel or pair_pin_active() is not None or _controller_pin_state() is not None
+            or _stream_data_bound()
+            or any(state == "01" and (local in ports or remote in ports)
+                   for local, _, remote, state in _proc_net_rows(_PROC_NET_TCP)))
+
+
+def _addon_in_use():
+    """Don't reveal a PIN over a stream or install over another session."""
+    return _other_remote_active() or _running_game() is not None
+
+
+def _portal_snapshot(mock):
+    if mock:
+        return dict(supported=True, installed=_ADDON_MOCK_ENABLED, enabled=_ADDON_MOCK_ENABLED,
+                    available=True, busy=False, update_available=False, role="handheld",
+                    detail="Demo only", version="preview")
+    try:
+        data = _portal_command("status")
+        if data["supported"] and _addon_in_use():
+            data.update(busy=True, detail="Close games, streams and pairing screens first.")
+        return data
+    except (ValueError, OSError, subprocess.SubprocessError, RecursionError):
+        return dict(supported=False, installed=False, enabled=False, available=False, busy=False,
+                    update_available=False, role="", version="",
+                    detail="Portal is unavailable. Check this computer’s Couchside installation.")
+
+
+def _addon_public(snapshot):
+    # Under _ADDON_LOCK. The local nonce, peer address and PIN never leave here.
+    paused = addon_paused()
+    req = _ADDON_REQUEST
+    now = time.monotonic()
+    state = req["state"] if req else "idle"
+    result = dict(snapshot, id="portal", state=state, remote_paused=paused or _PORTAL_PRIVATE,
+                  requested_enabled=req["enabled"] if req else None,
+                  attempts_remaining=req["attempts"] if req else _ADDON_ATTEMPTS,
+                  expires_in=max(0, int(req["deadline"] - now + .999)) if paused else 0,
+                  retry_after=max(0, int(req["created"] + _ADDON_COOLDOWN - now + .999)) if req else 0)
+    if snapshot.get("headless"):
+        window = _HEADLESS_CHALLENGE
+        result["setup_ready"] = bool(window and not window["done"] and window["attempts"] > 0
+                                     and _headless_now() < window["until"])
+    if state == "failed":
+        result["detail"] = req["failure"]
+    return result
+
+
+def addon_status(mock=False):
+    with _ADDON_LOCK:
+        if addon_paused() or (_ADDON_REQUEST and _ADDON_REQUEST["state"] == "installing"):
+            return _addon_public(_ADDON_REQUEST["snapshot"])
+        previous = _ADDON_REQUEST
+    snapshot = _portal_snapshot(mock)
+    with _ADDON_LOCK:
+        if _ADDON_REQUEST is not previous and _ADDON_REQUEST:
+            snapshot = _ADDON_REQUEST["snapshot"]
+        return _addon_public(snapshot)
+
+
+def _addon_check(snapshot, enabled, *, local_screen=False):
+    if local_screen and snapshot.get("headless"):
+        return "Use headless setup on this host."
+    if not snapshot["supported"] or snapshot["busy"] or (enabled and not snapshot["available"]):
+        return snapshot["detail"] or "Portal is unavailable right now."
+    return None
+
+
+def _addon_existing():
+    if _remote_paused() or (_ADDON_REQUEST and _ADDON_REQUEST["state"] == "installing"):
+        return {"error": "Another add-on request is in progress."}, 409
+    if _ADDON_REQUEST and time.monotonic() - _ADDON_REQUEST["created"] < _ADDON_COOLDOWN:
+        return dict(_addon_public(_ADDON_REQUEST["snapshot"]),
+                    error="Please wait before requesting another confirmation."), 429
+    return None
+
+
+def addon_request(addon_id, enabled, port, source, mock=False):
+    global _ADDON_REQUEST
+    if addon_id != "portal":
+        return {"error": "Unknown add-on."}, 404
+    if type(enabled) is not bool:
+        return {"error": "Enabled must be a boolean."}, 400
+    with _ADDON_LOCK:
+        existing = _addon_existing()
+        if existing:
+            return existing
+    snapshot = _portal_snapshot(mock)
+    error = _addon_check(snapshot, enabled, local_screen=True)
+    if error:
+        return {"error": error}, 409
+    with _ADDON_CONDITION:
+        existing = _addon_existing()
+        if existing:
+            return existing
+        now = time.monotonic()
+        req = {"enabled": enabled, "nonce": secrets.token_hex(32), "pin": None,
+               "source": source, "snapshot": snapshot, "failure": "Could not pause all remote sessions.",
+               "state": "preparing", "attempts": _ADDON_ATTEMPTS,
+               "created": now, "deadline": now + _ADDON_TTL}
+        _ADDON_REQUEST = req
+        timer = threading.Timer(_ADDON_TTL, _addon_expire)
+        timer.daemon = True
+        timer.start()
+        active = list(_ADDON_ACTIVE)
+    # Let short requests finish and drain active streaming sockets. Wait for
+    # their finally blocks, including virtual input release and WebRTC teardown.
+    _drain_remote_sockets(active)
+    with _ADDON_CONDITION:
+        drain_deadline = time.monotonic() + 5
+        while _ADDON_ACTIVE and req["state"] == "preparing":
+            remaining = drain_deadline - time.monotonic()
+            if remaining <= 0:
+                req["state"] = "failed"
+                return {"error": req["failure"]}, 409
+            _ADDON_CONDITION.wait(remaining)
+    # In-flight start/launch handlers could have opened a session before
+    # quiescing. Check again now that all new remote actions are gated.
+    if not mock:
+        snapshot = _portal_snapshot(mock)
+    with _ADDON_LOCK:
+        _addon_expire()
+        if req["state"] != "preparing":
+            return {"error": "Confirmation could not start. Remote access has resumed."}, 409
+        error = _addon_check(snapshot, enabled, local_screen=True)
+        if error:
+            req.update(state="failed", failure=error)
+            return {"error": error}, 409
+        req.update(snapshot=snapshot, pin="%06d" % secrets.randbelow(1000000), state="pending")
+        response = _addon_public(snapshot)
+    if not mock:
+        pair_show_on_box_url("http://localhost:%d/addons/confirm" % port)
+    return response, 202
+
+
+def addon_decide(nonce, approve):
+    # The local page can ONLY decline. Enabling requires the PIN in the app.
+    with _ADDON_LOCK:
+        _addon_expire()
+        req = _ADDON_REQUEST
+        if (not req or req["state"] != "pending" or not isinstance(nonce, str)
+                or not nonce.isascii() or not hmac.compare_digest(nonce, req["nonce"])
+                or approve is not False):
+            return {"error": "This confirmation is invalid or expired."}, 403
+        req.update(state="declined", pin=None)
+        return _addon_public(req["snapshot"]), 200
+
+
+def _addon_apply(req, mock):
+    """The single-use PIN is gone before starting any slow I/O."""
+    global _ADDON_MOCK_ENABLED
+    failure = "Portal could not be updated. Check the installation on the computer."
+    try:
+        snapshot = _portal_snapshot(mock)
+        if ("grant" in req and (not snapshot.get("headless") or
+                              _headless_grant(req["source"]) != req["grant"])):
+            failure = "Headless approval expired."
+            return
+        error = _addon_check(snapshot, req["enabled"], local_screen="grant" not in req)
+        if error:
+            failure = error
+            return
+        if mock:
+            _ADDON_MOCK_ENABLED = req["enabled"]
+            snapshot = _portal_snapshot(True)
+        else:
+            snapshot = _portal_command("enable" if req["enabled"] else "disable")
+        if snapshot["enabled"] == req["enabled"] and (not req["enabled"] or snapshot["installed"]):
+            failure = None
+    except (ValueError, OSError, subprocess.SubprocessError, RecursionError):
+        pass
+    finally:
+        with _ADDON_LOCK:
+            if failure:
+                req.update(state="failed", failure=failure)
+            else:
+                req.update(state="approved", snapshot=snapshot)
+
+
+def addon_verify(pin, source, mock=False):
+    with _ADDON_LOCK:
+        _addon_expire()
+        req = _ADDON_REQUEST
+        if not req or req["state"] != "pending":
+            return {"error": "No active confirmation."}, 409
+        if source != req["source"]:
+            return {"error": "Confirm from the same device that requested the change."}, 403
+        if (not isinstance(pin, str) or len(pin) != 6 or not pin.isascii()
+                or not pin.isdigit() or not hmac.compare_digest(pin, req["pin"])):
+            req["attempts"] -= 1
+            if req["attempts"] <= 0:
+                req.update(state="locked", pin=None)
+            error = "Incorrect PIN." if req["attempts"] else "Too many attempts. Nothing changed."
+            return dict(_addon_public(req["snapshot"]), error=error), 403
+        req.update(pin=None, state="installing")
+        response = _addon_public(req["snapshot"])
+    try:
+        threading.Thread(target=_addon_apply, args=(req, mock), daemon=True).start()
+    except RuntimeError:
+        with _ADDON_LOCK:
+            req.update(state="failed", failure="Could not start the Portal installer.")
+        return {"error": req["failure"]}, 503
+    return response, 202
+
+
+def render_addon_confirmation():
+    with _ADDON_LOCK:
+        _addon_expire()
+        pending = _ADDON_REQUEST and _ADDON_REQUEST["state"] == "pending"
+        verb = "Install or update" if pending and _ADDON_REQUEST["enabled"] else "Disable"
+        nonce = _ADDON_REQUEST["nonce"] if pending else ""
+        pin = _ADDON_REQUEST["pin"] if pending else "------"
+        request_id = _ADDON_REQUEST["created"] if _ADDON_REQUEST else 0
+    # No token or client text is embedded. PIN appears only behind the existing
+    # loopback + Host gates, once remote handlers are quiescent.
+    return """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Couchside · Add-ons</title><style>
+body{background:#10131b;color:#f4f6fa;font:22px system-ui;margin:0;padding:3vh 4vw}
+main{max-width:760px;margin:auto;background:#1b2130;padding:24px;border-radius:24px}
+h1{font-size:32px;margin:16px 0}p{margin:12px 0;line-height:1.35;color:#c8d0df}button{font:inherit;border:0;border-radius:14px;padding:18px 28px;cursor:pointer;background:#343e52;color:white}
+button:focus{outline:4px solid white;outline-offset:4px}.pin{font:700 56px monospace;letter-spacing:12px;color:#8fb4ff}
+</style></head><body><main><small>COUCHSIDE · COMPUTER APPROVAL</small>
+<h1 id="heading">%(verb)s Couchside Portal?</h1><p>Optional · Beta</p>
+<p id="instructions">Enter this PIN in your paired Couchside app to confirm. Portal lets paired devices stream games and use handheld controls. Stable Wi-Fi is off by default.</p>
+<div class="pin" id="pin">%(pin)s</div>
+<p id="status">Remote viewing and input are paused. They resume automatically when this request ends or expires.</p>
+<button id="decline" autofocus onclick="decline()">Decline</button>
+</main><script>
+const nonce='%(nonce)s';const requestId=%(request_id)s;let finished=false;
+function ended(message){document.getElementById('pin').textContent='------';document.getElementById('decline').disabled=true;document.getElementById('status').textContent=message;}
+async function decline(){try{await fetch('/api/addons/confirm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nonce,approve:false})});}finally{refresh();}}
+async function refresh(){try{const r=await fetch('/api/addons/local-status');const d=await r.json();
+ if(d.state==='pending' && d.request_id!==requestId){location.reload();return;}
+ if(d.state!=='pending'){
+ ended(d.state==='installing'?'PIN accepted. Check the app for progress.':d.state==='approved'?'Change saved. Remote access has resumed.':'Confirmation ended. Check the app for details.');
+ document.getElementById('heading').textContent=d.state==='installing'?'PIN accepted':d.state==='approved'?(d.enabled?'Couchside Portal enabled':'Couchside Portal disabled'):'Confirmation ended';
+ document.getElementById('pin').hidden=true;document.getElementById('decline').hidden=true;
+ document.getElementById('instructions').textContent='Press B (Back) to return to Steam, or close this browser window.';
+ if(!finished){finished=true;setTimeout(()=>{window.close();},1200);}
+ }
+ else{document.getElementById('status').textContent='Remote viewing and input paused · '+d.expires_in+' seconds remaining. Access resumes automatically.';}}
+ catch(e){ended('Connection lost. This PIN is no longer displayed. The computer restores remote access automatically at expiry.');}}
+window.addEventListener('pagehide',()=>ended('Confirmation ended.'));
+refresh();setInterval(refresh,300);
+</script></body></html>""" % {"verb": verb if pending else "Manage", "nonce": nonce, "pin": pin, "request_id": request_id}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = APP_NAME + "/" + VERSION
     protocol_version = "HTTP/1.1"
@@ -31465,7 +32244,7 @@ class Handler(BaseHTTPRequestHandler):
             send(400, {"ok": False, "error": "invalid"})
             return
         try:
-            raw = self.rfile.read(int(lengths[0]))
+            raw = self._read_enrollment_body(int(lengths[0]))
             if len(raw) != int(lengths[0]):
                 raise ValueError
             req = json.loads(raw.decode("utf-8"))
@@ -31507,6 +32286,76 @@ class Handler(BaseHTTPRequestHandler):
             return
         send(200, _vc_request(req))
 
+    def _addon_api(self, path, started):
+        def send(code, data):
+            self._send(code, data, started, extra_headers={"Cache-Control": "no-store"})
+
+        local = path in ("/addons/confirm", "/api/addons/confirm", "/api/addons/local-status")
+        if local:
+            if not self._is_loopback() or not self._host_header_is_local():
+                self.close_connection = True
+                send(403, {"error": "forbidden"})
+                return
+            if path == "/addons/confirm":
+                self._send_bytes(200, render_addon_confirmation().encode("utf-8"),
+                                 "text/html; charset=utf-8", started, cache_control="no-store",
+                                 extra_headers={"Content-Security-Policy": "frame-ancestors 'none'",
+                                                "Referrer-Policy": "no-referrer"})
+                return
+            if path == "/api/addons/local-status":
+                with _ADDON_LOCK:
+                    req = _ADDON_REQUEST
+                    status = _addon_public(req["snapshot"] if req else {})
+                    result = dict(state=status["state"], expires_in=status["expires_in"],
+                                  enabled=status.get("enabled", False),
+                                  request_id=req["created"] if req else 0)
+                send(200, result)
+                return
+        elif not self.mock and not isinstance(self.connection, ssl.SSLSocket):
+            self.close_connection = True
+            send(403, {"error": "Use a secure Couchside connection."})
+            return
+        if path == "/api/addons/portal":
+            status = addon_status(self.mock)
+            send(200, status)
+            return
+        self.close_connection = True
+        try:
+            lengths = self.headers.get_all("Content-Length", [])
+            if ("Transfer-Encoding" in self.headers or len(lengths) != 1
+                    or not re.fullmatch(r"[0-9]{1,3}", lengths[0])):
+                raise ValueError
+            length = int(lengths[0])
+            if not 0 < length <= 256:
+                raise ValueError
+            raw = self.rfile.read(length)
+            body = json.loads(raw.decode("utf-8"))
+            fields = {"/api/addons/confirm": {"nonce", "approve"},
+                      "/api/addons/request": {"id", "enabled"},
+                      "/api/addons/verify": {"id", "pin"}}
+            if (len(raw) != length or not isinstance(body, dict)
+                    or (path != "/api/addons/headless" and set(body) != fields[path])):
+                raise ValueError
+        except (ValueError, RecursionError):
+            send(400, {"error": "Invalid add-on request."})
+            return
+        if local:
+            result, code = addon_decide(body["nonce"], body["approve"])
+        elif path == "/api/addons/headless":
+            if self.mock:
+                send(403, {"error": "Local setup authorization required."})
+                return
+            result, code = _headless_action(body, self.client_address[0])
+        elif body["id"] != "portal":
+            result, code = {"error": "Unknown add-on."}, 404
+        elif path == "/api/addons/request":
+            result, code = addon_request(body["id"], body["enabled"], self.port,
+                                         self.client_address[0], self.mock)
+        else:
+            result, code = addon_verify(body["pin"], self.client_address[0], self.mock)
+        send(code, result)
+
+    @addon_remote_guard
     def do_GET(self):
         started = time.monotonic()
         try:
@@ -31576,6 +32425,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_html(200, render_air_mouse_page(), started)
                 return
 
+            if path in ("/addons/confirm", "/api/addons/local-status"):
+                self._addon_api(path, started)
+                return
+
             if path == "/pair":
                 # LOCALHOST-ONLY: /pair renders the pairing token as a QR, so a
                 # non-loopback client MUST NOT see it. Two gates, both required:
@@ -31623,7 +32476,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._is_loopback():
                     self._send(403, {"error": "forbidden"}, started)
                     return
-                self._send(200, {"active": pair_pin_active() is not None}, started)
+                self._send(200, {"active": _remote_paused() or pair_pin_active() is not None}, started,
+                           extra_headers={"Cache-Control": "no-store"})
                 return
 
             if path == "/api/ping":
@@ -31725,6 +32579,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/leds/ring-motion":
                 self._send(200, {"available": False, "active": False, "error": None, "remaining_ms": 0}
                            if self.mock else _ring_motion_status(), started)
+                return
+
+            if path == "/api/addons/portal":
+                self._addon_api(path, started)
                 return
 
             if path == "/api/virtual-controller":
@@ -32317,7 +33175,25 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return n > self.MAX_BODY_BYTES
 
-    def _read_body(self):
+    def _read_enrollment_body(self, size):
+        # Don't let an unfinished pre-auth pairing request hold the privacy
+        # barrier. Register before reading so a racing approval can drain it.
+        with _ADDON_CONDITION:
+            if _remote_paused():
+                self.close_connection = True
+                raise BrokenPipeError
+            self._approval_body_pending = True
+        try:
+            data = self.rfile.read(size)
+            if len(data) != size:
+                self.close_connection = True
+                raise BrokenPipeError
+            return data
+        finally:
+            with _ADDON_CONDITION:
+                self._approval_body_pending = False
+
+    def _read_body(self, *, enrollment=False):
         """Read and return the request body bytes (always drains it).
 
         Draining is mandatory: on an HTTP/1.1 keep-alive connection any leftover
@@ -32337,7 +33213,7 @@ class Handler(BaseHTTPRequestHandler):
             # Defensive: normal paths gate on _body_too_large() before reading.
             self.close_connection = True
             n = self.MAX_BODY_BYTES
-        return self.rfile.read(n)
+        return self._read_enrollment_body(n) if enrollment else self.rfile.read(n)
 
     def _handle_upload(self, parsed, started):
         """Stream a phone->box file upload to the drop dir. Authorized by the
@@ -32577,6 +33453,7 @@ class Handler(BaseHTTPRequestHandler):
         body.update(r)
         self._send(200, body, started)
 
+    @addon_remote_guard
     def do_POST(self):
         started = time.monotonic()
         try:
@@ -32584,14 +33461,17 @@ class Handler(BaseHTTPRequestHandler):
             path = parsed.path.rstrip("/")
 
             if not path.startswith("/api/"):
-                # Unknown route: authorize-agnostic 404, but drain the body so a
-                # keep-alive connection doesn't desync (unless it's oversize).
+                # Reject and close without waiting for an unauthenticated body.
+                self.close_connection = True
                 if self._body_too_large():
                     self.close_connection = True
                     self._send(413, {"error": "request body too large"}, started)
                     return
-                self._read_body()
                 self._send(404, {"error": "not found"}, started)
+                return
+
+            if path == "/api/addons/confirm":
+                self._addon_api(path, started)
                 return
 
             if path == "/api/controller-pair":
@@ -32608,7 +33488,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.close_connection = True
                     self._send(413, {"error": "request body too large"}, started)
                     return
-                pair_body = self._read_body()
+                pair_body = self._read_body(enrollment=True)
                 if path == "/api/pair/start":
                     _pin, ttl, fresh = pair_pin_start()
                     # Pop the PIN on the box screen ONLY on a fresh mint (KI-019).
@@ -32658,6 +33538,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authorized():
                 self.close_connection = True
                 self._send(401, {"error": "unauthorized"}, started)
+                return
+
+            if path in ("/api/addons/request", "/api/addons/verify", "/api/addons/headless"):
+                self._addon_api(path, started)
                 return
 
             if path == "/api/virtual-controller":
@@ -34558,6 +35442,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    @addon_remote_guard
     def do_DELETE(self):
         started = time.monotonic()
         try:
@@ -34565,11 +35450,11 @@ class Handler(BaseHTTPRequestHandler):
             path = parsed.path.rstrip("/")
 
             if not path.startswith("/api/"):
+                self.close_connection = True
                 if self._body_too_large():
                     self.close_connection = True
                     self._send(413, {"error": "request body too large"}, started)
                     return
-                self._read_body()  # drain for keep-alive safety
                 self._send(404, {"error": "not found"}, started)
                 return
 
@@ -35176,6 +36061,19 @@ class Handler(BaseHTTPRequestHandler):
                     break
         finally:
             if hsock is not None:
+                # WebRTC media travels outside the agent socket. During privacy
+                # preparation, require EOF from the helper AFTER its pipeline
+                # teardown; merely closing signaling is not proof media stopped.
+                if _remote_paused():
+                    try:
+                        hsock.shutdown(socket.SHUT_WR)
+                        hsock.settimeout(3)
+                        end = time.monotonic() + 3
+                        while hsock.recv(65536):
+                            if time.monotonic() >= end:
+                                raise OSError("portal did not finish teardown")
+                    except OSError:
+                        _addon_drain_failed()
                 try:
                     hsock.close()                      # closing -> helper reaps
                 except OSError:
@@ -35297,6 +36195,8 @@ class Handler(BaseHTTPRequestHandler):
                 waiters = [s for s in GAMEPAD_SESSIONS]
                 promote = next((s for s in waiters if s.get("requested")), None) \
                     or (waiters[0] if waiters else None)
+                if _remote_paused():
+                    promote = None
                 if promote is not None:
                     GAMEPAD_HOLDER = promote
             # Destroy OUR devices under nothing (destroy is idempotent); grab
@@ -35475,6 +36375,8 @@ class Handler(BaseHTTPRequestHandler):
         keyboard) are dropped unless this session currently holds control, so a
         connected-but-waiting phone can never move the pointer.
         """
+        if _remote_paused():
+            return False
         try:
             msg = json.loads(payload.decode("utf-8"))
             if not isinstance(msg, dict):
@@ -36112,6 +37014,7 @@ def _handheld_launcher(action):
 
 def main():
     p = argparse.ArgumentParser(description="Couchside box agent")
+    p.add_argument("--portal-headless", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--legion-resume-check", metavar="IDENTITY", help=argparse.SUPPRESS)
     p.add_argument("--handheld-launcher", choices=("check", "install", "open"),
                    help="check support, install the controller shortcut, or install and open it")
@@ -36148,6 +37051,10 @@ def main():
                    help="force-enable the HTTPS listener (overrides config "
                         "tls.enabled; ephemeral cert, not persisted; dev/CI)")
     args = p.parse_args()
+    if args.portal_headless:
+        if sys.argv[1:] != ["--portal-headless"]:
+            p.error("Run --portal-headless on its own.")
+        raise SystemExit(_headless_terminal())
 
     if args.legion_resume_check is not None:
         if not (args.mock or args.arm_boot_session or args.handheld_launcher) and _go2_supported():
@@ -36222,6 +37129,11 @@ def main():
 
     server = BoundedThreadingHTTPServer((args.host, port), Handler)
     server.daemon_threads = True
+    if (not args.mock and sys.platform.startswith("linux")
+            and os.path.isfile(os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                            "portal-release.json"))):
+        threading.Thread(target=_portal_privacy_watch,
+                         daemon=True, name="portal-privacy").start()
     threading.Thread(target=_udp_discovery_responder, args=(port,),
                      daemon=True, name="discover").start()
     # Box-driven gamepad keepalive: PING idle sockets so their OS auto-PONG keeps
