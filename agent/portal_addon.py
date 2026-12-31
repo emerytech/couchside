@@ -560,6 +560,7 @@ def change(stage):
     was_disabled = DISABLED.exists()
     backup = ROOT / ("installed.previous." + str(time.time_ns()))
     swapped = False
+    pad_replaced = False
     try:
         if active:
             service("stop")
@@ -582,11 +583,16 @@ def change(stage):
             put(UNIT, (LIVE / SERVICE).read_bytes())
             if legion:
                 put(PAD, (LIVE / "launcher.sh").read_bytes(), 0o700)
+                pad_replaced = True
             # A headless host started only for this login must stay temporary
             # across package updates. Preserve its separate boot preference.
             auto = (enabled or previous == b"restore-autostart") if bazzite else resume
             reload_unit(auto, resume and any((LIVE / p / "paired").exists() for p in ("deck", "deck-oled")))
     except Exception:
+        # A broken user manager can fail again during rollback. Restore the
+        # independent Wi-Fi Pad launcher before making any more service calls.
+        if pad_replaced:
+            put(PAD, old_pad, 0o700)
         if swapped:
             service("stop", check=False)
             LIVE.rename(stage)
@@ -600,8 +606,6 @@ def change(stage):
         else:
             put(UNIT, prev)
             reload_unit(enabled, active)
-        if legion:
-            put(PAD, old_pad, 0o700)
         raise
     if portable():
         retire_previous(backup)

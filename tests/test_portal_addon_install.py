@@ -314,6 +314,30 @@ class PortalInstallTests(unittest.TestCase):
         self.assertEqual(addon.PAD.read_bytes(), self.stock)
         self.assertFalse(self.enabled or self.active)
 
+    def test_repeated_reload_failure_still_restores_legion_launcher(self):
+        def fail_reload(*args, **kwargs):
+            if args == ("systemctl", "--user", "daemon-reload"):
+                self.fail_once = "daemon-reload"
+            return self.command(*args, **kwargs)
+
+        for upgrade in (False, True):
+            with self.subTest(upgrade=upgrade):
+                if upgrade:
+                    self.paired()
+                    self.bundle("2")
+                old_pad = addon.PAD.read_bytes()
+                self.actions.clear()
+                with patch.object(addon, "run", fail_reload), self.assertRaises(subprocess.CalledProcessError):
+                    addon.apply("enable")
+                self.assertEqual(self.actions.count("daemon-reload"), 2)
+                self.assertEqual(addon.PAD.read_bytes(), old_pad)
+                self.assertEqual(addon.PAD.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(addon.LIVE.exists(), upgrade)
+                self.assertEqual(addon.UNIT.exists(), upgrade)
+                if upgrade:
+                    self.assertEqual(addon.UNIT.read_bytes(), b"service-1")
+                    self.assert_paired()
+
 
 if __name__ == "__main__":
     unittest.main()

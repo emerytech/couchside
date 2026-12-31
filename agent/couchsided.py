@@ -31571,7 +31571,7 @@ def _addon_drain_failed():
 
 def _drain_remote_sockets(active):
     for handler in active:
-        if handler.path.startswith("/ws/"):
+        if handler.path.startswith("/ws/") or getattr(handler, "_approval_body_pending", False):
             try:
                 handler.connection.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -32244,7 +32244,7 @@ class Handler(BaseHTTPRequestHandler):
             send(400, {"ok": False, "error": "invalid"})
             return
         try:
-            raw = self.rfile.read(int(lengths[0]))
+            raw = self._read_enrollment_body(int(lengths[0]))
             if len(raw) != int(lengths[0]):
                 raise ValueError
             req = json.loads(raw.decode("utf-8"))
@@ -33175,7 +33175,25 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return n > self.MAX_BODY_BYTES
 
-    def _read_body(self):
+    def _read_enrollment_body(self, size):
+        # Don't let an unfinished pre-auth pairing request hold the privacy
+        # barrier. Register before reading so a racing approval can drain it.
+        with _ADDON_CONDITION:
+            if _remote_paused():
+                self.close_connection = True
+                raise BrokenPipeError
+            self._approval_body_pending = True
+        try:
+            data = self.rfile.read(size)
+            if len(data) != size:
+                self.close_connection = True
+                raise BrokenPipeError
+            return data
+        finally:
+            with _ADDON_CONDITION:
+                self._approval_body_pending = False
+
+    def _read_body(self, *, enrollment=False):
         """Read and return the request body bytes (always drains it).
 
         Draining is mandatory: on an HTTP/1.1 keep-alive connection any leftover
@@ -33195,7 +33213,7 @@ class Handler(BaseHTTPRequestHandler):
             # Defensive: normal paths gate on _body_too_large() before reading.
             self.close_connection = True
             n = self.MAX_BODY_BYTES
-        return self.rfile.read(n)
+        return self._read_enrollment_body(n) if enrollment else self.rfile.read(n)
 
     def _handle_upload(self, parsed, started):
         """Stream a phone->box file upload to the drop dir. Authorized by the
@@ -33443,13 +33461,12 @@ class Handler(BaseHTTPRequestHandler):
             path = parsed.path.rstrip("/")
 
             if not path.startswith("/api/"):
-                # Unknown route: authorize-agnostic 404, but drain the body so a
-                # keep-alive connection doesn't desync (unless it's oversize).
+                # Reject and close without waiting for an unauthenticated body.
+                self.close_connection = True
                 if self._body_too_large():
                     self.close_connection = True
                     self._send(413, {"error": "request body too large"}, started)
                     return
-                self._read_body()
                 self._send(404, {"error": "not found"}, started)
                 return
 
@@ -33471,7 +33488,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.close_connection = True
                     self._send(413, {"error": "request body too large"}, started)
                     return
-                pair_body = self._read_body()
+                pair_body = self._read_body(enrollment=True)
                 if path == "/api/pair/start":
                     _pin, ttl, fresh = pair_pin_start()
                     # Pop the PIN on the box screen ONLY on a fresh mint (KI-019).
@@ -35433,11 +35450,11 @@ class Handler(BaseHTTPRequestHandler):
             path = parsed.path.rstrip("/")
 
             if not path.startswith("/api/"):
+                self.close_connection = True
                 if self._body_too_large():
                     self.close_connection = True
                     self._send(413, {"error": "request body too large"}, started)
                     return
-                self._read_body()  # drain for keep-alive safety
                 self._send(404, {"error": "not found"}, started)
                 return
 

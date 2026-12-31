@@ -15,12 +15,17 @@ release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
 
-def pack(files, source=False):
+def runtime_mode(name):
+    return 0o700 if name in release.NATIVE else 0o600
+
+
+def pack(files, source=False, modes=None):
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w:gz" if source else "w:") as archive:
         for name, body in files.items():
             member = tarfile.TarInfo(name)
             member.size = len(body)
+            member.mode = 0o644 if source else (modes or {}).get(name, runtime_mode(name))
             archive.addfile(member, io.BytesIO(body))
     return data.getvalue()
 
@@ -45,7 +50,7 @@ class ReleaseGate(unittest.TestCase):
             (self.staging/name).write_bytes(b"local")
         sources["runtime/portal-addon.json"] = payload["portal-addon.json"]
         digest = release.digest
-        sources["files.json"] = json.dumps({k: dict(mode=0o644, native=k in release.NATIVE, sha256=digest(v))
+        sources["files.json"] = json.dumps({k: dict(mode=runtime_mode(k), native=k in release.NATIVE, sha256=digest(v))
                                             for k, v in payload.items()}).encode()
         source = pack(sources, True)
         (self.assets/release.SOURCE).write_bytes(source)
@@ -88,6 +93,20 @@ class ReleaseGate(unittest.TestCase):
         (self.assets/release.META).write_text(json.dumps(self.meta))
         with self.assertRaisesRegex(ValueError, "Unlisted"):
             release.verify(self.assets, self.staging)
+
+    def test_reject_runtime_modes_even_with_valid_signature_and_inventory(self):
+        path = self.assets/release.ARCHIVE
+        payload = {k: v for k, (_, v) in release.entries(path.read_bytes()).items()}
+        # The signed bytes and source inventory stay identical when only the
+        # tar permissions on a verification file change.
+        for mode in (0o644, 0o755, 0o666, 0o4700):
+            archive = pack(payload, modes={"release.pub": mode})
+            path.write_bytes(archive)
+            self.meta.update(archive=release.digest(archive), size=len(archive))
+            (self.assets/release.META).write_text(json.dumps(self.meta))
+            with self.subTest(mode=oct(mode)), self.assertRaisesRegex(ValueError, "runtime mode"):
+                release.verify(self.assets, self.staging)
+            self.assertFalse((self.staging/release.META).exists())
 
 
 if __name__ == "__main__":

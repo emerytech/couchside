@@ -51,6 +51,8 @@ def entries(data, source=False):
                     and not item.linkname and not item.pax_headers and item.sparse is None
                     and not {"", ".", ".."}.intersection(name.split("/")) and "\\" not in name
                     and 0 <= item.size <= min(remaining, 96*MIB), "Invalid archive entry")
+            if not source:
+                require(item.mode in (0o600, 0o700), "Invalid Portal runtime mode")
             remaining -= item.size
             files[name] = (item.mode, archive.extractfile(item).read())
     return files

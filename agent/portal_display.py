@@ -30,6 +30,8 @@ UNSUPPORTED = "This setup needs Bazzite Deck NVIDIA with all displays disconnect
 BUSY = "Finish your game, disconnect Portal and return to Steam Home. Then retry."
 STALE = "Cannot verify the private display. Save your games, sign out and sign back in, then retry."
 STARTING = "Wait for Steam updates to finish and retry. If Steam needs a login, sign in locally first."
+LAYOUT = ("Headless Portal needs KDE to reserve X displays :0 and :1 and leave :2 and :3 free. "
+          "Sign in to the standard Bazzite Plasma Wayland desktop or use Gaming Mode with a display.")
 
 
 class Unavailable(RuntimeError):
@@ -105,8 +107,16 @@ def preflight(agent):
                  "steam|steamwebhelper|gamescope(-wl)?", codes=(0, 1)),
          "Exit Steam and any existing Gaming Mode session normally, then retry.")
     need(no_monitor(), UNSUPPORTED)
+    # Gamescope allocates the first available X displays. Refuse an
+    # unsupported desktop layout before starting a transient display.
+    try:
+        for n in (0, 1):
+            owned(X11 / f"X{n}", stat.S_ISSOCK)
+            owned(X11.parent / f".X{n}-lock", stat.S_ISREG)
+    except (OSError, Unavailable):
+        raise Unavailable(LAYOUT) from None
     need(not any(os.path.lexists(p) for n in (2, 3)
-                 for p in (X11 / f"X{n}", Path(f"/tmp/.X{n}-lock"))), STALE)
+                 for p in (X11 / f"X{n}", X11.parent / f".X{n}-lock")), LAYOUT)
     need(clients_idle(agent), BUSY)
 
 

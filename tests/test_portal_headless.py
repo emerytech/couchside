@@ -1,11 +1,13 @@
-"""No hardware, live credentials or open network listeners."""
+"""Disposable pairing fixtures and a loopback-only HTTPS listener."""
 import hashlib
-import threading
+import http.client
 import json
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -61,6 +63,78 @@ class SetupTests(unittest.TestCase):
 
     def claim(self, digits):
         return cs._headless_action({"action":"authorize", "code": digits}, self.source)
+
+    def https_endpoint(self):
+        cert, key = self.root / "cert.pem", self.root / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
+                        "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-keyout", key, "-out", cert], check=True, capture_output=True)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        client = ssl.create_default_context(cafile=cert)
+        handler = type("TestHandler", (cs.Handler,), dict(token="fixture", mock=False, port=8787))
+        server = cs.BoundedThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+        threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        def post(body, token="fixture"):
+            headers = {"Content-Type": "application/json"}
+            if token is not None:
+                headers["Authorization"] = "Bearer " + token
+            conn = http.client.HTTPSConnection("127.0.0.1", server.server_port, timeout=5, context=client)
+            try:
+                conn.request("POST", "/api/addons/headless", json.dumps(body), headers)
+                response = conn.getresponse()
+                if response.status != 401:
+                    self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                return response.status, json.loads(response.read())
+            finally:
+                conn.close()
+
+        return post
+
+    def test_https_headless_dispatch_auth_and_unknown_fields(self):
+        post = self.https_endpoint()
+        terminal, digits = self.terminal()
+        authorize = dict(action="authorize", code=digits)
+        for token in (None, "wrong"):
+            self.assertEqual(post(authorize, token)[0], 401)
+        status, grant = post(authorize)
+        self.assertEqual((status, grant["state"]), (200, "authorized"))
+        self.assertEqual(terminal.recv(1), b"Y")
+
+        # Both actions are eligible. Even a valid setup grant cannot bypass
+        # bearer auth or make the handler accept extra fields.
+        self.host.update(update_available=True)
+        install = dict(action="install", proof=grant["proof"])
+        pair = dict(action="pair", proof=grant["proof"], profile="deck-oled", steam=True)
+        with patch.object(cs, "_portal_command", return_value=dict(self.host, update_available=False)) as cmd:
+            for body in (install, pair):
+                for token in (None, "wrong"):
+                    self.assertEqual(post(body, token)[0], 401)
+                self.assertEqual(post(dict(body, extra=True))[0], 400)
+                self.assertIsNone(cs._ADDON_REQUEST)
+                self.assertIsNone(cs._HEADLESS_SETUP)
+                cmd.assert_not_called()
+                self.command.assert_not_called()
+
+            self.assertEqual(post(install), (202, {"state": "installing"}))
+            self.wait(lambda: cs._ADDON_REQUEST["state"] == "approved")
+            cmd.assert_called_once_with("enable")
+
+        self.stub_pairing()
+        status, result = post(pair)
+        self.assertEqual((status, result["state"]), (202, "waiting"))
+        self.wait(lambda: cs._HEADLESS_SETUP["state"] == "code")
+        self.command.assert_called_once_with("deck-oled", True)
+        session = dict(session=result["session"], proof=grant["proof"])
+        self.assertEqual(post(dict(session, action="poll")),
+                         (200, {"state": "code", "check": "1234 ABCD", "pin": "123456"}))
+        self.assertEqual(post(dict(session, action="cancel")), (200, {"state": "expired"}))
+        self.wait(lambda: not cs._remote_paused())
 
     def test_grant_requires_local_display_and_private_terminal(self):
         self.assertEqual(self.claim("01234567")[1], 403)
@@ -166,10 +240,13 @@ class SetupTests(unittest.TestCase):
             time.sleep(.02)
         self.fail("setup worker timed out")
 
-    def begin(self):
+    def stub_pairing(self):
         self.command.side_effect = lambda *_: subprocess.Popen(
             [sys.executable, "-u", "-c", "print('WAITING\\nCHECK 1234 ABCD\\nPIN 123456'); input() if False else __import__('sys').stdin.read()"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def begin(self):
+        self.stub_pairing()
         data, code = self.action("pair", profile="deck-oled", steam=True)
         self.assertEqual(code, 202)
         self.wait(lambda: cs._HEADLESS_SETUP["state"] == "code")

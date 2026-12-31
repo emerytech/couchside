@@ -40,6 +40,9 @@ class DisplayTests(unittest.TestCase):
         self.connector.write_text("disconnected\n")
         self.sock(display.RUNTIME/"pipewire-0")
         self.sock(display.RUNTIME/"bus")
+        for n in (0, 1):
+            self.sock(display.X11/f"X{n}")
+            (display.X11.parent/f".X{n}-lock").touch()
         self.agent = Mock(LIVE=base/"absent", BAZZITE=addon.BAZZITE)
         self.agent.model.return_value = addon.BAZZITE
         self.agent.idle.return_value = self.agent.supported.return_value = True
@@ -124,6 +127,20 @@ class DisplayTests(unittest.TestCase):
         with self.assertRaises(display.Unavailable):
             display.prepare(self.agent, True)
         self.assertFalse(display.PRIVATE.exists())
+
+    def test_declines_ambiguous_display_layout_before_launch(self):
+        with patch.object(display, "launch") as launch:
+            for n in (0, 1):
+                for item in [display.X11/f"X{n}", display.X11.parent/f".X{n}-lock"]:
+                    other = item.with_suffix(".saved")
+                    item.rename(other)
+                    with self.assertRaisesRegex(display.Unavailable, "X displays :0 and :1"):
+                        display.prepare(self.agent, True)
+                    other.rename(item)
+            (display.X11.parent/".X2-lock").touch()
+            with self.assertRaisesRegex(display.Unavailable, ":2 and :3 free"):
+                display.prepare(self.agent, True)
+            launch.assert_not_called()
 
     def test_launch_has_no_desktop_or_autostart_and_checks_real_xwayland_numbers(self):
         self.run.return_value = "0x258410DE"

@@ -239,6 +239,35 @@ class ConsentTests(unittest.TestCase):
             self.assertEqual(cs.addon_request(addon,enabled,8787,'phone')[1],code)
         self.start()
         self.assertEqual(cs.addon_request('portal',True,8787,'phone')[1],409)
+    def test_unknown_routes_close_without_consuming_a_body(self):
+        port = self.server()
+        for verb in ("POST", "DELETE"):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            try:
+                c.request(verb, "/unused", headers={"Content-Length": "1"})
+                r = c.getresponse()
+                self.assertEqual(r.status, 404)
+                r.read()
+                self.assertFalse(c.sock.recv(1))
+            finally:
+                c.close()
+
+    def test_approval_drains_pending_enrollment_without_issuing_a_phone_pin(self):
+        port = self.server()
+        with patch.object(cs, 'pair_pin_start') as mint, socket.create_connection(('127.0.0.1', port), timeout=3) as conn:
+            conn.sendall(b'POST /api/pair/start HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n')
+            for _ in range(150):
+                with cs._ADDON_CONDITION:
+                    if any(getattr(h, '_approval_body_pending', False) for h in cs._ADDON_ACTIVE):
+                        break
+                time.sleep(.01)
+            else:
+                self.fail('test handler did not reach the enrollment read')
+            self.start()
+            self.assertFalse(conn.recv(1))
+            self.assertFalse(cs._ADDON_ACTIVE)
+            mint.assert_not_called()
+
     def test_remote_handler_drained_before_pin(self):
         entered=threading.Event(); cleaned=threading.Event()
         left,right=socket.socketpair()
