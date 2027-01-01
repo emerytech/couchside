@@ -341,7 +341,7 @@ test('marker: the exit is stamped no earlier than the last error that process re
   let log = appendEntry(emptyLog(), makeEntry(err('late'), 'error', T0 + 40_000, { ...CTX, id: 'late' })).log;
   log = appendEntry(log, exitEntryFromMarker(prev, 'x4', log.entries[0].lastTs)!).log;
   const text = formatReport(log.entries, { app: '', appId: '', device: 'android', now: T0 + 60_000 });
-  assert.ok(text.indexOf('CLOSED UNEXPECTEDLY') < text.indexOf('late'));
+  assert.match(text, /^#1 SESSION ENDED .*\n.*\n\n#2 JS ERROR .*\n.*late/m);
 });
 
 test('marker: backgrounded, already-recorded fatal, missing or corrupt -> no exit entry', () => {

@@ -7,3 +7,5 @@ Use your phone to update the Couchside agent to 2.9.153 or later and install Por
 For best results, connect the host to Ethernet and use strong Wi-Fi on your handheld. Your phone manages setup. The game runs on your host.
 
 You’ll also see a highlight above the agent update button so you can spot important changes before updating.
+
+We fixed a freeze that could occur during screen rotation and a false crash warning that could appear after you force-quit Couchside.

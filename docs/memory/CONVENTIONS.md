@@ -413,11 +413,13 @@ SaaS, ever (no analytics, CLAUDE.md). Rules, each load-bearing:
    chains. A release fatal ends the process moments after the handler returns; an async write
    may never land. Every write of the log is sync (an async write racing a later sync one can
    land last with an older snapshot and erase the fatal); non-fatal bursts are coalesced.
-3. **Native crashes run no JS and cannot be logged.** The best the app does is a session
-   marker written sync on every active/inactive transition: a marker still reading `fg` at the
-   next launch becomes an inferred "closed unexpectedly" entry with no stack, and the banner
-   points at `adb logcat -b crash` (help text in the Setup card names the package id).
-   Native release builds only — a web or Metro reload also "dies on screen".
+3. **A foreground marker alone cannot establish a crash.** Native release builds write a
+   session marker synchronously on active/inactive transitions. A force-close can leave it
+   at `fg`. On iOS keep that as a quiet “Session ended” note, including old pending
+   marker-only entries. A recorded JS fatal still raises the banner. Android uses the
+   system exit reason when available. Crashes and unknown exits raise the banner, system
+   kills stay in the log, and known force stops and updates produce no entry. Native
+   stacks remain in the OS crash reports.
 4. **Redact before storing.** `token=…`, `"token":"…"` and `Bearer …` are scrubbed from
    messages and stacks; a pasted bug report must never carry a box token.
 5. **Degrade closed on bad storage.** `parseLog` never throws (it runs at import, before any

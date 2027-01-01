@@ -214,7 +214,11 @@ export function fitBudget(log: CrashLog, maxBytes = LOG_BYTES_MAX): CrashLog {
 }
 
 function withPendingChecked(log: CrashLog): CrashLog {
-  if (log.pending && !log.entries.some((e) => e.id === log.pending)) return { ...log, pending: null };
+  // Older iOS builds persisted a pending banner from just a foreground marker.
+  // Recheck it on load, even when this launch has no new exit to process.
+  if (log.pending && !log.entries.some((e) => e.id === log.pending && exitRaisesBanner(e))) {
+    return clearPending(log);
+  }
   return log;
 }
 
@@ -235,7 +239,7 @@ export function appendEntry(log: CrashLog, entry: CrashEntry): { log: CrashLog; 
 }
 
 export function markPending(log: CrashLog, id: string): CrashLog {
-  return log.entries.some((e) => e.id === id) ? { ...log, pending: id } : log;
+  return log.entries.some((e) => e.id === id && exitRaisesBanner(e)) ? { ...log, pending: id } : log;
 }
 
 export function clearPending(log: CrashLog): CrashLog {
@@ -269,7 +273,7 @@ function sanitizeEntry(raw: unknown): CrashEntry | null {
   if (typeof o.message !== 'string') return null;
   const lastTs = typeof o.lastTs === 'number' && Number.isFinite(o.lastTs) && o.lastTs >= o.ts ? o.lastTs : o.ts;
   const count = typeof o.count === 'number' && Number.isInteger(o.count) && o.count >= 1 ? o.count : 1;
-  return {
+  const entry: CrashEntry = {
     id: o.id,
     ts: o.ts,
     lastTs,
@@ -287,6 +291,12 @@ function sanitizeEntry(raw: unknown): CrashEntry | null {
       ? { exitCode: o.exitCode }
       : {}),
   };
+  // Correct old copy in the saved report without losing its time, route or count.
+  if (isMarkerOnlyExit(entry)) {
+    entry.name = SESSION_ENDED;
+    entry.message = EXIT_MESSAGE;
+  }
+  return entry;
 }
 
 /**
@@ -324,11 +334,9 @@ export function parseLog(raw: string | null | undefined): CrashLog {
  * `bg` on any move away from active (iOS `inactive` included — the app switcher
  * is inactive, and a swipe-kill from there is the user's choice, not a crash),
  * and `crashed` when a JS fatal has already been recorded. On the next launch a
- * marker still reading `fg` means the process ended while it was on screen
- * without ever leaving it: a native crash, an ANR the user closed, or the OS
- * killing it (e.g. low memory). Rare false positives (the phone powered off
- * with the app open) are why the banner words it as "closed unexpectedly", not
- * "crashed".
+ * marker still reading `fg` means we didn't record a background transition.
+ * A forced quit can end the process before the callback runs. On iOS we have
+ * no independent exit reason, so this is diagnostic context only.
  */
 export type SessionState = 'fg' | 'bg' | 'crashed';
 export type SessionMarker = { state: SessionState; ts: number; app: string; route: string };
@@ -376,13 +384,11 @@ export function serializeMarker(m: SessionMarker): string {
  *             stop / swipe from Recents, EXIT_SELF, USER_STOPPED,
  *             PERMISSION_CHANGE, DEPENDENCY_DIED, OTHER, FREEZER,
  *             PACKAGE_STATE_CHANGE). Nothing recorded: an update is not an error.
- *   unknown — no usable record: OS call unavailable (< Android 11, iOS has no
- *             module), failed, REASON_UNKNOWN, a code this build does not know, or
+ *   unknown — no usable Android record: OS call unavailable (< Android 11),
+ *             failed, REASON_UNKNOWN, a code this build does not know, or
  *             a record OLDER than the marker (it describes an earlier process).
  *             Degrade closed: keep the old inference, but say "may have".
- *   legacy  — iOS and entries recorded before this change: today's wording.
- *             (iOS does not update or force-kill a FOREGROUND app, so an `fg`
- *             marker there is still most likely a crash.)
+ *   legacy  — iOS and older entries with only a foreground marker. Log quietly.
  */
 export type ExitVerdict = 'crash' | 'system' | 'benign' | 'unknown' | 'legacy';
 export const EXIT_VERDICTS: readonly ExitVerdict[] = ['crash', 'system', 'benign', 'unknown', 'legacy'];
@@ -451,10 +457,16 @@ export function classifyExit(
   return { verdict: 'unknown', code }; // REASON_UNKNOWN (0) or a future code
 }
 
-/** Does this exit entry raise the next-launch banner? System kills are logged quietly. */
-export function exitRaisesBanner(e: Pick<CrashEntry, 'kind' | 'exitVerdict'>): boolean {
+type ExitContext = Pick<CrashEntry, 'kind' | 'exitVerdict'>;
+
+export function isMarkerOnlyExit(e: ExitContext): boolean {
+  return e.kind === 'exit' && (e.exitVerdict === 'legacy' || e.exitVerdict === undefined);
+}
+
+/** System kills and marker-only exits are logged quietly. */
+export function exitRaisesBanner(e: ExitContext): boolean {
   if (e.kind !== 'exit') return true;
-  return e.exitVerdict !== 'system' && e.exitVerdict !== 'benign';
+  return e.exitVerdict === 'crash' || e.exitVerdict === 'unknown';
 }
 
 const CRASH_TEXT: Readonly<Record<number, { name: string; says: string; banner: string }>> = {
@@ -476,7 +488,7 @@ export function exitSummary(e: Pick<CrashEntry, 'exitVerdict' | 'exitCode'>): st
     case 'unknown':
       return 'No app error captured — may have been a native crash.';
     default:
-      return 'No app error captured — likely a native crash.';
+      return 'No error was recorded at exit. The cause is unknown.';
   }
 }
 
@@ -485,10 +497,11 @@ export function exitBannerText(e: Pick<CrashEntry, 'exitVerdict' | 'exitCode'>):
   const tail = ' Copy what was recorded; Setup › Account › App error log explains how to get the full system crash log.';
   if (e.exitVerdict === 'crash') return (CRASH_TEXT[e.exitCode ?? -1]?.banner ?? 'Android reports it crashed.') + tail;
   if (e.exitVerdict === 'unknown') return 'No app error was captured, so it may have been a native crash.' + tail;
-  return 'No app error was captured, so it was likely a native crash.' + tail;
+  return exitSummary(e);
 }
 
 function exitName(verdict: ExitVerdict, code: number): string {
+  if (verdict === 'legacy') return SESSION_ENDED;
   if (verdict === 'crash') return CRASH_TEXT[code]?.name ?? 'Crash';
   if (verdict === 'system') return 'Closed by the system';
   return 'Closed unexpectedly';
@@ -511,10 +524,9 @@ function exitMessage(verdict: ExitVerdict, code: number, info?: ExitInfo | null)
   }
 }
 
+const SESSION_ENDED = 'Session ended';
 export const EXIT_MESSAGE =
-  'Couchside closed while it was on screen and no JavaScript error was recorded. ' +
-  'That usually means a native crash, or the system ended the app (for example, low memory). ' +
-  'The time shown is the last moment it was known to be running on screen.';
+  'Couchside last recorded this session in the foreground. A force-close can leave this record. ' + WHEN;
 
 /**
  * The entry to record for a previous process that died in the foreground, or null.
@@ -572,8 +584,8 @@ const KIND_LABEL: Record<CrashKind, string> = {
   exit: 'CLOSED UNEXPECTEDLY',
 };
 
-export function kindLabel(k: CrashKind): string {
-  return KIND_LABEL[k];
+export function kindLabel(e: ExitContext): string {
+  return isMarkerOnlyExit(e) ? SESSION_ENDED.toUpperCase() : KIND_LABEL[e.kind];
 }
 
 function iso(ts: number): string {
@@ -586,7 +598,7 @@ function iso(ts: number): string {
 
 /** One entry as plain text — what gets pasted into a bug report. */
 export function formatEntry(e: CrashEntry): string {
-  const bits = [KIND_LABEL[e.kind], iso(e.ts)];
+  const bits = [kindLabel(e), iso(e.ts)];
   if (e.count > 1) bits.push(`x${e.count} (last ${iso(e.lastTs)})`);
   if (e.app) bits.push(`app ${e.app}`);
   if (e.route) bits.push(`screen ${e.route}`);
