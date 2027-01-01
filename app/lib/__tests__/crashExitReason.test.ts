@@ -28,6 +28,8 @@ import {
   exitRaisesBanner,
   exitSummary,
   formatEntry,
+  makeEntry,
+  markPending,
   parseLog,
   serializeLog,
   type SessionMarker,
@@ -136,20 +138,43 @@ test('a record OLDER than the marker describes an earlier process -> unknown (ev
   assert.equal(classifyExit({ reason: 16, timestamp: T0 - EXIT_STALE_SLACK_MS + 1 }, T0, 'android').verdict, 'benign');
 });
 
-test('iOS keeps today\'s behaviour: entry + banner, "likely" wording, no reason fields', () => {
-  const d = classifyExit(after(16), T0, 'ios');
-  assert.equal(d.verdict, 'legacy');
-  const e = exitEntryFromMarker(FG, 'x', 0, d, null)!;
-  assert.equal(e.name, 'Closed unexpectedly');
-  assert.equal(exitRaisesBanner(e), true);
-  assert.match(exitBannerText(e), /likely a native crash/);
+test('iOS force-close with no AppState callback leaves a neutral note and no banner', () => {
+  const d = classifyExit(null, T0, 'ios');
+  const e = exitEntryFromMarker(FG, 'x', 0, d)!;
+  assert.equal(exitRaisesBanner(e), false);
+  assert.equal(e.name, 'Session ended');
+  assert.match(formatEntry(e), /^SESSION ENDED .*screen \/setup/);
+  assert.doesNotMatch([formatEntry(e), exitSummary(e), exitBannerText(e)].join(' '), /crash|unexpected/i);
+  assert.equal(markPending(appendEntry(emptyLog(), e).log, e.id).pending, null);
+  assert.equal(exitEntryFromMarker({ ...FG, state: 'bg' }, 'x', 0, d), null);
 });
 
-test('entries recorded before this change (no exit fields) still read as before', () => {
-  const old = exitEntryFromMarker(FG, 'x')!;
-  assert.equal(old.exitVerdict, undefined);
-  assert.equal(exitRaisesBanner(old), true);
-  assert.match(exitSummary(old), /likely a native crash/);
+test('upgrade retires old marker-only warnings even if the last session ended cleanly', () => {
+  for (const exitVerdict of ['legacy', undefined]) {
+    const old = {
+      ...exitEntryFromMarker(FG, 'old')!, exitVerdict,
+      name: 'Closed unexpectedly', message: 'That usually means a native crash.',
+    };
+    const log = parseLog(JSON.stringify({ v: 1, entries: [old], pending: old.id }));
+    assert.equal(log.pending, null);
+    assert.equal(log.entries.length, 1);
+    assert.equal(log.entries[0].route, FG.route);
+    assert.doesNotMatch(formatEntry(log.entries[0]), /crash|unexpected/i);
+    assert.deepEqual(parseLog(serializeLog(log)), log);
+  }
+});
+
+test('a quiet exit never replaces a pending fatal, and Android crash alerts survive reload', () => {
+  const fatal = makeEntry(new Error('boom'), 'fatal', T0, FG);
+  const quiet = exitEntryFromMarker(FG, 'x', 0, classifyExit(null, T0, 'ios'))!;
+  const pending = markPending(appendEntry(emptyLog(), fatal).log, fatal.id);
+  const log = markPending(appendEntry(pending, quiet).log, quiet.id);
+  assert.equal(parseLog(serializeLog(log)).pending, fatal.id);
+  for (const code of [5, 0]) {
+    const e = exitEntryFromMarker(FG, 'android', 0, classifyExit(after(code), T0, 'android'))!;
+    assert.match(formatEntry(e), /^CLOSED UNEXPECTEDLY/);
+    assert.equal(parseLog(serializeLog(markPending(appendEntry(emptyLog(), e).log, e.id))).pending, e.id);
+  }
 });
 
 test('storage round trip keeps exitVerdict/exitCode; hostile values are dropped, never trusted', () => {

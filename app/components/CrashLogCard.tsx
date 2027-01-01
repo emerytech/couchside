@@ -23,7 +23,7 @@ import { Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native
 
 import { ANDROID_PACKAGES, APP_ID } from '@/lib/appVersion';
 import { clearCrashLog, crashReport, useCrashLog, type CrashEntry } from '@/lib/crashLog';
-import { exitSummary, kindLabel } from '@/lib/crashLogCore';
+import { exitSummary, isMarkerOnlyExit, kindLabel } from '@/lib/crashLogCore';
 import { hapticLight } from '@/lib/haptics';
 import { mono, useTheme, useThemedStyles, type Palette } from '@/lib/theme';
 
@@ -194,11 +194,12 @@ export function CrashLogCard() {
 }
 
 function EntryRow({ e, styles }: { e: CrashEntry; styles: ReturnType<typeof makeStyles> }) {
-  const tone = e.kind === 'fatal' || e.kind === 'exit' ? styles.kindBad : styles.kindWarn;
+  const tone = isMarkerOnlyExit(e) ? styles.kindInfo
+    : e.kind === 'fatal' || e.kind === 'exit' ? styles.kindBad : styles.kindWarn;
   return (
     <View style={styles.entry}>
       <View style={styles.entryHead}>
-        <Text style={[styles.kind, tone]}>{kindLabel(e.kind)}</Text>
+        <Text style={[styles.kind, tone]}>{kindLabel(e)}</Text>
         <Text style={styles.entryWhen}>
           {when(e.ts)}
           {e.count > 1 ? ` · ×${e.count}` : ''}
@@ -250,6 +251,7 @@ const makeStyles = (t: Palette) =>
     entryHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     kind: { fontSize: 10, fontWeight: '800', letterSpacing: 0.8, fontFamily: mono, color: t.amber },
     kindBad: { color: t.red },
+    kindInfo: { color: t.textDim },
     kindWarn: { color: t.amber },
     entryWhen: { color: t.textFaint, fontSize: 11, fontFamily: mono, flex: 1, textAlign: 'right' },
     entryMsg: { color: t.text, fontSize: 12, fontFamily: mono, lineHeight: 16, marginTop: 4 },

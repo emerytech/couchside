@@ -3,8 +3,8 @@
  * launch after a crash.
  *
  * Shown when the local error log has a PENDING crash: a JS fatal recorded just
- * before the process died, or an inferred exit (the previous process ended
- * while on screen with no JS error — likely native; see lib/crashLog). Once per
+ * before the process died, or an Android crash or unknown exit. An iOS
+ * foreground marker alone never triggers this offer. Once per
  * crash: Copy details and Dismiss both clear the pending mark, and a new crash
  * sets a new one. The same text is always available later in Setup › Account.
  *

@@ -26,8 +26,8 @@
  *   - NATIVE crashes run no JS at all and cannot be recorded. For those the
  *     session marker (see crashLogCore) is written sync on every foreground /
  *     background transition, and a marker still reading "fg" at the next launch
- *     becomes an inferred "closed unexpectedly" entry — no stack, but it points
- *     the user at the OS crash log. Only on native release builds: a web reload
+ *     is diagnostic context. On iOS the marker alone never triggers a banner.
+ *     Only on native release builds: a web reload
  *     or a dev-server reload also "dies on screen" and would cry wolf.
  */
 import * as SecureStore from 'expo-secure-store';
@@ -44,7 +44,6 @@ import {
   emptyLog,
   classifyExit,
   exitEntryFromMarker,
-  exitRaisesBanner,
   formatReport,
   makeEntry,
   markPending,
@@ -231,8 +230,8 @@ function install(): void {
     const exit = exitEntryFromMarker(prev, undefined, newest?.lastTs ?? 0, decision, info);
     if (exit) {
       const res = appendEntry(log, exit);
-      // A system kill (low memory, …) is logged for diagnosis but raises no banner.
-      log = exitRaisesBanner(exit) ? markPending(res.log, res.id) : res.log;
+      // markPending keeps quiet exits from replacing an existing fatal alert.
+      log = markPending(res.log, res.id);
       persistNow();
     }
     const now = AppState.currentState;
