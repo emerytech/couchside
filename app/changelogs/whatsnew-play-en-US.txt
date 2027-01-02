@@ -1,3 +1,3 @@
 Open Pad → Controllers to see who has Player 1, identify controllers, swap players or turn off a Steam Controller. Tap Find to make a connected Steam Controller signal for up to 10 seconds. Sleeping controllers can’t be woken. Requires a securely paired Linux host running Steam and Couchside agent 2.9.154 or later. Hide the button in Setup → Prefs → Input & Pad.
 
-Air Mouse starts off unless you’ve already chosen a setting and remembers your choice.
+Air Mouse starts off on new installs. Upgrades keep your saved setting. Change it in Mouse mode and Couchside remembers.

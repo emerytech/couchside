@@ -2,6 +2,6 @@ Lost a Steam Controller in the couch? Open Pad → Controllers and tap Find. You
 
 See who has Player 1, identify supported controllers, swap two players or turn off a Steam Controller. Update your securely paired Linux host to Couchside agent 2.9.154 or later and open Steam. You can hide the Controllers button in Setup → Prefs → Input & Pad.
 
-Air Mouse starts off unless you’ve already chosen a setting. Turn it on in Mouse mode and Couchside remembers your choice.
+Air Mouse starts off on new installs. Upgrades keep your saved setting. Change it in Mouse mode and Couchside remembers.
 
 Couchside Portal is also available in Setup → Prefs → General. Use a supported handheld as a controller or switch to streaming the same game on its screen. Portal is free during beta, then included with Couchside Forever Unlock at no extra cost for existing owners.
