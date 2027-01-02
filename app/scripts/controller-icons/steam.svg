@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="368" height="288" viewBox="0 0 184 144">
+  <!-- Flat shoulder bridge, dual inset pads, and a symmetrical control layout. -->
+  <path fill="#111c2c" stroke="#8fa1bd" stroke-width="3" d="M23 23Q25 7 52 7L56 19H128L132 7Q159 7 161 23Z"/>
+  <path fill="#333c4b" stroke="#bdcce2" stroke-width="4" d="M92 12C36 12 25 12 19 35C13 57 5 84 6 110C7 127 17 136 28 136C39 136 41 109 57 109H127C143 109 145 136 156 136C167 136 177 127 178 110C179 84 171 57 165 35C159 12 148 12 92 12Z"/>
+  <path fill="#1c2532" d="M24 121Q21 55 57 55H127Q163 55 160 121Q147 106 127 106H57Q37 106 24 121Z"/>
+  <g fill="#111925" stroke="#a8bbd4" stroke-width="3.5">
+    <rect x="32" y="64" width="37" height="37" rx="7" transform="rotate(-9 50.5 82.5)"/>
+    <rect x="115" y="64" width="37" height="37" rx="7" transform="rotate(9 133.5 82.5)"/>
+    <circle cx="65" cy="46" r="12"/><circle cx="119" cy="46" r="12"/>
+  </g>
+  <circle cx="92" cy="36" r="10" fill="#111b28"/>
+  <circle cx="92" cy="36" r="6" fill="#7ec9ff"/>
+  <path d="M28 35H48M38 25V45" stroke="#d6e4f8" stroke-width="7" stroke-linecap="round"/>
+  <g fill="#d6e4f8">
+    <circle cx="146" cy="24" r="4.7"/><circle cx="146" cy="46" r="4.7"/>
+    <circle cx="135" cy="35" r="4.7"/><circle cx="157" cy="35" r="4.7"/>
+  </g>
+  <path stroke="#9aacc0" stroke-width="3" stroke-linecap="round" d="M57 24H66M118 24H127M86 82H98"/>
+</svg>

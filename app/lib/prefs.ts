@@ -224,6 +224,7 @@ export type Prefs = {
   padWinShortcuts: boolean;
   /** The KEYBOARD bar at the bottom of the Pad tab. */
   padKeyboardBar: boolean;
+  padShowControllers: boolean;
   /** Long-press the KEYBOARD bar to open the Combos panel (copy/paste, Kodi
    *  media shortcuts). Default OFF — an extra gesture on a load-bearing button,
    *  opt-in. */
@@ -386,6 +387,7 @@ export const DEFAULTS: Prefs = {
   mutedRemoteDpad: true,
   padWinShortcuts: true,
   padKeyboardBar: true,
+  padShowControllers: true,
   padCombosHold: false,
   padHints: true,
   controllerTheme: 'auto',
@@ -409,7 +411,7 @@ export const DEFAULTS: Prefs = {
   landscapeLaptop: true,
   bg3MovePreset: false,
   bg3MoveCamera: true,
-  airMouseEnabled: true,
+  airMouseEnabled: false,
   airMouseLargeCursor: true,
   airMouseSpeed: 1,
   airMouseLinear: true,
@@ -529,6 +531,7 @@ function normalize(raw: unknown): Prefs {
     padDesktopNav: bool(o.padDesktopNav, DEFAULTS.padDesktopNav),
     padWinShortcuts: bool(o.padWinShortcuts, DEFAULTS.padWinShortcuts),
     padKeyboardBar: bool(o.padKeyboardBar, DEFAULTS.padKeyboardBar),
+    padShowControllers: bool(o.padShowControllers, DEFAULTS.padShowControllers),
     padCombosHold: bool(o.padCombosHold, DEFAULTS.padCombosHold),
     padHints: bool(o.padHints, DEFAULTS.padHints),
     controllerTheme: isControllerThemePref(o.controllerTheme)

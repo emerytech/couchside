@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="368" height="288" viewBox="0 0 184 144">
+  <path fill="#151b26" stroke="#778ba8" stroke-width="3" d="M27 38Q31 9 65 13L92 16L119 13Q153 9 157 38Z"/>
+  <path fill="#333d4c" stroke="#c0cddd" stroke-width="4" d="M26 38Q33 19 53 22L92 25L131 22Q151 19 158 38Q171 71 177 106C182 135 165 137 152 124L128 98Q124 94 114 94H70Q60 94 56 98L32 124C19 137 2 135 7 106Q13 71 26 38Z"/>
+  <path fill="#171d29" d="M59 25L92 27L125 25Q106 29 103 39L81 39Q78 29 59 25Z"/>
+  <path fill="#212938" d="M9 106L23 57Q23 96 65 92L32 121Q6 143 9 106M175 106L161 57Q161 96 119 92L152 121Q178 143 175 106"/>
+  <!-- Offset thumbsticks and separate cross-shaped D-pad. -->
+  <g fill="#10141d" stroke="#0b1019" stroke-width="4">
+    <circle cx="44" cy="48" r="15.5"/><circle cx="113" cy="78" r="15"/>
+  </g>
+  <g fill="#192231" stroke="#a5b5cc" stroke-width="3.6">
+    <circle cx="44" cy="47" r="12.8"/><circle cx="113" cy="77" r="12.3"/>
+  </g>
+  <circle cx="71" cy="79" r="16.5" fill="#181f2b"/>
+  <path stroke="#c2cede" stroke-width="8" d="M58 79H84M71 66V92"/>
+  <circle cx="92" cy="32" r="10.5" fill="#101722"/>
+  <circle cx="92" cy="32" r="7.3" fill="#edf6ff"/>
+  <path fill="#152132" d="M86 26Q92 28 98 38Q98 34 94 31Q96 28 98 26L92 29ZM90 30Q85 36 86 38L92 32Z"/>
+  <g fill="#111823" stroke="#8493a9" stroke-width="1.5">
+    <circle cx="78" cy="51" r="5.5"/><circle cx="106" cy="51" r="5.5"/>
+  </g>
+  <!-- Color and lettering are both retained at high display density. -->
+  <g stroke="#101621" stroke-width="2">
+    <circle cx="140" cy="34" r="8" fill="#facc15"/><circle cx="140" cy="63" r="8" fill="#43dc94"/>
+    <circle cx="125.5" cy="48.5" r="8" fill="#63b6ff"/><circle cx="154.5" cy="48.5" r="8" fill="#ff716d"/>
+  </g>
+  <path stroke="#161e2a" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" d="M137 30L140 34L143 30M140 34V38M122.5 45L128.5 52M122.5 52L128.5 45M137 67L140 59L143 67M138 65H142M152 45H155C159 45 159 48.5 155 48.5H152H155C159 48.5 159 52 155 52H152Z"/>
+</svg>

@@ -964,6 +964,9 @@ if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/agent/couchsided.py" ]; then
     done
     cp "$SCRIPT_DIR/agent/couchsided.py" "$WORK_DIR/couchsided.py"
     cp "$SCRIPT_DIR/agent/couchside.service" "$WORK_DIR/couchside.service"
+    if [ -f "$SCRIPT_DIR/agent/controller_menu.py" ]; then
+        cp "$SCRIPT_DIR/agent/controller_menu.py" "$WORK_DIR/controller_menu.py"
+    fi
     # Optional QR helper: present in a checkout, harmless if not.
     [ -f "$SCRIPT_DIR/agent/qr.py" ] && cp "$SCRIPT_DIR/agent/qr.py" "$WORK_DIR/qr.py"
     # Privileged helper + its units. Optional as a SET: the (g2) block installs
@@ -1079,8 +1082,18 @@ else
         || die "couldn't verify the agent signature — refusing to install unverified."
     note "agent signature: verified (maintainer offline key)."
     # Hash every fetched file against SHA256SUMS. Build the check list from only
-    # the files that actually landed (the optional ones may not have), but the
-    # two REQUIRED files must be present + listed, else fail closed.
+    # the files that actually landed (the optional ones may not have).
+    # Older releases have no controller menu. Fetch it only for signed releases
+    # that list it, then require a single matching checksum before installing.
+    menu_count="$(awk '$2 == "controller_menu.py" {n++} END {print n+0}' "$WORK_DIR/SHA256SUMS")"
+    if [ "$menu_count" != 0 ]; then
+        [ "$menu_count" = 1 ] || die "Duplicate controller menu in release manifest."
+        curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 15 --max-filesize 1048576 \
+            "${AGENT_BASE}/controller_menu.py" -o "$WORK_DIR/controller_menu.py" \
+            || die "Could not fetch controller_menu.py."
+    else
+        rm -f "$WORK_DIR/controller_menu.py"
+    fi
     (
         cd "$WORK_DIR" || exit 1
         : > SUMS.check
@@ -1088,6 +1101,10 @@ else
             [ -n "$f" ] && [ -f "$f" ] && printf '%s  %s\n' "$h" "$f" >> SUMS.check
         done < SHA256SUMS
         grep -qF ' couchsided.py' SUMS.check && grep -qF ' couchside.service' SUMS.check || exit 1
+        if [ "$menu_count" = 1 ]; then
+            awk '$2 == "controller_menu.py" && NF == 2 && length($1) == 64 && $1 ~ /^[0-9a-f]+$/ {n++}
+                 END {exit n != 1}' SUMS.check || exit 1
+        fi
         for cue in ignition deactivation deactivation-menu; do
             awk -v f="$cue.wav" '$2 == f { found=1 } END { exit !found }' SUMS.check || exit 1
         done
@@ -1146,6 +1163,9 @@ fi
 # git-checkout install skips the crypto above, and this catches a bad local
 # tree too). py_compile also rejects a truncated read or an HTML error page.
 python3 -m py_compile "$WORK_DIR/couchsided.py" || die "downloaded couchsided.py does not compile, aborting."
+if [ -f "$WORK_DIR/controller_menu.py" ]; then
+    python3 -I -m py_compile "$WORK_DIR/controller_menu.py" || die "Invalid controller_menu.py."
+fi
 # The unit is not Python; sanity-check it's a non-empty [Service] file so a
 # failed/HTML fetch can't be installed as the systemd unit.
 if ! grep -q '^\[Service\]' "$WORK_DIR/couchside.service" 2>/dev/null; then
@@ -1342,6 +1362,9 @@ done
 say "Installing daemon to $INSTALL_DIR"
 ( umask go-w; mkdir -p "$INSTALL_DIR" )
 _cs_portal_addon
+if [ -f "$WORK_DIR/controller_menu.py" ]; then
+    install -m 0644 "$WORK_DIR/controller_menu.py" "$INSTALL_DIR/controller_menu.py"
+fi
 install -m 0755 "$WORK_DIR/couchsided.py" "$INSTALL_DIR/couchsided.py"
 # Refresh the opt-in remote-desktop module helper (only reached when the box
 # already had it — REFRESH_PORTAL, and only if it survived the signed-manifest

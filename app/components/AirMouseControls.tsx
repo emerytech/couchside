@@ -236,7 +236,13 @@ export function AirMouseControls(props: Props) {
   const tools = (
     <>
       <Pressable accessibilityRole="switch" accessibilityLabel="Air Mouse" accessibilityState={{ checked: toggleOn }} disabled={props.available === false}
-        onPress={() => { if (toggleOn) stop(); else { airMouseIntent.set(props.targetKey,true); void begin(false, true); } }} style={button}>
+        onPress={() => {
+          // Only an explicit choice in Mouse mode changes the next launch.
+          // Temporary stops and game-specific overrides keep their own intent.
+          if (!synthetic && props.defaultOn === undefined) void setPref('airMouseEnabled', !toggleOn);
+          if (toggleOn) stop();
+          else { airMouseIntent.set(props.targetKey,true); void begin(false, true); }
+        }} style={button}>
         <Text style={{ color: toggleOn ? t.blue : t.textDim, fontWeight: '700', fontSize: 13 }}>{toggleOn ? 'ON' : 'OFF'}</Text>
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Quick calibrate" style={button} onPress={() => { void begin(true); }}><Text style={{ color: t.text, fontSize: 13 }}>Cal</Text></Pressable>
