@@ -66,7 +66,9 @@ export function RemoteView({
   client,
   settings,
   onAirMouseActive,
+  pointerPaused = false,
 }: {
+  pointerPaused?: boolean;
   onAirMouseActive?: (active:boolean)=>void;
   client: GamepadClient;
   settings: Settings;
@@ -240,7 +242,12 @@ export function RemoteView({
     return () => { sub.remove(); retireJoystick(); };
   }, [retireJoystick, remoteBackend, settings.host, settings.port, settings.token, nav]));
 
+  React.useLayoutEffect(() => {
+    if (pointerPaused) retireJoystick();
+  }, [pointerPaused, retireJoystick]);
+
   const joystickMove = (dx: number, dy: number) => {
+    if (pointerPaused) return;
     if (nav === 'box') { client.sendMouseMove(dx, dy); return; }
     if (remotes && !remoteBackend) {
       if (!selectionWarning.current) Alert.alert('Choose a TV remote', 'Select the paired TV you want to control.');
@@ -399,7 +406,7 @@ export function RemoteView({
   // panHandlers are only attached to the surface while `trackpad` is on.
   const trackpadResponder = useTrackpad({
     onActiveChange: setTrackpadActive,
-    onMove: (dx, dy) => client.sendMouseMove(dx, dy),
+    onMove: (dx, dy) => { if (!pointerPaused) client.sendMouseMove(dx, dy); },
     onLeftClick: leftClick,
     onRightClick: rightClick,
     onScroll: (notches) => client.sendWheel(notches),
@@ -566,7 +573,7 @@ export function RemoteView({
                 onRight={navRight}
                 onOk={navOk}
                 // LG uses its native pointer; other TVs repeat directional keys.
-                joyEnabled={nav === 'box' || hasTvKeys}
+                joyEnabled={!pointerPaused && (nav === 'box' || hasTvKeys)}
                 onJoyMove={joystickMove}
                 onJoyActive={joystickActive}
               />
@@ -668,7 +675,7 @@ export function RemoteView({
           onActiveChange={onAirMouseActive}
           key={hostKey(settings) + ':lg'}
           targetKey={hostKey(settings) + ':lg'}
-          available={!tvPoll.error && (!tv.pointer_stream || client.getStatus() === 'connected')}
+          available={!pointerPaused && !tvPoll.error && (!tv.pointer_stream || client.getStatus() === 'connected')}
           touchpadActive={joyActive}
           onMove={(dx, dy, current, failed) => {
             if (!current()) return;

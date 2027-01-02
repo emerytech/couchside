@@ -15,6 +15,18 @@ export function pairingKey(box: Box): string {
   return key;
 }
 
+/** Invalidate host-specific controller data without touching unrelated caps.
+ * A replacement host may reuse the same LAN name as the old pairing. */
+export function forgetControllerState(box: Box): Box {
+  const next = { ...box };
+  delete next.steamControllerSeen;
+  if (next.caps?.controller_menu !== undefined) {
+    next.caps = { ...next.caps };
+    delete next.caps.controller_menu;
+  }
+  return next;
+}
+
 export function patchBox(box: Box, patch: Partial<Omit<Box, 'id'>>, expectedKey?: string): Box | null {
   if (expectedKey !== undefined && expectedKey !== pairingKey(box)) return null;
   const next = { ...box, ...patch };
@@ -22,6 +34,8 @@ export function patchBox(box: Box, patch: Partial<Omit<Box, 'id'>>, expectedKey?
       next.secure === box.secure && next.tlsPort === box.tlsPort &&
       next.pinModulus === box.pinModulus && next.fp === box.fp) {
     pairingKeys.set(next, pairingKey(box));
+  } else {
+    return forgetControllerState(next);
   }
   return next;
 }

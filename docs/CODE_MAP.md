@@ -49,6 +49,17 @@ read `serve_one`, `peer_uid` and `dispatch` together: peer identity and verb/arg
 validation are separate checks. Also inspect installer permissions when changing
 this boundary; the helper is not the only historical privilege path.
 
+### Steam controllers on the Pad tab
+
+[ControllerOrder.tsx](../app/components/ControllerOrder.tsx) uses
+[controllerOrder.ts](../app/lib/controllerOrder.ts) to validate the roster and
+manage Find My Controller. The shortcut requires a secure pairing, the host's
+`controller_menu` capability and the Show Controllers on Pad preference.
+On Linux, `_controller_menu` handles authenticated GET and POST requests to
+`/api/controllers`. [controller_menu.py](../agent/controller_menu.py) talks to
+Steam locally and checks short-lived action tokens against the current player
+order. The phone remembers the last time it saw a Steam Controller on each host.
+
 ## Find a Linux subsystem
 
 All symbols below are in `agent/couchsided.py` unless indicated otherwise.

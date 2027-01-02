@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { isValidLanIp } from '../lanIp.ts';
+import { forgetControllerState, pairingKey, patchBox } from '../boxConn.ts';
 import {
   buildPairLink, DEEPLINK_FORMS, isAllowedPairHost, PairLinkVerificationError,
   parsePairLink, SCAN_FORMS,
@@ -56,7 +57,7 @@ function fleet(initial: Box[] = [], resolved: typeof pin | null = null) {
   const commits: BoxesState[] = [];
   const probes: unknown[][] = [];
   const add: (input: AddBoxInput) => Promise<Box> = runInNewContext(addSource, {
-    current, access: { current: { ready: true, basic: false } },
+    current, forgetControllerState, access: { current: { ready: true, basic: false } },
     checkPairingLimit() {}, useCallback: (fn: Function) => fn,
     sameTarget: (b: Box, host: string, port: number) => b.host === host && b.port === port,
     PairLinkVerificationError, isAllowedPairHost, isValidLanIp,
@@ -89,6 +90,24 @@ test('failed re-pair leaves saved encryption, token, address and selection untou
   assert.equal(paired.fp, saved.fp);
   assert.equal(paired.tlsPort, saved.tlsPort);
   assert.equal(state.probes.length, 1);
+});
+
+test('fresh pairing clears controller history and capability without mutating the previous host', async () => {
+  const prior = { ...saved, steamControllerSeen: 123, caps: {
+    gamepad: true, steam: true, media: false, tv: true, screen: true, power_schedule: false, controller_menu: true,
+  } };
+  const key = pairingKey(prior);
+  for (const input of [invitation, { ...legacy, token: saved.token }]) {
+    const { add } = fleet([prior], pin);
+    const paired = await add(input);
+    assert.notEqual(pairingKey(paired), key);
+    assert.equal(paired.steamControllerSeen, undefined);
+    assert.equal(paired.caps?.controller_menu, undefined);
+    assert.equal(paired.caps?.tv, true);
+    assert.equal(patchBox(paired, { steamControllerSeen: 456 }, key), null);
+    assert.equal(prior.caps.controller_menu, true);
+    assert.equal(prior.steamControllerSeen, 123);
+  }
 });
 
 test('verified pairing can create a secure box or refresh a saved pin', async () => {

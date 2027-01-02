@@ -25,6 +25,58 @@ def build(path):
                    check=True)
 
 
+class ControllerMenuInstaller(unittest.TestCase):
+    def test_signed_asset_gate_and_old_manifests(self):
+        # Exercise only the post-signature fetch and hash checks with fake curl.
+        gate = INSTALLER.split('    # Hash every fetched file', 1)[1].split(
+            '\nfi\n# The helper is ROOT CODE', 1)[0]
+        gate = gate[gate.index('    menu_count='):]
+        self.assertLess(INSTALLER.index('verify_release_sig "$WORK_DIR'), INSTALLER.index(gate))
+        self.assertLess(INSTALLER.index(gate), INSTALLER.index('py_compile "$WORK_DIR/controller_menu.py"'))
+        self.assertLess(INSTALLER.index('install -m 0644 "$WORK_DIR/controller_menu.py"'),
+                        INSTALLER.index('install -m 0755 "$WORK_DIR/couchsided.py"'))
+        script = """
+set -euo pipefail
+WORK_DIR="$PWD"
+AGENT_BASE=https://example.invalid
+die() { exit 1; }
+curl() {
+    while [ "$#" -gt 3 ]; do shift; done
+    [ "$1" = "$AGENT_BASE/controller_menu.py" ] && [ "$2" = "-o" ] || return 1
+    touch called
+    cp source "$3"
+}
+""" + gate
+        payload = b"sample module"
+        row = hashlib.sha256(payload).hexdigest() + "  controller_menu.py\n"
+        for name, extra, source, fetch, success in (
+            ("old", row.replace(".py", ".py.old"), payload, False, True),
+            ("valid", row, payload, True, True),
+            ("missing", row, None, True, False),
+            ("corrupt", row, b"changed", True, False),
+            ("duplicate", row*2, payload, False, False),
+            ("malformed", "bad  controller_menu.py\n", payload, True, False),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                sums = ""
+                for file in ["couchsided.py", "couchside.service", "ignition.wav",
+                             "deactivation.wav", "deactivation-menu.wav"]:
+                    (root/file).write_bytes(payload)
+                    sums += hashlib.sha256(payload).hexdigest() + "  " + file + "\n"
+                (root/"SHA256SUMS").write_text(sums + extra)
+                if source is not None:
+                    (root/"source").write_bytes(source)
+                if name == "old":
+                    (root/"controller_menu.py").write_bytes(b"unlisted")
+                run = subprocess.run(["bash"], cwd=root, input=script, text=True,
+                                     capture_output=True, timeout=5)
+                self.assertEqual(run.returncode == 0, success, run.stderr)
+                self.assertEqual((root/"called").exists(), fetch)
+                if success:
+                    self.assertEqual((root/"controller_menu.py").exists(), fetch)
+
+
 class BazziteDriverTests(unittest.TestCase):
     """Run the installer function in a fake filesystem without root or hardware."""
     def setUp(self):
@@ -413,6 +465,9 @@ esac
                 runner.assert_called_with(["/usr/bin/bash", "-s", "--", "--offer-controller"], input=body)
         sums = (assets/"SHA256SUMS").read_text()
         self.assertIn("  Install-Couchside.desktop", sums)
+        menu = (ROOT/"agent/controller_menu.py").read_bytes()
+        self.assertEqual((assets/"controller_menu.py").read_bytes(), menu)
+        self.assertEqual(sums.splitlines().count(hashlib.sha256(menu).hexdigest()+"  controller_menu.py"), 1)
         self.assertIn(hashlib.sha256(self.archive.read_bytes()).hexdigest()+"  "+ASSET+"\n", sums)
         subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=assets, check=True,
                        stdout=subprocess.DEVNULL)

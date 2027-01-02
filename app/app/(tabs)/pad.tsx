@@ -2,6 +2,7 @@ import {Bg3MovePad} from '@/components/Bg3MovePad';
 import { airMousePlacement } from '@/lib/airMousePlacement';
 import { useInputLatency } from '@/hooks/useInputLatency';
 import { airMouseIntent } from '@/lib/airMouseIntent';
+import { stopCursorFlings } from '@/lib/cursorFling';
 import { syntheticUsbRoute } from '@/lib/airMouseSynthetic';
 import { AirMouseControls } from '@/components/AirMouseControls';
 import { COMPACT_PAD_HEIGHT, portraitPadMetrics } from '@/lib/portraitPad';
@@ -84,6 +85,8 @@ import { PadGuidanceContext } from '@/components/PadGuidanceContext';
 import { PadRotationTip } from '@/components/PadRotationTip';
 import { normalizePadPreset, shouldShowRotationTip, rotationTipFits } from '@/lib/padPresets';
 import { isWindowsAgent } from '@/lib/setupPhase';
+import ControllerOrder from '@/components/ControllerOrder';
+import { pairingKey } from '@/lib/boxConn';
 import { useBoxes, useSettings } from '@/lib/SettingsContext';
 import { mono, useTheme, useThemedStyles } from '@/lib/theme';
 import type { Palette } from '@/lib/theme';
@@ -991,7 +994,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
   const qaParams=useLocalSearchParams<{syntheticGyro?:string;syntheticUsb?:string}>();
   const usbQa=process.env.EXPO_PUBLIC_AIR_SYNTHETIC==='1' && qaParams.syntheticGyro==='1' && qaParams.syntheticUsb==='1';
   const settings=useMemo(()=>syntheticUsbRoute(savedSettings,usbQa && ready),[savedSettings,usbQa,ready]);
-  const { activeBox } = useBoxes();
+  const { activeBox, updateBox } = useBoxes();
   const preset = normalizePadPreset(activeBox?.controlPreset);
   const prefsReady = usePrefsReady();
   const tipLearned = usePref('padRotationTipLearned');
@@ -1005,6 +1008,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
   // arrow keys, and the pad has a cost the keyboard does not -- see the pref's
   // doc comment in lib/prefs.ts. Read here rather than inside the surfaces so
   // ONE value drives both the send path and which segments exist.
+  const showControllers = usePref('padShowControllers');
   const keyboardModePref = usePref('keyboardMode');
   const bg3MovePreset = usePref('bg3MovePreset');
   // AUTO-DROP THE PAD (opt-in, see prefs.ts). A running game is folded into the
@@ -1217,6 +1221,8 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
   // WS diagnostics sheet (long-press the status pill). Lives here so it renders
   // OVER the Pad without unmounting it -- see PadDiagnostics for why that
   // matters (leaving the tab tears down the socket being investigated).
+  const [controllersOpen, setControllersOpen] = useState(false);
+  const pointerAvailable = !controllersOpen && status === 'connected' && !stale && inputBlocked == null;
   const [diagOpen, setDiagOpen] = useState(false);
   const [combosOpen, setCombosOpen] = useState(false);
   const [canForce, setCanForce] = useState(false);
@@ -1257,10 +1263,10 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [surface.mounted, surface.mode, surface.landscape, surface.layout, client]);
   useLayoutEffect(() => {
-    if (surface.mounted && status === 'connected' && inputBlocked == null && !stale) inputGate.activate(surfaceToken);
+    if (surface.mounted && pointerAvailable) inputGate.activate(surfaceToken);
     else inputGate.revoke();
     return () => { inputGate.revoke(); client.releaseAll(); };
-  }, [inputGate, surfaceToken, surface.mounted, status, inputBlocked, stale, client]);
+  }, [inputGate, surfaceToken, surface.mounted, pointerAvailable, client]);
 
   const releaseForPadChrome = useCallback(() => {
     inputGate.revoke();
@@ -1396,7 +1402,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
     const offFocus = navigation.addListener('focus', connect);
     const offBlur = navigation.addListener('blur', disconnect);
     const appSub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
+      if (state === 'active' && navigation.isFocused()) {
         connect();
         // connect() refreshes settings and rebuilds a null/closed socket, but a
         // socket left OPEN-but-half-dead (a backgrounded suspend or Wi-Fi blip)
@@ -1407,9 +1413,8 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
       } else disconnect();
     });
 
-    // Baseline: connect on mount. Focus/blur listeners above refine this when
-    // the platform delivers those events.
-    connect();
+    // Changing host or foregrounding another tab must never claim a pad slot.
+    if (navigation.isFocused() && AppState.currentState === 'active') connect();
 
     return () => {
       offFocus();
@@ -2126,7 +2131,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
         <LandscapeLaptop
           client={client}
           tp={{
-            flingAllowed: status==='connected'&&!stale&&inputBlocked==null&&!controlReq&&!diagOpen&&!combosOpen,
+            flingAllowed: pointerAvailable && !controlReq && !diagOpen && !combosOpen,
             onMove: tpMove,
             onLeftClick: tpLeft,
             onRightClick: tpRight,
@@ -2165,7 +2170,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
   const controllerAir = !bg3Move && (mode === 'gamepad' || mode === 'move') && !keyboardMode && !remoteOnly ? (
     <AirMouseControls floating allowLandscape defaultOn={false}
       key={hostKey(settings)+':controller'} targetKey={hostKey(settings)+':controller'}
-      available={status === 'connected' && !stale && inputBlocked == null}
+      available={pointerAvailable}
       onMove={(dx,dy,current)=>{if(current())client.sendMouseMove(dx,dy);}}
       onStop={()=>client.cancelMouseMove()}
       onClick={current=>{if(current())tpLeft();}}
@@ -2330,33 +2335,51 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
           large-pad mode; the floating chip below brings it back. */}
       {!largePad && (
         <>
-          <Pressable
-            onPress={retry}
-            // Long-press opens the WS diagnostics. Deliberately hidden behind a
-            // long-press on the PILL: the panel has to be reachable WITHOUT
-            // leaving the Pad tab, because blurring the tab closes the socket
-            // and destroys the stuck state worth reading.
-            onLongPress={basic ? undefined : () => {
-              hapticLight();
-              setDiagOpen(true);
-            }}
-            delayLongPress={700}
-            style={styles.pill}
-            hitSlop={8}>
-            <View
-              style={[
-                styles.pillDot,
-                { backgroundColor: stale ? t.amber : STATUS_COLOR[status] },
-              ]}
-            />
-            <Text style={styles.pillText} numberOfLines={1}>
-              {stale
-                ? 'no response · tap to retry'
-                : status === 'waiting' && canForce
-                  ? 'no response · tap to take control'
-                  : statusLabel(status, dev)}
-            </Text>
-          </Pressable>
+          <View style={styles.statusRow}>
+            <Pressable
+              onPress={retry}
+              // Long-press opens the WS diagnostics. Deliberately hidden behind a
+              // long-press on the PILL: the panel has to be reachable WITHOUT
+              // leaving the Pad tab, because blurring the tab closes the socket
+              // and destroys the stuck state worth reading.
+              onLongPress={basic ? undefined : () => {
+                hapticLight();
+                setDiagOpen(true);
+              }}
+              delayLongPress={700}
+              style={styles.pill}
+              hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
+              <View
+                style={[
+                  styles.pillDot,
+                  { backgroundColor: stale ? t.amber : STATUS_COLOR[status] },
+                ]}
+              />
+              <Text style={styles.pillText} numberOfLines={1}>
+                {stale
+                  ? 'no response · tap to retry'
+                  : status === 'waiting' && canForce
+                    ? 'no response · tap to take control'
+                    : statusLabel(status, dev)}
+              </Text>
+            </Pressable>
+            {showControllers && activeBox?.caps?.controller_menu === true && !isWindows && !usbQa && padFocused &&
+              controlReq == null && inputBlocked == null && (
+                <ControllerOrder key={pairingKey(activeBox)} box={activeBox}
+                  onVisibilityChange={setControllersOpen}
+                  onSeen={ts => {
+                    void updateBox(activeBox.id, { steamControllerSeen: ts }, pairingKey(activeBox)).catch(() => {});
+                  }}
+                  onOpen={() => {
+                    Keyboard.dismiss();
+                    stopCursorFlings();
+                    client.cancelMouseMove();
+                    onAirTouch(false);
+                    releaseHeldDpad();
+                    releaseForPadChrome();
+                  }} />
+              )}
+          </View>
           {/* TourAnchor REPLACES the toggle's View and inherits its style, so
               the row is byte-for-byte the same box — see components/TourAnchor.tsx.
               It sits inside the same conditional as before, so large-pad mode
@@ -2466,7 +2489,8 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
         </>
       ) : mode === 'remote' ? (
         <>
-          <RemoteView client={client} settings={settings} onAirMouseActive={setAirMouseActive} />
+          <RemoteView client={client} settings={settings} onAirMouseActive={setAirMouseActive}
+            pointerPaused={controllersOpen} />
           {keyboardBar}
         </>
       ) : mode === 'swipe' || tvNav ? (
@@ -2484,7 +2508,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
             />
             </View>
             <AirMouseControls onActiveChange={setAirMouseActive} floating key={hostKey(settings)+':swipe'} targetKey={hostKey(settings)+':swipe'} touchpadActive={airMouseTouch}
-              available={status === 'connected' && !stale && inputBlocked == null}
+              available={pointerAvailable}
               onCursor={requestCursor}
               onStop={()=>client.cancelMouseMove()}
               onMove={(dx,dy,current)=>{if(current() && !airMouseTouchRef.current)client.sendMouseMove(dx,dy);}}
@@ -2544,7 +2568,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
           <View style={styles.tpWrap}>
             <View style={{flex:1}}>
             <Trackpad
-              flingAllowed={!basic && status==='connected'&&!stale&&inputBlocked==null&&!controlReq&&!diagOpen&&!combosOpen}
+              flingAllowed={!basic && pointerAvailable && !controlReq && !diagOpen && !combosOpen}
               onActiveChange={onAirTouch}
               onMove={tpMove}
               onLeftClick={tpLeft}
@@ -2555,7 +2579,7 @@ function PadScreen({ basic = false }: { basic?: boolean }) {
             />
             </View>
           {!basic && <AirMouseControls onActiveChange={setAirMouseActive} floating key={hostKey(settings)} targetKey={hostKey(settings)} touchpadActive={airMouseTouch}
-            available={status === 'connected' && !stale && inputBlocked == null}
+            available={pointerAvailable}
             onCursor={requestCursor}
             onStop={() => client.cancelMouseMove()}
             onMove={(dx, dy, current) => { if (current() && !airMouseTouchRef.current) client.sendMouseMove(dx, dy); }}
@@ -3285,7 +3309,9 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     width: PORTRAIT_PAD_CHROME.shoulder,
     height: 48,
   },
+  statusRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
   pill: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -3294,7 +3320,6 @@ const makeStyles = (t: Palette) => StyleSheet.create({
     borderColor: t.cardBorder,
     borderWidth: 1,
     borderRadius: 999,
-    marginBottom: 8,
     paddingVertical: 6,
     paddingHorizontal: 10,
     minWidth: 0,

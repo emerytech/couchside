@@ -1069,6 +1069,7 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
   const padDesktopNav = usePref('padDesktopNav');
   const padWinShortcuts = usePref('padWinShortcuts');
   const padKeyboardBar = usePref('padKeyboardBar');
+  const padShowControllers = usePref('padShowControllers');
   const padCombosHold = usePref('padCombosHold');
   const padHints = usePref('padHints');
   const padTrackpadLarge = usePref('padTrackpadLarge');
@@ -2277,6 +2278,15 @@ function SetupBody({ setPadPreviewExpanded }: { setPadPreviewExpanded(expanded: 
             </PrefSection>
 
             <PrefSection id="input" icon="game-controller-outline" label="INPUT & PAD" style={prefCardGroupStyle}>
+              <TogglePref
+                label="Show Controllers on Pad"
+                sub="Show a shortcut to identify controllers and change player order in Steam."
+                value={padShowControllers}
+                onValueChange={(v) => {
+                  void setPref('padShowControllers', v);
+                  hapticSelection();
+                }}
+              />
               <PrefFilterable
                 label="Keep screen awake on Pad"
                 sub="Hold the display on while the controller is open. Off saves battery.">

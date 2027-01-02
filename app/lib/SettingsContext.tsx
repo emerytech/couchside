@@ -12,7 +12,7 @@ import { AppState, AppStateStatus } from 'react-native';
 import { useEntitlement } from './EntitlementContext';
 import { usableBoxes, checkPairingLimit } from './basicRemote';
 import { pingMatchesBox } from './api';
-import { pairingKey, patchBox } from './boxConn';
+import { forgetControllerState, pairingKey, patchBox } from './boxConn';
 import { readTlsAdvert } from './boxDiscovery';
 import { resolveTlsPin } from './boxTlsPair';
 import { getPref } from './prefs';
@@ -210,7 +210,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         // Keep the saved ID, but a fresh pairing starts a new poll even if
         // the agent supplied the same token again.
         const updated: Box = {
-          ...existing,
+          ...forgetControllerState(existing),
           token: token || existing.token,
           name: input.name?.trim() ? input.name.trim() : existing.name,
           padMode: input.padMode ?? existing.padMode,

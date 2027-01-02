@@ -67,6 +67,21 @@ test('metadata learning preserves the poll and never persists a pairing key', ()
   assert.notEqual(pairingKey({ ...paired }), key);
 });
 
+test('Steam Controller sightings stay with the original paired host', () => {
+  const key = pairingKey(paired);
+  const seen = patchBox(paired, { steamControllerSeen: 123, caps: {
+    gamepad: true, steam: true, media: true, tv: false, screen: true, power_schedule: true, controller_menu: true,
+  } }, key)!;
+  assert.equal(pairingKey(seen), key);
+  assert.equal(patchBox(seen, { name: 'TV' })?.steamControllerSeen, 123);
+  const replacement = patchBox(seen, { token: 'new' })!;
+  assert.equal(replacement.steamControllerSeen, undefined);
+  assert.equal(replacement.caps?.controller_menu, undefined);
+  assert.equal(seen.caps?.controller_menu, true);
+  assert.equal(replacement.caps?.gamepad, true);
+  assert.equal(patchBox(replacement, { steamControllerSeen: 456 }, key), null);
+});
+
 test('a re-pair or edited endpoint rejects late metadata and last-seen writes', () => {
   const oldKey = pairingKey(paired);
   for (const patch of [

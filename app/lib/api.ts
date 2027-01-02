@@ -7,6 +7,7 @@ import type { SteamThemesState, SteamThemeSettings } from './steamThemes';
 import { isPinMismatchError, isPinnedTimeoutError, pinnedRequest, type PinnedResponse } from './boxTransport.ts';
 import { raceIpFirst, ttlMemo } from './boxRoute.ts';
 import { connIsPinned } from './boxConn';
+import { controllerBody, type ControllerAction } from './controllerOrder';
 import type { ControllerCommand } from './virtualController';
 import { portalRequest, type PortalCommand } from './portalAddon';
 import { headlessRequest, type SetupCommand, type RequestGrant } from './portalHeadless';
@@ -297,6 +298,8 @@ export type BoxCaps = {
    * "Wake devices" control in the power menu.
    */
   usbwake?: boolean;
+  /** Only agents shipping the paired controller service advertise this. */
+  controller_menu?: boolean;
 };
 
 /** One Setup → Utilities helper + its live state, from GET /api/utilities.
@@ -2048,7 +2051,8 @@ export function capsEqual(a?: BoxCaps, b?: BoxCaps): boolean {
     a.openrgb === b.openrgb &&
     a.wlclipboard === b.wlclipboard &&
     a.medialaunch === b.medialaunch &&
-    a.usbwake === b.usbwake
+    a.usbwake === b.usbwake &&
+    a.controller_menu === b.controller_menu
   );
 }
 
@@ -2688,6 +2692,17 @@ export type PortActionResult = {
 };
 
 export const api = {
+  controllers(settings: ConnSettings, command: ControllerAction | undefined,
+    current: () => boolean): Promise<unknown> {
+    if (!connIsPinned(settings) || !settings.token || !current()) throw new Error('Secure pairing required.');
+    // A second read could invalidate the displayed choices. Send every request
+    // once to the address proven by status, with no probe, fallback or retry.
+    return request(settings, '/api/controllers', {
+      method: command ? 'POST' : 'GET', body: command && controllerBody(command),
+      current, timeoutMs: 8000, fastPath: true,
+    });
+  },
+
   portalAddon(settings: ConnSettings, command: PortalCommand | undefined,
     current: () => boolean): Promise<unknown> {
     if (!connIsPinned(settings) || !settings.token) throw new Error('Secure pairing required.');

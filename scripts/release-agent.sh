@@ -19,7 +19,7 @@
 # Portal is optional. Only a portable bundle signed with this release key can
 # join a release. Never pass a lab registration or an installed device folder.
 #
-# Uploads to the release: couchsided.py, couchside.service, qr.py,
+# Uploads to the release: couchsided.py, couchside.service, controller_menu.py, qr.py,
 # couchside-screensaver.sh, couchside-player.sh, the optional controller
 # source archive, SHA256SUMS, SHA256SUMS.sig and the other assets below.
 set -euo pipefail
@@ -37,9 +37,9 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
 agent="$root/agent"
 
-# The exact files install.sh fetches. couchsided.py + couchside.service are
-# REQUIRED; qr.py + the two add-on scripts are optional at install time but
-# always shipped + signed here.
+# The exact files install.sh fetches. couchsided.py + couchside.service and
+# controller_menu.py (when listed) are required. qr.py and the add-on scripts
+# are optional at install time but always shipped + signed here.
 #
 # The three couchside-helper files ship as a SET (agent >= 2.9.69): the helper
 # is ROOT code, so install.sh refuses one that is present but not listed in the
@@ -53,7 +53,7 @@ agent="$root/agent"
 # but NEVER enabled by base install.sh. A release without them just means no
 # fluid /ws/screen + tap-to-point; the agent's screenstream cap probes the
 # helper socket and degrades to the still-frame poller when absent.
-files=(couchsided.py couchside.service qr.py couchside-screensaver.sh \
+files=(couchsided.py couchside.service controller_menu.py qr.py couchside-screensaver.sh \
        couchside-player.sh couchside-helper.py couchside-helper.socket \
        couchside-helper.service couchside-portal.py couchside-portal.service)
 for f in "${files[@]}"; do

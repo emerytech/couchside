@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 APP_NAME = "couchside-agent"
-VERSION = "2.9.153"
+VERSION = "2.9.154"
 UID = os.getuid()
 XDG_RUNTIME_DIR = "/run/user/%d" % UID
 
@@ -1976,6 +1976,7 @@ def set_caps(mock):
                  "session_default", "display_info", "player", "screenstream",
                  "screenstream_h264", "audioswitch", "ledcontrol",
                  "openrgb", "wlclipboard", "medialaunch", "usbwake")}
+        CAPS["controller_menu"] = False  # The mock has no Steam controller backend.
         return
     CAPS = {
         "gamepad": _uinput_writable(),
@@ -2043,7 +2044,13 @@ def set_caps(mock):
         # unless the box has wake sources AND a helper new enough to arm them
         # (the write is root-owned sysfs, done through the privileged helper).
         "usbwake": safe(usbwake_available),
+        # Require the installed helper. Steam itself can start after the daemon.
+        "controller_menu": safe(lambda: _steam_root() is not None and _has_controller_menu()),
     }
+
+
+def _has_controller_menu():
+    return os.path.isfile(os.path.join(os.path.dirname(os.path.realpath(__file__)), "controller_menu.py"))
 
 
 def _drop_dir():
@@ -31774,12 +31781,16 @@ def _portal_fields(data):
     return result
 
 
-def _other_remote_active():
-    """Independent receivers and approvals outside the HTTP handler gate."""
+def _approval_pin_active():
     with _PANEL_LOCK:
         panel = time.monotonic() < _PANEL_PIN.get("until", 0)
+    return panel or pair_pin_active() is not None or _controller_pin_state() is not None
+
+
+def _other_remote_active():
+    """Independent receivers and approvals outside the HTTP handler gate."""
     ports = {19781, 19782, 48762}
-    return (panel or pair_pin_active() is not None or _controller_pin_state() is not None
+    return (_approval_pin_active()
             or _stream_data_bound()
             or any(state == "01" and (local in ports or remote in ports)
                    for local, _, remote, state in _proc_net_rows(_PROC_NET_TCP)))
@@ -32297,6 +32308,66 @@ class Handler(BaseHTTPRequestHandler):
             return
         send(200, _controller_pin(req, source, info["fp"], self.port))
 
+    def _controller_menu(self, started, *, post=False):
+        """Manage Steam's live slots from a securely paired phone."""
+        def send(code, data):
+            self._send(code, data, started, extra_headers={"Cache-Control": "no-store"})
+
+        def unique(pairs):
+            result = dict(pairs)
+            if len(pairs) != len(result):
+                raise ValueError
+            return result
+
+        if not isinstance(self.connection, ssl.SSLSocket):
+            self.close_connection = True
+            send(403, {"error": "Secure Couchside pairing required."})
+            return
+        try:
+            lengths = self.headers.get_all("Content-Length", [])
+            if "Transfer-Encoding" in self.headers or "?" in self.path:
+                raise ValueError
+            if post:
+                if (self.headers.get_content_type() != "application/json" or len(lengths) != 1
+                        or not re.fullmatch(r"[0-9]{1,3}", lengths[0])
+                        or not 1 <= int(lengths[0]) <= 256):
+                    raise ValueError
+                raw = self._read_enrollment_body(int(lengths[0]))
+                req = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+                if (not isinstance(req, dict) or set(req) != {"action", "token"}
+                        or req["action"] not in ("identify", "find", "power", "swap")
+                        or not isinstance(req["token"], str)
+                        or not re.fullmatch("[0-9a-f]{32}", req["token"])):
+                    raise ValueError
+            elif lengths and lengths != ["0"]:
+                raise ValueError
+        except (ValueError, RecursionError):
+            self.close_connection = True
+            send(400, {"error": "Invalid controller request."})
+            return
+        # A connected Portal handheld is one of the controllers we want to
+        # manage. Only private approval screens should block this operation.
+        if _remote_paused() or _approval_pin_active():
+            send(423, {"error": "Finish the current approval before managing controllers."})
+            return
+        if self.mock or not _has_controller_menu():
+            send(503, {"error": "Update the Couchside agent to manage Steam controllers."})
+            return
+        try:
+            import controller_menu
+        except ImportError:
+            send(503, {"error": "Reinstall the Couchside agent to manage Steam controllers."})
+            return
+        owner = hmac.new(self.token.encode(), b"controllers\0" + self.client_address[0].encode(),
+                         hashlib.sha256).hexdigest()
+        try:
+            data = (controller_menu.perform(owner, req["action"], req["token"]) if post
+                    else controller_menu.roster(owner))
+        except controller_menu.Error as exc:
+            send(exc.status, {"error": exc.message})
+            return
+        send(200, data)
+
     def _virtual_controller(self, started, *, post=False):
         def send(code, data):
             self._send(code, data, started, extra_headers={"Cache-Control": "no-store"})
@@ -32638,6 +32709,10 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/addons/portal":
                 self._addon_api(path, started)
+                return
+
+            if path == "/api/controllers":
+                self._controller_menu(started)
                 return
 
             if path == "/api/virtual-controller":
@@ -33597,6 +33672,10 @@ class Handler(BaseHTTPRequestHandler):
 
             if path in ("/api/addons/request", "/api/addons/verify", "/api/addons/headless"):
                 self._addon_api(path, started)
+                return
+
+            if path == "/api/controllers":
+                self._controller_menu(started, post=True)
                 return
 
             if path == "/api/virtual-controller":

@@ -22,8 +22,10 @@ REMOTE_DIR="/tmp/couchside-deploy"
 echo "==> Copying checkout to ${DEST}:${REMOTE_DIR}"
 ssh "${DEST}" "rm -rf '${REMOTE_DIR}' && mkdir -p '${REMOTE_DIR}/agent'"
 scp "${SRC_DIR}/install.sh" "${DEST}:${REMOTE_DIR}/install.sh"
-scp "${SRC_DIR}/agent/couchsided.py" "${SRC_DIR}/agent/couchside.service" \
+scp "${SRC_DIR}/agent/couchsided.py" "${SRC_DIR}/agent/controller_menu.py" "${SRC_DIR}/agent/couchside.service" \
     "${DEST}:${REMOTE_DIR}/agent/"
+
+scp -r "${SRC_DIR}/agent/crimson-saber" "${DEST}:${REMOTE_DIR}/agent/"
 
 # Run install.sh via a real TTY (ssh -t) so sudo on the box can prompt.
 echo "==> Running install.sh on ${DEST} (sudo may prompt for your password)"

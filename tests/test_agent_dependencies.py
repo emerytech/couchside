@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # Exact local-module exceptions; scan the allowed sibling too, so its imports
 # cannot silently introduce a transitive dependency into the Windows daemon.
 CORE_FILES = {
-    "agent/couchsided.py": frozenset(),
+    "agent/couchsided.py": frozenset({"controller_menu"}),
+    "agent/controller_menu.py": frozenset(),
     "agent/win/couchsided-win.py": frozenset({"qr"}),
     "agent/qr.py": frozenset(),
 }

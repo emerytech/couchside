@@ -29,6 +29,7 @@ jobs:
         run: |
           python3 -m py_compile \
             agent/couchsided.py \
+            agent/controller_menu.py \
             agent/win/couchsided-win.py \
             agent/qr.py
           echo "py_compile OK"
@@ -43,6 +44,8 @@ jobs:
         run: |
           python3 tests/test_virtual_controller_release.py
           python3 tests/test_virtual_controller_api.py
+          python3 tests/test_controller_menu.py
+          python3 tests/test_controller_api.py
           python3 tests/test_legion_resume.py
           cd virtual-controller
           python3 -m unittest discover -s tests -v
@@ -1238,7 +1241,7 @@ jobs:
             test_addon_confirmation.py test_portal_addon_install.py test_portal_app_install.py \
             test_portal_display.py test_portal_headless.py test_portal_installer_assets.py \
             test_portal_portable_install.py test_portal_shortcut.py test_portal_release.py test_portal_startup.py)
-          node --experimental-strip-types --test app/lib/__tests__/{portalAddon,portalHeadless,basicRemote}.test.ts
+          node --experimental-strip-types --test app/lib/__tests__/{portalAddon,portalHeadless,basicRemote,controllerOrder,padShowControllers}.test.ts
       # The ONLY automated check the drag-stroke geometry can have. React Native
       # Web emits mouse events, never touch events, so onTouchMove never fires
       # in the web harness and the trail path cannot be driven there at all --

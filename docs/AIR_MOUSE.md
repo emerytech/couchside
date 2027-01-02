@@ -4,8 +4,9 @@ Held checkpoint, November 6, 2026. No release/version bump.
 
 ## Current behavior
 
-Air Mouse starts on when entering a connected Pad > Mouse screen after preferences
-load. The preference can disable this default. The Mouse layout stays portrait
+Air Mouse starts off when no choice is saved. The quick switch in Mouse and Swipe
+remembers an explicit choice across launches. Upgrades retain existing preferences.
+Game-specific controls keep their own defaults. The Mouse layout stays portrait
 while Air Mouse is enabled, preventing a switch to laptop mode while pointing.
 Background, target change and unmount retire pending callbacks. Menu blur pauses motion while remembering ON. Mouse/Swipe/LG remain portrait; optional PAD/MOVE Air Mouse supports controller rotation and resets pending deltas when dimensions change. Temporary unavailable/stale status blocks motion and clears queued deltas while retaining ON; only fresh samples can resume when available. Portrait window/inset changes clear motion without switching OFF. Returning from OS background does not silently
 restart it. Touching the trackpad temporarily yields gyro movement without switching Air Mouse OFF. After release and a short settling interval, gyro aiming resumes; the final touchpad delta is preserved. The same controls are available in Swipe mode.

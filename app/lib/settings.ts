@@ -67,6 +67,8 @@ export type Box = {
    * neither. See lib/lastSeen.ts.
    */
   lastSeen?: number;
+  /** Last time this phone saw a findable Steam Controller in this host's list. */
+  steamControllerSeen?: number;
   /**
    * TLS (on-wire encryption, agent >= P4). Set at pairing ONLY when the box
    * advertised a `tls_port` AND the cert fetched over plaintext matched the `fp`
@@ -363,13 +365,14 @@ function normalizeCaps(raw: unknown): BoxCaps | undefined {
   // capsEqual) and the cap never persists, so the wake-devices control re-probes
   // every launch.
   const usbwake = bool('usbwake');
+  const controller_menu = bool('controller_menu');
   return {
     gamepad, steam, media, tv, screen, power_schedule,
     screensaver, couchmode, bigpicture, desktop, steamlink, gaming, streamhost,
     steammenus,
     boxbattery, launchers, input_only, file_upload, session_default, display_info, player,
     steaminstall, utilities, screenstream, screenstream_h264, audioswitch,
-    ledcontrol, openrgb, wlclipboard, medialaunch, usbwake,
+    ledcontrol, openrgb, wlclipboard, medialaunch, usbwake, controller_menu,
   };
 }
 
@@ -419,6 +422,9 @@ function normalizeBox(raw: unknown): Box | null {
     controlPreset: normalizePadPreset(o.controlPreset),
     customPresets: normalizeCustomPresets(o.customPresets),
     lastIp, mac, volumeTarget, caps, lastSeen,
+    ...(typeof o.steamControllerSeen === 'number' && Number.isSafeInteger(o.steamControllerSeen)
+      && o.steamControllerSeen > 0 && o.steamControllerSeen <= Date.now()
+      ? { steamControllerSeen: o.steamControllerSeen } : {}),
     secure, tlsPort, fp, pinModulus, version,
   };
 }

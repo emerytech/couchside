@@ -18,6 +18,12 @@ the same thing regardless of what actually changed.
 Write for the person holding the phone, not for the commit log. They are
 deciding whether to press "Update now" on a machine across the room.
 
+## 2.9.154
+
+- **Find a connected Steam Controller from your phone.** In Couchside 2.9.94, open Pad → Controllers and tap Find to repeat its signal for up to 10 seconds. Tap Found it to stop early. A sleeping or powered-off controller needs to reconnect first.
+- See which controller has Player 1, identify supported controllers, swap two players or turn off a supported Steam Controller. The app asks you to confirm swaps and power changes.
+- Requires a securely paired phone and a supported Linux host running Steam. Portal is optional.
+
 ## 2.9.153
 
 - **Stream from a supported Steam Machine with Portal beta.38.** In Couchside 2.9.93, open Setup → Prefs → General → Couchside Portal. After pairing a handheld and enabling Host, turn on streaming and restart the Steam Machine once.
